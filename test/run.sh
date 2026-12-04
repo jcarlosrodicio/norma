@@ -2573,6 +2573,518 @@ assert_eq "the gate's path_regex is land's, byte for byte" \
   "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/verify")" "$PR_LAND"
 assert_eq "and so is the hook's" "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_LAND"
 
+# ------------------------------------- reuse after inert-only changes (P6) ----
+# The authority (master) declares the inert paths. The list also names paths that
+# are never inert whatever it says - code (src/notes), the harness, the hook, a
+# full trigger (**.lock) - so each exclusion is tested against a declaration.
+# The gates hold while HOLD is set, until $SIG/go appears, and fail while
+# $SIG/gates_fail exists; `bad` is a target that fails.
+REUSE_CFG='HARNESS_CODE_PATHS="src spec"
+HARNESS_FULL_PATHS="**.lock"
+HARNESS_REUSE_INERT_PATHS="reports/** docs/** src/notes/** scripts/harness/notes.md .githooks/README"
+harness_gates() {
+  echo "STUB gates"
+  if [ -n "${HOLD:-}" ]; then
+    : > "$SIG/gates.$$"
+    n=0; while [ ! -f "$SIG/go" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  fi
+  [ ! -f "$SIG/gates_fail" ]
+}
+harness_test_selected() { echo "STUB selected: $*"; [ "$1" != bad ]; }
+harness_test_all() { echo "STUB all"; }'
+REUSE_SELECTOR='harness_select() {
+  cat > "$SIG/selector.in"
+  [ ! -f "$SIG/fail" ] || return 1
+  cat "$SIG/answer"
+}'
+
+# A repository with that config on master, the hook armed, a feature branch and a
+# run open on it. $1, when given, is appended to the config: a selector.
+reuse_repo() {
+  new_repo; with_gate; with_run
+  SIG=$(mktemp -d); export SIG
+  printf 'spec/a.test.ts\n' > "$SIG/answer"
+  printf '%s\n%s\n' "$REUSE_CFG" "${1:-}" > scripts/harness/config.sh
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs reports && echo one > src/a.ts && echo r > reports/r.md && echo d > docs/d.md
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  git switch -qc feature
+  sh scripts/harness/run start feature >/dev/null
+}
+done_reuse() { rm -rf "$SIG"; done_repo; }
+worktree_tree() { git add -A && git write-tree; }
+# Rewrites one key of the stamp on record, as a hand or a bug would.
+stamp_set() { sed "s/^$1=.*/$1=$2/" .harness/stamp > "$SIG/stamp" && cat "$SIG/stamp" > .harness/stamp; }
+# Verified full on a code change, then an inert change on top.
+reuse_ready() {
+  reuse_repo "$@"
+  echo two >> src/a.ts
+  gate --full
+  EVIDENCE=$(stamp_field tree)
+  echo more >> reports/r.md
+}
+# A commit through the hook, capturing its output and status.
+hook_commit() {
+  set +e
+  OUT=$(git add -A 2>&1 && git commit -qm "$@" 2>&1)
+  RC=$?
+  set -e
+}
+# A commit that shares no history with feature.
+stray_commit() { STRAY=$(git commit-tree "$(git hash-object -t tree /dev/null)" -m stray); }
+# An mv and an rm put first on PATH that pause the call whose arguments match
+# PAUSE_MV or PAUSE_RM: they write $SIG/<cmd>_waiting and wait for $SIG/go_<cmd>.
+# So a test can stop a run at one exact step of the lifecycle.
+pause_shims() {
+  mkdir -p "$SIG/bin"
+  for ps_cmd in mv rm; do
+    ps_real=$(command -v "$ps_cmd")
+    ps_var=PAUSE_$(printf '%s' "$ps_cmd" | tr a-z A-Z)
+    cat > "$SIG/bin/$ps_cmd" <<SHIM
+#!/bin/sh
+case "\$*" in \${$ps_var:-'no pause'})
+  : > "\$SIG/${ps_cmd}_waiting"
+  n=0; while [ ! -f "\$SIG/go_$ps_cmd" ] && [ "\$n" -lt 100 ]; do sleep 0.1; n=\$((n + 1)); done ;;
+esac
+exec "$ps_real" "\$@"
+SHIM
+    chmod +x "$SIG/bin/$ps_cmd"
+  done
+}
+
+reuse_suite() {
+echo ""
+echo "reuse after inert-only changes (under $VSH)"
+
+reuse_ready
+gate --reuse
+assert_eq "an inert-only change after a full verification reuses it" "$RC" 0
+assert_eq "the stamp says reused" "$(stamp_field mode)" "reused"
+assert_eq "and names the evidence: the tree the tests ran on" "$(stamp_field evidence)" "$EVIDENCE"
+assert_eq "and the mode that evidence ran in" "$(stamp_field evidence_mode)" "full"
+assert_eq "its tree is this one" "$(stamp_field tree)" "$(worktree_tree)"
+assert_eq "it keeps the evidence's selection" "$(stamp_field selection)" "FULL --full"
+assert_eq "against the same base" "$(stamp_field base)" "$(git rev-parse master)"
+assert_has "the gates run" "$OUT" "STUB gates"
+assert_no "the tests do not" "$OUT" "STUB all"
+assert_has "and it says what is not proven" "$OUT" "nothing shows that"
+assert_has "the event says reused" "$(last_event)" '"source": "reused"'
+assert_has "names the evidence" "$(last_event)" "\"evidence\": \"$EVIDENCE\""
+assert_has "and counts the paths in between" "$(last_event)" '"delta": 1'
+assert_has "with the mode of the stamp" "$(last_event)" '"mode": "reused"'
+echo again >> docs/d.md
+gate --reuse
+assert_eq "a reuse of a reuse is accepted" "$RC" 0
+assert_eq "and still points at the tree the tests ran on" "$(stamp_field evidence)" "$EVIDENCE"
+assert_eq "with that evidence's mode" "$(stamp_field evidence_mode)" "full"
+assert_has "the delta counted from that tree" "$(last_event)" '"delta": 2'
+gate --reuse
+assert_eq "a stamp that already names this tree is not reused" "$RC" 2
+assert_has "saying so" "$OUT" "already names this tree"
+assert_eq "and is left in place" "$(stamp_field mode)" "reused"
+gate --reuse extra
+assert_eq "--reuse takes no target" "$RC" 2
+done_reuse
+
+# A fresh stamp has the keys it had before P6, and a stamp of that shape - as a
+# 0.29.0 gate before reuse wrote it - is evidence.
+reuse_ready
+assert_eq "a fresh stamp carries no evidence_mode" "$(grep -c '^evidence_mode=' .harness/stamp || :)" "0"
+cat > .harness/stamp <<STAMP
+norma.stamp/2
+at=2026-12-04T17:00:00Z
+branch=feature
+mode=full
+selection=FULL --full
+base=$(git rev-parse master)
+tree=$EVIDENCE
+evidence=$EVIDENCE
+run_id=-
+STAMP
+gate --reuse
+assert_eq "a v2 stamp written before P6 is reused" "$RC" 0
+done_reuse
+
+# The hook accepts a reused stamp as it accepts a fresh one, and no more.
+reuse_ready
+gate --reuse
+hook_commit whole
+assert_eq "the hook accepts the whole reused tree" "$RC" 0
+assert_has "as a reused verification" "$OUT" "harness: verified reused"
+done_reuse
+
+reuse_ready
+gate --reuse
+set +e; OUT=$(git commit -qm part -- src/a.ts 2>&1); RC=$?; set -e
+assert_eq "the hook accepts a commit of part of a reused tree" "$RC" 0
+assert_has "saying the combination was not verified whole" "$OUT" "holds part of the verified tree"
+echo edit >> reports/r.md
+hook_commit edited
+assert_eq "an edit after the reuse is refused" "$RC" 1
+assert_has "as content that was not verified" "$OUT" "content that was not verified"
+done_reuse
+
+reuse_ready
+gate --reuse
+git switch -qc elsewhere
+hook_commit moved
+assert_eq "a reused stamp vouches for its own branch only" "$RC" 1
+assert_has "as a fresh one does" "$OUT" "made on 'feature'"
+done_reuse
+
+reuse_ready
+gate --reuse
+stray_commit
+stamp_set base "$STRAY"
+hook_commit based
+assert_eq "a reused stamp whose base this branch lacks is refused" "$RC" 1
+assert_has "as a fresh one is" "$OUT" "which this branch no longer contains"
+done_reuse
+
+# Evidence identity: the evidence itself, and what changed since it.
+reuse_ready
+echo readme >> README.md
+BEFORE=$(cat .harness/stamp)
+gate --reuse
+assert_eq "a path the inert list does not name is not reused" "$RC" 2
+assert_has "naming it" "$OUT" "README.md  - not in the default branch's HARNESS_REUSE_INERT_PATHS"
+assert_has "and the verification to run instead" "$OUT" "Verify instead: scripts/harness/verify --full"
+assert_eq "a refused reuse leaves the stamp as it was" "$(cat .harness/stamp)" "$BEFORE"
+assert_no "and records nothing" "$(last_event)" '"source": "reused"'
+done_reuse
+
+reuse_ready
+stamp_set evidence "$(git rev-parse 'master^{tree}')"
+gate --reuse
+assert_eq "a fresh stamp whose evidence is not its own tree is refused" "$RC" 2
+assert_has "as no stamp a gate wrote" "$OUT" "trees that do not agree"
+done_reuse
+
+reuse_ready
+stamp_set evidence 0123456789abcdef0123456789abcdef01234567
+stamp_set tree 0123456789abcdef0123456789abcdef01234567
+gate --reuse
+assert_eq "evidence whose tree is not in the repository is refused" "$RC" 2
+assert_has "saying so" "$OUT" "is not in this repository"
+done_reuse
+
+reuse_ready
+printf 'mode=full\n' >> .harness/stamp
+gate --reuse
+assert_eq "a stamp with a key repeated is refused" "$RC" 2
+done_reuse
+
+# Base: the authority commit as it is now, contained in HEAD.
+reuse_ready
+git switch -q master && echo up > up.txt && git add up.txt && git -c core.hooksPath=/dev/null commit -qm up
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "the base moved - the default branch merged in - refuses" "$RC" 2
+assert_has "saying so" "$OUT" "the base moved"
+done_reuse
+
+reuse_ready
+stray_commit
+stamp_set base "$STRAY"
+gate --reuse
+assert_eq "a base this branch does not contain refuses" "$RC" 2
+assert_has "saying so" "$OUT" "which this branch does not contain"
+done_reuse
+
+reuse_ready
+stamp_set base -
+gate --reuse
+assert_eq "evidence with no base refuses" "$RC" 2
+assert_has "saying no policy covers it" "$OUT" "no trusted policy covers it"
+done_reuse
+
+reuse_ready
+git switch -qc sideways
+gate --reuse
+assert_eq "evidence made on another branch refuses" "$RC" 2
+assert_has "naming it" "$OUT" "made on 'feature'"
+done_reuse
+
+# Enforceable selection: what the evidence ran covers what the change requires.
+reuse_repo
+echo '# d' >> docs/d.md
+gate --docs-only
+echo more >> reports/r.md
+gate --reuse
+assert_eq "a docs-only stamp is never reused" "$RC" 2
+assert_has "it ran no test" "$OUT" "it ran no test"
+done_reuse
+
+reuse_repo
+echo two >> src/a.ts
+gate spec/a.test.ts
+echo more >> reports/r.md
+gate --reuse
+assert_eq "a named stamp with no selector enabled is not reused" "$RC" 2
+assert_has "only full evidence can be" "$OUT" "only a full verification can be reused"
+assert_has "naming the targets to run again" "$OUT" "Verify instead: scripts/harness/verify spec/a.test.ts"
+done_reuse
+
+reuse_repo "$REUSE_SELECTOR"
+echo two >> src/a.ts
+gate --changed
+assert_eq "with a selector, the evidence is a selection" "$(stamp_field mode)" "changed"
+echo more >> reports/r.md
+gate --reuse
+assert_eq "a selection the selector still asks for is reused" "$RC" 0
+assert_eq "recording that the evidence was a selection" "$(stamp_field evidence_mode)" "changed"
+assert_eq "and keeping its targets" "$(stamp_field target)" "spec/a.test.ts"
+assert_has "the selector read this change" "$(cat "$SIG/selector.in")" "reports/r.md"
+echo more >> docs/d.md
+printf 'spec/a.test.ts\nspec/b.test.ts\n' > "$SIG/answer"
+gate --reuse
+assert_eq "a target the evidence did not run refuses" "$RC" 2
+assert_has "naming it" "$OUT" "    spec/b.test.ts"
+printf 'FULL wide\n' > "$SIG/answer"
+gate --reuse
+assert_eq "a selector that now asks for the full suite refuses" "$RC" 2
+assert_has "saying so" "$OUT" "FULL wide"
+: > "$SIG/fail"
+gate --reuse
+assert_eq "a selector that fails refuses" "$RC" 2
+assert_has "as a full requirement" "$OUT" "FULL selector_failed"
+done_reuse
+
+reuse_repo "$REUSE_SELECTOR"
+echo two >> src/a.ts
+gate --changed
+echo more >> reports/r.md
+gate --reuse
+stamp_set evidence_mode docs-only
+echo more >> docs/d.md
+gate --reuse
+assert_eq "a reused stamp whose evidence ran no test is refused" "$RC" 2
+assert_has "as no stamp a gate wrote" "$OUT" "not one a 0.29.0 gate wrote"
+done_reuse
+
+# Trust: the list is the authority's alone, and a trust error turns reuse off.
+reuse_repo
+set_list HARNESS_REUSE_INERT_PATHS ""
+git add -A && git -c core.hooksPath=/dev/null commit -qm no-list
+git switch -q master && git reset -q --hard feature && git switch -q feature
+set_list HARNESS_REUSE_INERT_PATHS "reports/**"
+gate --full
+echo more >> reports/r.md
+BEFORE=$(cat .harness/stamp)
+gate --reuse
+assert_eq "an inert list only the working tree declares enables nothing" "$RC" 2
+assert_has "reuse is off" "$OUT" "--reuse is off"
+assert_has "saying a change cannot declare its own" "$OUT" "a change cannot declare its own inert"
+assert_eq "and the stamp is left as it was" "$(cat .harness/stamp)" "$BEFORE"
+done_reuse
+
+reuse_repo
+set_list HARNESS_REUSE_INERT_PATHS "reports/** docs/** notes/**"
+echo two >> src/a.ts
+gate --full
+mkdir -p notes && echo n > notes/n.md
+gate --reuse
+assert_eq "a path the working tree's list adds is not inert" "$RC" 2
+assert_has "naming it" "$OUT" "notes/n.md  - not in the default branch's"
+done_reuse
+
+reuse_repo
+git switch -q master
+mkdir -p tools && echo ': nothing' > tools/lists.sh
+printf '. ./tools/lists.sh\n' >> scripts/harness/config.sh
+git add -A && git -c core.hooksPath=/dev/null commit -qm sourced
+git switch -q feature && git reset -q --hard master
+echo two >> src/a.ts
+gate --full
+echo more >> reports/r.md
+gate --reuse
+assert_eq "a trust error turns reuse off" "$RC" 2
+assert_has "saying why" "$OUT" "a trust error"
+done_reuse
+
+# Inert paths: never code, a trigger, the harness, the hook, config.sh or a test,
+# whatever the list says.
+for RU_PATH in src/notes/n.md reports/deps.lock scripts/harness/notes.md .githooks/README reports/r.test.ts; do
+  reuse_ready
+  mkdir -p "$(dirname "$RU_PATH")" && echo x > "$RU_PATH"
+  gate --reuse
+  assert_eq "$RU_PATH is never inert" "$RC" 2
+  assert_has "and is named" "$OUT" "$RU_PATH  - "
+  done_reuse
+done
+reuse_ready
+echo '# tweak' >> scripts/harness/config.sh
+gate --reuse
+assert_eq "config.sh is never inert" "$RC" 2
+assert_has "it needs tests" "$OUT" "scripts/harness/config.sh  - needs tests"
+done_reuse
+
+# Lifecycle and concurrency (C4).
+reuse_ready
+gate bad
+assert_eq "a run that fails between the evidence and the reuse" "$RC" 1
+gate --reuse
+assert_eq "leaves nothing to reuse" "$RC" 2
+assert_has "saying so" "$OUT" "no verification on record"
+done_reuse
+
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify unit >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+gate --reuse
+assert_eq "a run that started removed the stamp, and nothing is reused" "$RC" 2
+: > "$SIG/go"
+set +e; wait "$PID"; set -e
+done_reuse
+
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+assert_nofile "a reuse in progress holds the stamp, so none is on record" .harness/stamp
+gate bad
+assert_eq "a run that starts and fails while a reuse runs" "$RC" 1
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "makes the reuse fail" "$RC" 1
+assert_has "saying another verification started" "$(cat "$SIG/reuse.out")" "another verification started"
+assert_nofile "and no stamp is resurrected" .harness/stamp
+assert_eq "nothing held is left" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
+assert_has "the reuse is recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
+done_reuse
+
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+gate unit
+FRESH=$(cat .harness/stamp)
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse overtaken by a run that passes publishes nothing" "$RC" 1
+assert_eq "and the passing run's stamp stands" "$(cat .harness/stamp)" "$FRESH"
+done_reuse
+
+# A run that starts after the reuse last saw what it holds, while it renames the
+# stamp into place: the check after the rename takes the stamp back.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
+  $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+gate bad
+assert_eq "a run that fails while a reuse renames its stamp" "$RC" 1
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "makes the reuse fail after the rename" "$RC" 1
+assert_nofile "which takes the stamp back" .harness/stamp
+assert_has "recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
+done_reuse
+
+# The same, with the reuse sent TERM during the rename: the shell runs the trap
+# only once the rename is done, so the trap takes the stamp back.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
+  $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+gate bad
+kill -TERM "$PID"
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse interrupted as it renames its stamp fails" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
+assert_nofile "and leaves no stamp" .harness/stamp
+done_reuse
+
+# A reuse that publishes while a run is starting - after the run's first removal,
+# before it removes what others hold - loses its stamp to the run's last removal.
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_RM='-f */.harness/stamp.held.*' \
+  $VSH scripts/harness/verify bad >/dev/null 2>&1 &
+PID2=$!
+wait_for "$SIG/rm_waiting"
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse that publishes while a run is starting passes" "$RC" 0
+: > "$SIG/go_rm"
+set +e; wait "$PID2"; RC=$?; set -e
+assert_eq "and that run then fails" "$RC" 1
+assert_nofile "leaving no stamp: the run's last removal took it" .harness/stamp
+done_reuse
+
+# The stamp is judged, then taken: one replaced in between is not the one judged.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*/.harness/stamp */.harness/stamp.held.*' \
+  $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+stamp_set at 2026-01-01T00:00:00Z
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a stamp replaced between the judgment and the take is not reused" "$RC" 1
+assert_has "saying it changed" "$(cat "$SIG/reuse.out")" "changed or went"
+assert_has "recorded as evidence_changed" "$(last_event)" '"reason": "evidence_changed"'
+assert_nofile "and nothing is published" .harness/stamp
+done_reuse
+
+reuse_ready
+: > "$SIG/gates_fail"
+gate --reuse
+assert_eq "a reuse whose gates fail fails" "$RC" 1
+assert_nofile "and leaves no stamp" .harness/stamp
+done_reuse
+
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+kill -TERM "$PID"
+: > "$SIG/go"
+set +e; wait "$PID"; set -e
+assert_nofile "an interrupted reuse leaves no stamp" .harness/stamp
+assert_eq "and holds nothing" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
+done_reuse
+
+reuse_repo
+mkdir -p .harness
+: > ".harness/stamp.held.$$.abcdef"
+gate unit
+assert_nofile "every run that starts removes what a reuse holds, live or not" ".harness/stamp.held.$$.abcdef"
+done_reuse
+
+# Compatibility: a 0.28.0 stamp names no tree.
+reuse_repo
+printf '2026-01-01 10:00:00 | feature | --full\n' > .harness/verified
+echo more >> reports/r.md
+gate --reuse
+assert_eq "a 0.28.0 stamp is not reused" "$RC" 2
+assert_has "it names no tree" "$OUT" "names no tree"
+assert_file "and is left in place" .harness/verified
+done_reuse
+
+# No authority commit: nothing says which paths are inert.
+reuse_ready
+git branch -q -m master trunk
+gate --reuse
+assert_eq "with no authority commit, nothing is reused" "$RC" 2
+assert_has "saying why" "$OUT" "no authority commit"
+done_reuse
+}
+
+VSH=sh reuse_suite
+if command -v dash >/dev/null 2>&1; then VSH=dash reuse_suite; fi
+
 # ------------------------------------------- what git is told not to look at ----
 echo ""
 echo "entries git does not look at"

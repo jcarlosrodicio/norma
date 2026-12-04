@@ -68,6 +68,7 @@ scripts/harness/verify <test target> [more targets...]
 scripts/harness/verify --full        # only for cross-cutting changes, and the harness itself
 scripts/harness/verify --docs-only   # the change touches nothing that needs tests
 scripts/harness/verify --changed     # only once config.sh defines harness_select: it picks the targets
+scripts/harness/verify --reuse       # only inert paths changed since the last verification: gates, no tests
 ```
 
 It runs the static gates declared in `scripts/harness/config.sh`, then the tests you

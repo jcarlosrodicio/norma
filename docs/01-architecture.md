@@ -93,6 +93,9 @@ harness_test_all()      { run <runner>; }                # --full
 harness_select()        { ...; }   # stdin: the change set. stdout: targets, or FULL <reason>
 HARNESS_FULL_PATHS="Cargo.lock **/package.json"   # any change here runs the full suite
 HARNESS_SELECT_PATHS="tools/select/**"            # files the selector depends on beyond config.sh
+
+# optional - see "Reuse after inert-only changes" below
+HARNESS_REUSE_INERT_PATHS="reports/**"            # read from the default branch only
 ```
 
 `run` is provided by the gate: it executes the command and hands back its exit
@@ -111,14 +114,19 @@ Since 0.29.0 it says **which tree was verified**, not only when:
 norma.stamp/2
 at=2026-12-04T17:00:00Z          # UTC
 branch=<branch>                  # git symbolic-ref -q --short HEAD, or HEAD when detached
-mode=selected|changed|full|docs-only
+mode=selected|changed|full|docs-only|reused
 selection=<the targets on one line, docs-only, or FULL <reason>>
 target=<one line per target run; none for full and docs-only>
 base=<the authority commit, or ->
 tree=<the tree verified>
-evidence=<the tree whose tests vouch for this stamp: the tree itself>
+evidence=<the tree whose tests vouch for this stamp: the tree itself, or for reused the tree they ran on>
+evidence_mode=<reused only: the mode that evidence ran in - full, selected or changed>
 run_id=<the run's id, or ->
 ```
+
+A reused stamp keeps the `selection` and `target` lines of the evidence it stands
+on, so a reuse of a reuse still names the tests that ran and the tree they ran on.
+A fresh stamp has no `evidence_mode` line, exactly as before reuse existed.
 
 `base` is the commit this branch left the default branch at, found exactly as the
 floor guard's `floor_base` finds it (`origin/HEAD`, `origin/main`,
@@ -233,8 +241,11 @@ verified.
    still in progress that finishes after it publishes its own stamp - a true claim
    about the tree it names. A run refused for its arguments - no target, a bad
    target, a `--docs-only` over a path that needs tests, a `--changed` with no
-   selector or nothing changed - leaves the existing stamp alone, and so do
-   `--floor`, which `land` runs, and `--files`.
+   selector or nothing changed, a `--reuse` whose evidence does not hold - leaves
+   the existing stamp alone, and so do `--floor`, which `land` runs, and `--files`.
+   A `--reuse` that starts **takes** the stamp instead of removing it - one rename,
+   to a name of its own (`.harness/stamp.held.<pid>.*`) - and every start removes
+   what any reuse holds; see the reuse section below.
 2. **Temporary files are per run**, made with `mktemp` and carrying the pid in their
    name: the temporary index and the list of submodules it corrects, beside the
    index; the stamp draft in `.harness/`. A trap on `EXIT INT TERM HUP` removes them. A `kill -9` can leave one; the next run
@@ -248,7 +259,10 @@ verified.
    publish the same claim. If the tree changed between them, the earlier run sees
    T1 ≠ T0 and publishes nothing. If content changes and comes back, an older run
    may publish after a newer one - a true claim about a tree that is current again.
-   Both runs' events are kept: the event log is append-only.
+   Both runs' events are kept: the event log is append-only. A reuse is the one
+   run whose claim rests on another run's tests, so it is the one that checks
+   for a concurrent start: it publishes nothing if any run started after it took
+   the evidence.
 6. **Worktrees are independent**: `.harness/` is under each worktree's top level,
    and the temporary index under each worktree's git dir.
 
@@ -519,6 +533,105 @@ so catches a sparse checkout that leaves `.githooks/` out: git then commits with
 no hook at all. A run that finds the check failing prints one line ending "run
 'norma doctor' for the full diagnosis" and verifies all the same; `norma doctor`
 reports the check's own findings.
+
+#### Reuse after inert-only changes
+
+`scripts/harness/verify --reuse` lets a verification stand after a change that
+touched only paths nothing tests - a report, a run summary, an archived change
+folder. It runs the static gates on the current tree, and T0/T1 as always, and
+**no test**. Off until the project declares `HARNESS_REUSE_INERT_PATHS` in
+`config.sh` on the default branch; empty is the default.
+
+**What is reused: the stamp on record, and nothing else** - no cache, no event, no
+earlier stamp. Its tests vouch for a tree, its `evidence`; the reuse vouches for
+the current tree only when every one of these holds. Each is judged before the run
+starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorded:
+
+- **Evidence identity.** A v2 stamp of tests: `full`, `selected` or `changed`,
+  with `evidence` equal to its own `tree`; or `reused`, with an `evidence_mode` of
+  one of those three. Not a 0.28.0 stamp, which names no tree; not `docs-only`,
+  which ran no test - a `--changed` that fell to docs-only is recorded as one. The
+  evidence tree must still be in the repository's objects: `git gc` removes
+  unreachable trees.
+- **Same branch, same base.** The stamp's `branch` is the current branch. Its
+  `base` is not `-`, is an ancestor of `HEAD`, and **is the authority commit now**.
+  The authority's `config.sh` is the policy, so an unchanged base is an unchanged
+  policy; a merge or a rebase onto the default branch moves it and refuses.
+- **Trust.** The inert list is read only from the authority's `config.sh`, in the
+  trusted read's shell - never from the working tree, which can neither declare
+  nor widen it. With no authority commit, or after a trust error, there is no
+  list, and `--reuse` refuses.
+- **Inert, every path.** Every path that differs between the evidence's tree and
+  the current one matches the list (GitHub's syntax, `path_regex`, matched with
+  regard to case - a narrower reading than the triggers'), and none is
+  verification-relevant - code, `scripts/harness/**` (so `config.sh`),
+  `.githooks/**`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`, trusted ∪ working
+  tree - nor named like a test (the floor guard's names), **whatever the list
+  says**. An empty difference refuses: there is nothing to reuse the evidence for.
+  The refusal names each path and why.
+- **The selection still covers the change.** Full evidence covers anything. A
+  selection is reused only while a selector is enabled: it is asked about today's
+  change set, and its answer must hold no `FULL` - nor may a mandatory trigger be
+  in the change - and be a subset of the evidence's `target` lines. A named
+  selection with no selector enabled defines no required set, so there only full
+  evidence is reused. A selector that fails, answers nothing or answers badly
+  refuses.
+
+Every refusal prints the ordinary verification to run instead - the evidence's own
+`--full`, `--changed` or targets.
+
+**Lifecycle and concurrency.** A reuse that passes those checks starts: it
+**takes** the stamp - `mv` to `.harness/stamp.held.<pid>.*`, so of two runs only
+one can - and checks it is the very stamp it judged. Every run that starts, a reuse
+included, removes the stamp, then whatever any other run holds, then the stamp
+again. A reuse publishes its stamp only while what it holds is still there, and
+looks once more after the rename, removing what it published if it is gone. That
+order needs no lock: a run that started after the reuse took the evidence removes
+what it holds before the reuse publishes - so it publishes nothing, exit 1,
+`reason=withdrawn` - or removes the stamp it published. So a failed run, or one
+still in progress, leaves no stamp of its own and none older, and evidence is
+never published again after a run that started removed it. What that does not
+stop is a run that started earlier and finishes later: it publishes its own stamp,
+a true claim about the tree its tests ran on, and a reuse may then stand on it -
+the interleaving the design already accepts (point 5 of §1.5 in
+[`proposals/0.29.0-adaptive-verification.md`](proposals/0.29.0-adaptive-verification.md)).
+A reuse whose gates fail, whose tree changes under it, or that is interrupted -
+even while it renames its stamp into place, where the shell holds the signal until
+the rename is done and the trap then removes the stamp - ends like any run that
+started: exit 1, no stamp. A `kill -9` can leave a held file; nothing reads one,
+and the next start removes it.
+
+**Recorded.** The stamp is `mode=reused`, with `evidence=` the tree the tests ran
+on, `evidence_mode`, and the evidence's `selection` and `target` lines; the event
+is `source=reused`, with `evidence` and `delta` (the count of paths in between).
+
+**The hook accepts a reused stamp exactly as a fresh one**, and has no rule of its
+own for it: the branch, the base and the content rule bind the commit to the
+stamp's `tree`, which is the tree the reuse ran its gates on.
+
+**What is guaranteed mechanically:** the only difference between the tree the
+tests passed on and the tree stamped lies in paths the default branch declared
+inert; those paths are disjoint from code, tests, the harness, the hook,
+`config.sh` and the selector's files; the gates passed on the current tree; and no
+run that started after the evidence was taken left it standing. **What rests on
+the trust model:** that no test reads an inert path. A test can open
+`docs/cli-reference.md`; that file is exactly what must never be declared inert,
+and only the project can know it. So adoption is a procedure:
+
+1. Declare only outputs: reports, run summaries, archived change folders.
+2. Check the declaration once, in a scratch worktree: alter or delete the inert
+   paths and run `verify --full`. The result must not change.
+3. CI's full run stays the safety net. A CI failure on a head whose local evidence
+   was reused counts as an escaped defect of the list.
+
+Not in reuse, by design: CI's evidence (a reuse is local, of the stamp in this
+worktree), any cache beyond the stamp, and any reading of which test depends on
+which file.
+
+**Cost.** A reuse decision is the identity (T0, T1), a handful of git calls on the
+stamp and the difference, and the gates. Measured on a clone of norma's own checkout
+on 2026-12-04, with `reports/**` declared inert: `--full` took 323 s, each of
+five reuses about 0.8 s, and a refused reuse 0.5 s.
 
 ### `core/pre-commit` - the enforcement
 

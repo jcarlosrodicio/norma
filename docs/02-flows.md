@@ -363,12 +363,16 @@ widens the set, and CI has no untracked files. Both runs record their `base` and
 | *(new in 0.29.0)* `--changed` with no selector enabled | 2 | Only a `harness_select` on the default branch enables it: a change cannot switch on what narrows its own run. Name the tests meanwhile. |
 | *(new in 0.29.0)* `--changed` with nothing changed against the authority commit | 2 | Nothing to verify, so nothing to vouch for. |
 | *(new in 0.29.0)* `--files` with no authority commit | 2 | There is no change set without a base. Fetch the default branch; if it has another name, `git remote set-head origin <name>`. |
+| *(new in 0.29.0)* `--reuse` with no authority commit, after a trust error, or with no `HARNESS_REUSE_INERT_PATHS` in the default branch's `config.sh` | 2 | The inert list lowers the bar, so only the default branch may declare it; a change that declares or widens its own changes nothing. Empty is the default: reuse is off until the project adopts it. |
+| *(new in 0.29.0)* `--reuse` with no stamp on record, or only a 0.28.0 one | 2 | A run that starts removes the stamp and a failed one leaves none, so there is no evidence to reuse; a 0.28.0 stamp names no tree. |
+| *(new in 0.29.0)* `--reuse` whose evidence does not hold: a stamp a gate did not write, or whose `evidence` is not its own tree; a `docs-only` stamp; another branch; a base that is `-`, not in `HEAD`'s history, or not the authority commit now; an evidence tree git no longer has; no difference since it, or the stamp already naming this tree; a changed path that is not in the list, or is code, the harness, the hook, `config.sh`, a full trigger or named like a test, whatever the list says; a selection the selector now asks more of, or asks `FULL` of; a named selection with no selector enabled | 2 | Each is a way the tests on record would vouch for something they never covered. The refusal names the cause - every offending path - and prints the ordinary verification to run instead. The stamp is left as it was: it is still a true claim about its own tree. |
 | *(new in 0.29.0)* A `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern that cannot be matched | 2 | A trigger list nobody can read would let the run narrow past it. |
 | `config.sh` missing, or missing a contract function or `HARNESS_CODE_PATHS` | 2 | A gate that silently runs nothing is worse than no gate. |
 | Not a git checkout | 2 | The stamp names the tree it verified, and only git can compute one. In 0.28.0 a run with no repository could still stamp. |
 | The tree's identity cannot be computed, before the gates or after the tests | 2 | A stamp that names no tree vouches for nothing, and file times are not a substitute. Event `reason=identity`. |
 | *(new in 0.29.0)* A nested git repository with no commit (`git init vendor/x`) | 2 | The identity case most likely to meet in practice: a tree names a nested repository by its commit, and this one has none, so `git add -A` fails on it. The gate names the directory and the remedy - ignore it in `.gitignore`, or commit in it. 0.28.0 never looked and stamped. Event `reason=identity`. |
 | The tree changed during the run - a gate or a test wrote a non-ignored file, or a git filter (clean/smudge, eol conversion) is not deterministic | 1 | The tests ran on a tree nobody is going to commit. The paths are listed, with both causes; make the output ignored, keep it, or make the filter deterministic, and verify again. Event `reason=tree_changed`. |
+| *(new in 0.29.0)* A `--reuse` that another run overtook: it started while the reuse ran, or the stamp changed as the reuse took it | 1 | That run may have failed on this very tree, and its start removed the evidence; publishing it again would resurrect it. Event `reason=withdrawn` or `reason=evidence_changed`. |
 
 `--docs-only` judges the **staged** change when something is staged - that is the
 commit being prepared, so an unrelated dirty tree does not block a documentation
@@ -405,12 +409,20 @@ that happened, and a log that counted them would report a task as having verifie
 three times when it verified once. **Nor do they touch the stamp**: a run refused
 for its arguments leaves the existing one as it was.
 
-The last three are verifications that started, and they are recorded, with their
+The last four are verifications that started, and they are recorded, with their
 reason. **A verification that starts removes the stamp first**, so these, a failing
 gate or test, and an interrupted run all leave no stamp of their own - never an
 older one that predates the failure. (An earlier run still in progress that
 finishes later does publish its own: a true claim about the tree it names.) In 0.28.0 the old stamp survived a failure.
 `--floor` never touches the stamp.
+
+*(New in 0.29.0)* **`--reuse`** is judged before it starts, so every refusal of its
+evidence leaves the stamp in place and records nothing; once it starts, it takes
+the stamp and runs the static gates, never the tests. Its stamp is `mode=reused`
+and names the tree the tests ran on; the hook accepts it exactly as a fresh one.
+What it proves and what it leaves to the project - that no test reads an inert
+path - is in "Reuse after inert-only changes", in
+[`01-architecture.md`](01-architecture.md).
 
 ### The hook
 
