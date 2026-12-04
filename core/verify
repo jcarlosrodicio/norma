@@ -212,14 +212,17 @@ record_outcome() {
   return 0
 }
 
-# The temporaries of this run: the index the identity is computed in, and the
-# stamp before it is published. Both are removed however the run ends - a `kill
-# -9` is the one exit no trap sees, and the next run cleans what it leaves.
+# The temporaries of this run: the index the identity is computed in, the list
+# of submodules it corrects, and the stamp before it is published. All are
+# removed however the run ends - a `kill -9` is the one exit no trap sees, and
+# the next run cleans what it leaves.
 VERIFY_TMP_INDEX=""
+VERIFY_TMP_MOVED=""
 VERIFY_DRAFT=""
 on_exit() {
   rc=$?
   [ -z "$VERIFY_TMP_INDEX" ] || rm -f "$VERIFY_TMP_INDEX" "$VERIFY_TMP_INDEX.lock"
+  [ -z "$VERIFY_TMP_MOVED" ] || rm -f "$VERIFY_TMP_MOVED"
   [ -z "$VERIFY_DRAFT" ] || rm -f "$VERIFY_DRAFT"
   record_outcome
 }
@@ -466,14 +469,23 @@ sweep() {
 # computed in a copy of the index, made beside the real one (so it is per
 # worktree, and a split index still finds its shared part); the real index is
 # never touched. The copy keeps the stat cache, so this is one pass over the
-# tree, not a rehash of it. Untracked files leave loose objects behind, which
-# `git gc` removes once nothing reaches them.
+# tree, not a rehash of it - and keeps the index's own mtime too (`cp -p`): git
+# rehashes an entry written in the same second as the index, and a copy stamped
+# with a later time would trust the stat cache for a file rewritten at the same
+# size in that second, naming content the tests never saw. Untracked files leave
+# loose objects behind, which `git gc` removes once nothing reaches them.
 #
 # `.harness/` is left out: it is this gate's own runtime state, written while
 # the run is in progress - the run's events - and never code.
 #
+# A submodule records the commit checked out in it, whatever
+# `submodule.<name>.ignore` says: `add -A` honours `ignore=all` and would keep
+# the commit the index has, while the tests ran against the one checked out.
+# Its uncommitted changes are not recorded - a tree has no place for them.
+#
 # Sets VERIFY_TREE. Any failure answers 1 and leaves it empty: an identity that
 # cannot be computed is never replaced by file times.
+VERIFY_IDENTITY_WHY=""
 tree_of_worktree() {
   VERIFY_TREE=""
   # From the top, whatever the gates or the tests left the cwd at: config.sh runs
@@ -486,14 +498,28 @@ tree_of_worktree() {
   sweep "$ti_dir"/norma-index.*
   VERIFY_TMP_INDEX=$(mktemp "$ti_dir/norma-index.$$.XXXXXX") || return 1
   if [ -f "$ti_real" ]; then
-    cp "$ti_real" "$VERIFY_TMP_INDEX" || return 1
+    cp -p "$ti_real" "$VERIFY_TMP_INDEX" || return 1
   else
     GIT_INDEX_FILE=$VERIFY_TMP_INDEX git read-tree --empty || return 1
   fi
-  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git -c advice.addEmbeddedRepo=false add -A >/dev/null || return 1
+  if ! ti_err=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A 2>&1 >/dev/null); then
+    printf '%s\n' "$ti_err" | sed 's/^/  /' >&2
+    case $ti_err in *"does not have a commit checked out"*) VERIFY_IDENTITY_WHY=nested ;; esac
+    return 1
+  fi
   # Taken out afterwards rather than excluded by a pathspec: `add` exits 1 on a
   # pathspec that names an ignored path, which is what `.harness/` usually is.
   GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch -- .harness >/dev/null || return 1
+  # Every entry `add -A` left differing from the checkout is a submodule it was
+  # told to ignore; update-index records the commit checked out in it. That pass
+  # stats the whole tree again, so it runs only when there is a submodule at all.
+  if GIT_INDEX_FILE=$VERIFY_TMP_INDEX git ls-files -s | grep -q '^160000 '; then
+    VERIFY_TMP_MOVED=$(mktemp "$ti_dir/norma-index.$$.XXXXXX") || return 1
+    GIT_INDEX_FILE=$VERIFY_TMP_INDEX git diff-files -z --name-only --ignore-submodules=dirty > "$VERIFY_TMP_MOVED" || return 1
+    GIT_INDEX_FILE=$VERIFY_TMP_INDEX git update-index -z --stdin < "$VERIFY_TMP_MOVED" || return 1
+    rm -f "$VERIFY_TMP_MOVED"
+    VERIFY_TMP_MOVED=""
+  fi
   ti_tree=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX git write-tree) || return 1
   rm -f "$VERIFY_TMP_INDEX"
   VERIFY_TMP_INDEX=""
@@ -506,6 +532,10 @@ identity_failed() {
   RECORD_REASON=identity
   echo "harness: could not compute the identity of this tree, so nothing is recorded." >&2
   echo "  There is no fallback to file times: a stamp that names no tree vouches for nothing." >&2
+  if [ "$VERIFY_IDENTITY_WHY" = nested ]; then
+    echo "  A directory above is a git repository with no commit, and a tree can only name" >&2
+    echo "  a repository by its commit. Ignore it (.gitignore) or commit in it, then verify again." >&2
+  fi
   exit 2
 }
 
@@ -540,7 +570,7 @@ finish() {
   if [ "$VERIFY_TREE" != "$VERIFY_T0" ]; then
     RECORD_REASON=tree_changed
     echo "harness: the tree changed while it was being verified. These non-ignored files were written by a gate or a test:" >&2
-    git diff-tree -r --no-renames --name-only "$VERIFY_T0" "$VERIFY_TREE" | sed 's/^/  /' >&2 || :
+    git diff-tree -r --no-renames --ignore-submodules=none --name-only "$VERIFY_T0" "$VERIFY_TREE" | sed 's/^/  /' >&2 || :
     echo "  The evidence would describe a tree nobody tested, so nothing is recorded. Make the" >&2
     echo "  gate or the test write somewhere ignored, or keep what it wrote, and verify again." >&2
     exit 1

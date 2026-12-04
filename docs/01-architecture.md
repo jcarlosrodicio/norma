@@ -131,8 +131,13 @@ worktree, and a split index still finds its shared part; an empty index when the
 repository has none yet - then `git add -A` into the copy and `git write-tree`. It
 is the tree git would commit if every non-ignored file were added: index, unstaged
 and untracked alike. The real index is never touched. The copy keeps the stat
-cache, so it costs one pass over the tree rather than a rehash. Untracked files
-leave loose objects behind, which `git gc` removes once nothing reaches them.
+cache, so it costs one pass over the tree rather than a rehash - and it keeps the
+index's own mtime (`cp -p`), which that cache depends on. Git rehashes an entry
+written in the same second as the index ("racy git"); a copy that took a later
+mtime would trust the cache for a file rewritten at the same size in that second,
+and the stamp would name the staged blob while the tests ran on the rewrite.
+Untracked files leave loose objects behind, which `git gc` removes once nothing
+reaches them.
 
 `.harness/` itself is taken out of the copy after the `add`. It is the gate's own
 runtime state, written while the run is in progress (the run's events), and never
@@ -140,12 +145,23 @@ code; a repository whose `.gitignore` lost the line would otherwise fail every
 verification against itself. It is removed after the `add` rather than excluded by
 a pathspec, because `git add` exits 1 on a pathspec that names an ignored path.
 
+A submodule is recorded at the commit **checked out in it**, whatever
+`submodule.<name>.ignore` says. `git add -A` honours `ignore = all` and would keep
+the commit the index has, while the tests ran against the checkout; so after the
+`add`, every entry `git diff-files --ignore-submodules=dirty` still reports is
+re-read with `git update-index`, which records the checked-out commit.
+
+A nested repository **with no commit** (`git init vendor/x`) cannot be named in a
+tree at all - `git add -A` fails on it - so the identity fails and the gate exits 2,
+saying which directory and what to do: ignore it, or commit in it. 0.28.0 never
+looked, so this is a tree 0.28.0 stamped and 0.29.0 refuses.
+
 What the identity **is**: the content and mode of every non-ignored file. What it
 **is not** - written here and printed by the gate under every stamp:
 
 - ignored files (`.env`, `node_modules`, build caches);
 - the toolchain and its version, the machine, the network, the clock;
-- dirty submodule contents - a tree holds only the gitlink;
+- dirty submodule contents - a tree holds only the gitlink, the commit checked out;
 - LFS objects - only the pointer;
 - files marked `assume-unchanged` or `skip-worktree`: the tests see the working
   copy, the tree keeps the indexed blob;
@@ -171,14 +187,17 @@ the tests and the floor guard (T1):
   and the tests saw other content. Catching it would need a filesystem monitor.
 
 **Cost, measured on 2026-12-04 on an Apple M1** (T0 + T1 together, as the gate
-pays them, median of five runs on a warm cache):
+pays them; three rounds of five runs on a warm cache, the median of each round):
 
 | Repository | Files in the tree | T0 + T1 |
 |---|---|---|
-| norma | 111 | 140 ms (139-142) |
-| a scratch clone of a consumer (aqorin) | 9,959 | 308 ms (286-322) |
+| norma | 112 | 187 ms (184-204) |
+| a scratch clone of a consumer (aqorin) | 9,959 | 351 ms (348-384) |
 
-On a tree as small as norma's the cost is the eight git processes, not the tree.
+On a tree as small as norma's the cost is the git processes - ten, and four more
+in a repository with a submodule, whose correction stats the tree a second time -
+not the tree. The submodule check and `cp -p` added about 30 ms on norma and 40 ms
+on the clone to the first measurement (140 and 308 ms).
 A clone has no ignored build output; in a real checkout git does not descend into
 a directory ignored as a whole (`node_modules/`, caches), but that case was not
 measured. A failure to
@@ -194,13 +213,15 @@ verified.
 
 1. **A verification that starts removes the stamp**, once its arguments are valid
    and before anything runs - a failed, refused or interrupted verification leaves
-   **no** stamp, never an older one that predates the failure (in 0.28.0 the old
-   stamp survived a failure). A run refused for its arguments - no target, a
+   **no** stamp of its own, never an older one that predates the failure (in 0.28.0
+   the old stamp survived a failure). The one exception is point 5: an earlier run
+   still in progress that finishes after it publishes its own stamp - a true claim
+   about the tree it names. A run refused for its arguments - no target, a
    `--docs-only` over code - leaves the existing stamp alone, and so does
    `--floor`, which `land` runs.
 2. **Temporary files are per run**, made with `mktemp` and carrying the pid in their
-   name: the temporary index beside the index, the stamp draft in `.harness/`. A
-   trap on `EXIT INT TERM HUP` removes both. A `kill -9` can leave one; the next run
+   name: the temporary index and the list of submodules it corrects, beside the
+   index; the stamp draft in `.harness/`. A trap on `EXIT INT TERM HUP` removes them. A `kill -9` can leave one; the next run
    removes the ones whose process is gone (`kill -0` says "no such process") and
    leaves any other alone - a live run's, or one it is not permitted to signal. Nothing
    ever reads a draft.
@@ -333,13 +354,22 @@ points the hook at the index it will commit, and `write-tree` yields exactly tha
 tree). P is `HEAD^{tree}`, or the empty tree for a root commit. **Every path that
 differs between P and C must have the same entry - mode and blob, or absence - in
 the stamped tree**, computed as the intersection of `git diff-tree -r --no-renames
---name-only P C` and the same between C and the stamped tree. Both print a name
-with the same quoting, so names with spaces, quotes or newlines compare as the
-same string.
+--ignore-submodules=none --name-only P C` and the same between C and the stamped
+tree. Both print a name with the same quoting, so names with spaces, quotes or
+newlines compare as the same string. `--ignore-submodules=none` is pinned on every
+diff the hook takes: a submodule set to `ignore = all` would otherwise make a moved
+gitlink invisible to the content rule and to the docs-only rule alike. A mode
+change, a symlink's target, a deletion and a file that became a directory are
+entries like any other, each tested both ways.
+
+What the commit brings is judged **relative to `HEAD`**, not to the commit an
+amend replaces: an amend is checked on what is new against `HEAD`, so content a
+commit took in without the hook (`--no-verify`, or a hook not yet installed) stays
+in it through any later amend.
 
 - Refused, because each puts a blob in C that was never verified: editing after
   verifying; hunk-level staging (`git add -p`) whose result was not the verified
-  file; an amend that brings new content.
+  file; an amend that brings content new relative to `HEAD`.
 - Accepted: **a commit holding some of the verified files and not others**, and a
   verified untracked file left out. The commit skill makes atomic commits from one
   verified change, and strict equality would make each of them re-run the gate.
@@ -361,9 +391,11 @@ the previous targets, ready to paste - because the agent that trips one has
 usually lost track of what it verified. A git error computing any of the above
 refuses.
 
-The holes, said plainly: `git commit --no-verify`, which no git hook can close, and
+The holes, said plainly: `git commit --no-verify`, which no git hook can close;
 the git operations that run no pre-commit hook at all - `cherry-pick`, `rebase`,
-a `merge` without conflict. CI running the full suite on the pull request is the
+a `merge` without conflict; and an amend of a commit that entered by one of those,
+which is judged only on what is new relative to `HEAD` and so keeps the unverified
+content it already had. CI running the full suite on the pull request is the
 backstop, and the loop template says so explicitly rather than pretending
 otherwise.
 

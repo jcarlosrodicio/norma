@@ -95,9 +95,9 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   C=$(git write-tree 2>/dev/null) || fail "git could not compute the tree being committed, so it cannot be compared with the verified one."
   P=$(git rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null) || P=$(git hash-object -t tree /dev/null)
   if [ "$C" != "$S_TREE" ]; then
-    CHANGED=$(git diff-tree -r --no-renames --name-only "$P" "$C") \
+    CHANGED=$(git diff-tree -r --no-renames --ignore-submodules=none --name-only "$P" "$C") \
       || fail "git could not list what this commit changes, so it cannot be compared with the verified tree."
-    UNVERIFIED=$(git diff-tree -r --no-renames --name-only "$C" "$S_TREE") \
+    UNVERIFIED=$(git diff-tree -r --no-renames --ignore-submodules=none --name-only "$C" "$S_TREE") \
       || fail "git could not compare this commit with the verified tree."
     # Both listings quote a name the same way, so a name with a space, a quote
     # or a newline compares as the same string on both sides.
@@ -118,7 +118,7 @@ $(printf '%s\n' "$NOT_VERIFIED" | sed 's/^/    /')
   if [ "$S_MODE" = docs-only ]; then
     PATTERN=$(code_pattern)
     if [ -n "$PATTERN" ]; then
-      COMMITTED=$(git -c core.quotepath=false diff-tree -r --no-renames --name-only "$P" "$C") \
+      COMMITTED=$(git -c core.quotepath=false diff-tree -r --no-renames --ignore-submodules=none --name-only "$P" "$C") \
         || fail "git could not list what this commit changes, so a docs-only stamp cannot be checked against it."
       STAGED_CODE=$(printf '%s\n' "$COMMITTED" | sed 's/^"//' | grep -E "^($PATTERN)(/|\$)" || true)
       [ -z "$STAGED_CODE" ] || fail "The last verification was --docs-only, and you are committing code:

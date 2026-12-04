@@ -479,6 +479,93 @@ git worktree remove --force "$WT"
 rm -rf "$WT"
 done_repo
 
+# Racy git: an entry written in the same second as the index cannot be trusted
+# from the stat cache, so git rehashes it. A copy of the index that took a later
+# mtime would trust it, and name a blob the tests never saw. The times are fixed
+# rather than raced, and ctime is left out of the comparison, so the case is the
+# same on every run: the staged and the rewritten file share size and mtime.
+new_repo; with_gate
+git config core.trustctime false
+printf '.harness/\n' > .gitignore
+mkdir -p src && echo 'aaa' > src/a.ts
+git add . && git commit -qm base
+git switch -qc racy
+echo 'bbb' > src/a.ts && touch -t 202601011000 src/a.ts
+git add src/a.ts
+echo 'ccc' > src/a.ts && touch -t 202601011000 src/a.ts
+touch -t 202601011000 .git/index
+gate unit
+assert_eq "a file rewritten at the same size and second as the index verifies" "$RC" 0
+assert_eq "and the stamp holds what the tests saw, not the stale stat cache" \
+  "$(git cat-file -p "$(stamp_field tree):src/a.ts")" "ccc"
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+git config core.hooksPath .githooks
+set +e; OUT=$(git commit -qm staged-version 2>&1); RC=$?; set -e
+assert_eq "so committing the staged version nobody tested is refused" "$RC" 1
+assert_has "naming it" "$OUT" "src/a.ts"
+done_repo
+
+# A submodule set to `ignore = all` is skipped by `git add -A`; the identity
+# still records the commit checked out in it, which is what the tests ran on.
+# A repository to use as one, with two commits so its checkout can move.
+sub_source() {
+  SM=$(mktemp -d)
+  git -C "$SM" init -q -b main
+  git -C "$SM" config user.email t@example.com
+  git -C "$SM" config user.name Test
+  git -C "$SM" config commit.gpgsign false
+  echo 1 > "$SM/f"
+  git -C "$SM" add f
+  git -C "$SM" commit -qm one
+  git -C "$SM" commit -q --allow-empty -m two
+}
+# Adds it at m, checked out at its first commit, ignored by every diff, and
+# commits that with no hook armed.
+with_ignored_submodule() {
+  sub_source
+  git -c protocol.file.allow=always submodule add -q "$SM" m >/dev/null 2>&1
+  git -C m checkout -q HEAD~1
+  git add m
+  git config -f .gitmodules submodule.m.ignore all
+  git add .gitmodules
+  git -c core.hooksPath=/dev/null commit -qm submodule
+}
+
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+with_ignored_submodule
+git -C m checkout -q main
+gate unit
+assert_eq "a submodule moved under ignore=all verifies" "$RC" 0
+assert_eq "and the stamp names the commit checked out in it" \
+  "$(git rev-parse "$(stamp_field tree):m")" "$(git -C m rev-parse HEAD)"
+assert_no "not the one the index still has" "$(git rev-parse "$(stamp_field tree):m")" "$(git rev-parse HEAD:m)"
+rm -rf "$SM"
+done_repo
+
+# A repository with no commit cannot be named in a tree. Refused, with the way
+# out: 0.28.0 never looked, so this is the one tree it verified that 0.29.0 will not.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+mkdir -p vendor/x && git -C vendor/x init -q
+gate unit
+assert_eq "a nested repository with no commit is an identity failure" "$RC" 2
+assert_has "naming it" "$OUT" "vendor/x"
+assert_has "saying why" "$OUT" "a git repository with no commit"
+assert_has "and what to do" "$OUT" "Ignore it (.gitignore) or commit in it"
+assert_nofile "with no stamp" .harness/stamp
+printf 'vendor/x/\n' >> .gitignore
+gate unit
+assert_eq "ignored, it verifies" "$RC" 0
+sed '/vendor/d' .gitignore > .gitignore.new && mv .gitignore.new .gitignore
+echo x > vendor/x/f
+git -C vendor/x add f
+git -C vendor/x -c user.email=t@example.com -c user.name=Test -c commit.gpgsign=false commit -qm one
+gate unit
+assert_eq "and with a commit in it, it verifies too" "$RC" 0
+done_repo
+
 # ------------------------------------------- the stamp's lifecycle (P1, C4) ----
 echo ""
 echo "the stamp's lifecycle"
@@ -1637,6 +1724,101 @@ commit -m one-edited
 assert_eq "and an edit after verifying is caught in a name with a newline" "$RC" 1
 assert_has "naming it, quoted" "$OUT" 'src/new\nline.ts'
 assert_no "and not the one that was verified" "$OUT" "with space"
+done_repo
+
+# Content is more than bytes: a mode, a link target, an absence, a directory
+# where a file was. Each is accepted as verified and refused once changed after.
+hook_repo
+chmod +x src/a.ts
+gate unit
+git add src
+commit -m executable
+assert_eq "v2: a mode change that was verified is accepted" "$RC" 0
+gate unit
+chmod -x src/a.ts
+git add src
+commit -m not-executable
+assert_eq "and one made after verifying is refused" "$RC" 1
+assert_has "naming the file" "$OUT" "src/a.ts"
+done_repo
+
+hook_repo
+ln -s a.ts src/l
+gate unit
+git add src
+commit -m link
+assert_eq "v2: a symlink that was verified is accepted" "$RC" 0
+gate unit
+rm src/l && ln -s b.ts src/l
+git add src
+commit -m retargeted
+assert_eq "and one retargeted after verifying is refused" "$RC" 1
+assert_has "naming the link" "$OUT" "src/l"
+done_repo
+
+hook_repo
+git rm -q src/b.ts
+gate unit
+commit -m deleted
+assert_eq "v2: a deletion that was verified is accepted" "$RC" 0
+gate unit
+git rm -q src/a.ts
+commit -m deleted-late
+assert_eq "and one made after verifying is refused" "$RC" 1
+assert_has "naming the file" "$OUT" "src/a.ts"
+done_repo
+
+hook_repo
+rm src/a.ts && mkdir src/a.ts && echo 'in' > src/a.ts/in.ts
+gate unit
+git add -A src
+commit -m now-a-directory
+assert_eq "v2: a file that became a directory, verified, is accepted" "$RC" 0
+done_repo
+
+hook_repo
+gate unit
+rm src/b.ts && mkdir src/b.ts && echo 'in' > src/b.ts/in.ts
+git add -A src
+commit -m directory-late
+assert_eq "and one that became a directory after verifying is refused" "$RC" 1
+assert_has "naming what is inside it" "$OUT" "src/b.ts/in.ts"
+done_repo
+
+# A submodule under ignore=all: every diff the hook takes looks at it anyway.
+hook_repo
+git config --unset core.hooksPath
+with_ignored_submodule
+git config core.hooksPath .githooks
+echo 'a2' >> src/a.ts
+gate unit
+git -C m checkout -q main
+git add src/a.ts
+git add -f m
+commit -m moved-after-verifying
+assert_eq "v2: a submodule moved after verifying is refused, ignore=all notwithstanding" "$RC" 1
+assert_has "naming it" "$OUT" "  m"
+gate unit
+commit -m moved-and-verified
+assert_eq "and accepted once the move is verified" "$RC" 0
+rm -rf "$SM"
+done_repo
+
+hook_repo
+git config --unset core.hooksPath
+with_ignored_submodule
+git config core.hooksPath .githooks
+sed 's/^HARNESS_CODE_PATHS=.*/HARNESS_CODE_PATHS="src spec m"/' scripts/harness/config.sh > c.new && mv c.new scripts/harness/config.sh
+git add scripts/harness/config.sh && git -c core.hooksPath=/dev/null commit -qm 'm is code'
+echo '# d' > docs/note.md
+git -C m checkout -q main
+gate --docs-only
+git add docs/note.md
+git add -f m
+commit -m docs-and-a-submodule
+assert_eq "v2: a submodule that is code, against a docs-only stamp, is refused" "$RC" 1
+assert_has "as code" "$OUT" "vouches for no test"
+rm -rf "$SM"
 done_repo
 
 # Strict, never a fallback: a v2 stamp that says nothing usable refuses, even

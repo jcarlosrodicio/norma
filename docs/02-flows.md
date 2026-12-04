@@ -315,6 +315,7 @@ the day that changed, the documented bootstrap would break.
 | `config.sh` missing, or missing a contract function or `HARNESS_CODE_PATHS` | 2 | A gate that silently runs nothing is worse than no gate. |
 | Not a git checkout | 2 | The stamp names the tree it verified, and only git can compute one. In 0.28.0 a run with no repository could still stamp. |
 | The tree's identity cannot be computed, before the gates or after the tests | 2 | A stamp that names no tree vouches for nothing, and file times are not a substitute. Event `reason=identity`. |
+| *(new in 0.29.0)* A nested git repository with no commit (`git init vendor/x`) | 2 | The identity case most likely to meet in practice: a tree names a nested repository by its commit, and this one has none, so `git add -A` fails on it. The gate names the directory and the remedy - ignore it in `.gitignore`, or commit in it. 0.28.0 never looked and stamped. Event `reason=identity`. |
 | The tree changed during the run - a gate or a test wrote a non-ignored file | 1 | The tests ran on a tree nobody is going to commit. The paths are listed; make the output ignored, or keep it and verify again. Event `reason=tree_changed`. |
 
 `--docs-only` judges the **staged** change when something is staged - that is the
@@ -333,10 +334,11 @@ that happened, and a log that counted them would report a task as having verifie
 three times when it verified once. **Nor do they touch the stamp**: a run refused
 for its arguments leaves the existing one as it was.
 
-The last two are verifications that started, and they are recorded, with their
+The last three are verifications that started, and they are recorded, with their
 reason. **A verification that starts removes the stamp first**, so these, a failing
-gate or test, and an interrupted run all leave no stamp at all - never an older one
-that predates the failure. In 0.28.0 the old stamp survived a failure.
+gate or test, and an interrupted run all leave no stamp of their own - never an
+older one that predates the failure. (An earlier run still in progress that
+finishes later does publish its own: a true claim about the tree it names.) In 0.28.0 the old stamp survived a failure.
 `--floor` never touches the stamp.
 
 ### The hook
@@ -348,7 +350,7 @@ that predates the failure. In 0.28.0 the old stamp survived a failure.
 | `.harness/stamp` unreadable, not `norma.stamp/2`, a key missing or repeated, or a `tree` that is not a tree | A stamp that cannot say what it verified vouches for nothing. **It never falls back to file times**, even with a 0.28.0 stamp beside it. |
 | *(new in 0.29.0)* The stamp was made on another branch | A stamp vouches for the branch it was made on. The case it costs is verifying on `master` and then `git switch -c` - the order the loop already forbids. |
 | *(new in 0.29.0)* The stamp's base is not an ancestor of `HEAD` | It was verified against a history this branch no longer contains. |
-| The commit holds content that is not in the verified tree | Edited after verifying, staged by hunks into a version nobody verified, or brought in by an amend. Judged on content, not file times: a `touch` with no change passes. The refusal prints the previous selection, ready to paste. |
+| The commit holds content that is not in the verified tree | Edited after verifying, staged by hunks into a version nobody verified, or brought in by an amend - new relative to `HEAD`, not to the commit the amend replaces. A moved submodule counts, `ignore = all` notwithstanding. Judged on content, not file times: a `touch` with no change passes. The refusal prints the previous selection, ready to paste. |
 | `docs-only` stamp with code among the committed paths | A docs-only run with something staged judges only what is staged, so code edited before it can sit in its tree, and it vouches for no test at all. |
 | A git error computing the tree being committed, or comparing it | The comparison is the evidence; without it there is none. |
 | A `.harness/verified` that is not one line of the 0.28.0 shape (and no `.harness/stamp`) | Only a 0.28.0 gate writes that shape. Anything else is no stamp a gate wrote. |
@@ -358,6 +360,11 @@ A commit that holds **some** of the verified files is accepted, and the hook say
 that its combination was not verified as a whole: no content in it went
 unverified, but an intermediate commit of a series can hold a file without the one
 it needs. The pull request's CI verifies the final head.
+
+What the hook cannot see: a commit made with `--no-verify`, the operations that
+run no pre-commit hook (`cherry-pick`, `rebase`, a `merge` without conflict), and
+an amend of a commit that entered either way - it is judged only on what is new
+relative to `HEAD`, so it keeps the unverified content it already had.
 
 ### `install.sh`
 
