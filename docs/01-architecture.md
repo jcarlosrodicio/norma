@@ -391,11 +391,24 @@ what enables the selector, and the lists that raise the bar, are read from the
   question for the selector) and the `--docs-only` judgement are reached before
   it is sourced, and held read-only: assigning one fails the run, with no
   stamp - exit 1 under bash 3.2 too, `/bin/sh` on macOS, whose exit trap sees
-  a status of 0 after a fatal error and would otherwise pass it on. What it can
-  still do - when its gates run,
-  as at any time since 0.28.0 - is replace what runs after that, the T1 check
-  included: config.sh is the project's code, and CI's full run is what holds
-  against a hostile one.
+  a status of 0 after a fatal error and would otherwise pass it on.
+- **What `config.sh` can still do, and what holds against it.** It is the
+  project's code, run in the gate's shell, so from the moment it is sourced -
+  as at any time since 0.28.0 - it can replace whatever runs after that: call
+  `exit_ok`, define `harness_test_all` as a no-op, redefine the T1 check. CI's
+  `--full` sources the same branch's `config.sh`, so CI is no defence against
+  a hostile one. There is no sandbox in this version. What holds is in two
+  parts:
+  - *mechanical*, whatever the agent intends: the trusted lists, the change
+    set and the verdict, computed before `config.sh` is sourced and held
+    read-only; a trust error that fails closed; and the hook's checks at
+    commit time;
+  - *the trust model*, which rests on the agents and humans: a change to
+    `scripts/harness/config.sh` is a mandatory trigger, the floor guard names
+    it, and it falls under the Deep/owner review that `scripts/harness/**` and
+    the owner paths get. Integration is controlled by `land` and the review
+    statuses. CI catches only what the change's own `config.sh` does not
+    disable.
 - **The selector that runs is the working tree's.**
 
 **The change set** is one function, `change_set`, and `verify --files` prints it:
