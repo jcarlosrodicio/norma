@@ -326,7 +326,8 @@ Two limits, both found by review and neither closed:
 ```sh
 scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>]
 scripts/harness/land --landing [<pr>]
-scripts/harness/land --review <pr> blocking=<n> unresolved=<n>
+scripts/harness/land --review <pr> [tier=<t>] blocking=<n> unresolved=<n>
+scripts/harness/land --tier <pr>
 ```
 
 Waits for the pull request's CI, merges exactly the commit that went green, then
@@ -654,6 +655,120 @@ Measured on 2026-11-17 over 316 merged pull requests on the consumers: the base
 moved during the wait in 20, touching files the pull request also touched in 14,
 and none left the base branch red. A second CI run on every landing would pay for
 a case that has not happened.
+
+#### Review tiers and convergence
+
+An opt-in, decided in [`proposals/0.29.0-adaptive-verification.md`](proposals/0.29.0-adaptive-verification.md)
+section 3. With `HARNESS_REVIEW_TIERS` unset, `land` behaves exactly as in 0.28.0;
+a `tier=` given to `--review` is accepted and not recorded.
+
+Seven concepts, seven owners:
+
+| Concept | Decided by | Mechanical? |
+|---|---|---|
+| Minimum tier | `land`, from the change's files + trusted config + floor | yes |
+| Review method | `adversarial-review`, scaled by tier | no - instructions |
+| Verdict | `norma/review` status: tier, round, blocking, unresolved | posted by `land --review`; the counts are self-reported |
+| Identity of the reviewed code | the status lives on one sha; `--review` needs a clean checkout at it | yes |
+| Convergence | count of failing `norma/review` statuses on the PR's commits | derived, with stated limits |
+| Human intervention | owner paths, floor, "Owner review" comment, non-convergence | yes |
+| Authorization to merge | `Landing:` line + `--owner` | yes (unchanged) |
+
+**Configuration**, in `config.sh`, read from the default branch as every `land`
+setting is:
+
+```sh
+HARNESS_REVIEW_TIERS=on          # opt-in; any other value refuses
+HARNESS_REVIEW_DEEP_PATHS="..."  # the default branch's ∪ the pull request's own
+HARNESS_REVIEW_QUICK_PATHS="..." # the default branch's only
+HARNESS_REVIEW_MAX_ROUNDS=3      # the default branch's only; integer >= 1, 3 when unset
+```
+
+`TIERS=on` implies `HARNESS_LAND_REVIEW=required`: a tier with no review to check
+it means nothing. A list that raises the bar is read from the default branch and
+from the pull request together; one that lowers it, from the default branch
+alone. The pull request's lists - `HARNESS_REVIEW_DEEP_PATHS`, and
+`HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` for the
+quick rule - are read from its `config.sh` at the head as literal assignments,
+with `sed`, from the commit when git has it and from GitHub otherwise. **The pull
+request's `config.sh` is never run in `land`'s shell**: a list it builds any other
+way is not seen, which can only leave the bar where the default branch sets it.
+Every list is matched with globbing off, in GitHub's syntax, in any case; a
+pattern that cannot be read is a doubt, and every doubt is deep.
+
+**The minimum tier** of a pull request, from its files by name and by previous
+name:
+
+- **deep** if any file matches `HARNESS_REVIEW_DEEP_PATHS`; or the effective
+  owner paths - `HARNESS_LAND_OWNER_PATHS` plus the fixed paths
+  `HARNESS_LAND_FIXED_PATHS` leaves to the owner; or a verification mechanism -
+  `scripts/harness/**` (except a norma upgrade identical to the norma installed
+  here), `.githooks/**`, `.github/workflows/**`, `HARNESS_SELECT_PATHS`; or the
+  floor guard, run by `land --review` on the head checkout it already requires,
+  finds the bar lowered or cannot check. Under `HARNESS_LAND_FIXED_PATHS=all` the
+  workflows are the agent's to land and still deep to review: deep does not imply
+  human. A file list, a file count or a `config.sh` that cannot be read, or more
+  files than GitHub lists, is deep.
+- **quick** if no file is in the verification-relevant set - `HARNESS_CODE_PATHS`,
+  `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`, `scripts/harness/`, `.githooks/` -
+  or every file matches `HARNESS_REVIEW_QUICK_PATHS`; and no file is an agent
+  instruction (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.agents/**`, `.claude/**`,
+  in any directory, and `docs/harness/**`), which changes what agents do.
+- **standard** otherwise. The agent may review at a higher tier, never a lower one.
+
+`land --tier <pr>` prints the minimum on stdout and the reasons on stderr. From a
+checkout at the head it judges the floor too; from anywhere else it says the floor
+was not judged, which can only raise the minimum, to deep, at `--review`. The form
+without a pull request reads `verify --files` and comes after that option exists.
+
+**`land --review <pr> tier=<t> blocking=<n> unresolved=<n>`**, with tiers on:
+
+1. `tier` is required, and must be at least the minimum. A lower one refuses with
+   nothing posted, naming the files and the reasons.
+2. **The round is derived, not declared.** F = the failing `norma/review` postings
+   on the pull request's commits (`pulls/<n>/commits`, then the full status list
+   of each commit, which keeps overwritten postings). The posting being made is
+   round F + 1.
+3. **Escalation when the budget is spent with blockers.** A failing posting at
+   round ≥ `HARNESS_REVIEW_MAX_ROUNDS` makes F ≥ MAX, and that alone makes the
+   pull request the owner's to land. No extra round is demanded first and no
+   separate mark is stored; `--review` prints the escalation when it posts that
+   failure. A success at any round ≤ MAX escalates nothing.
+4. The status description is `tier=<t> min=<m> round=<r>/<max> blocking=<b> unresolved=<u>`,
+   `min` the minimum computed at `--review`, floor included. Rounds that cannot be
+   counted are posted as `round=unknown/<max>`, and `--review` says the pull
+   request is the owner's.
+
+**At the merge**, with tiers on:
+
+- There must be a `success` on the head whose `tier` is at least both its
+  recorded `min` and the minimum recomputed from the paths. A verdict with no
+  tier or minimum refuses.
+- The floor is judged once, at `--review`, where the head is checked out. At the
+  merge it is not recomputed, so it does not depend on where `land` runs. The
+  norma-upgrade exception does: it needs the checkout at the head and the norma
+  installed here, and without them `scripts/harness/` counts as deep - the
+  conservative side.
+- Under `Landing: agent`, F ≥ MAX on the pull request's commits makes it the
+  owner's to land - "did not converge" - and so do rounds that cannot be counted.
+  `--landing <pr>` answers the same. Under `Landing: owner`, and with `--owner`,
+  the owner is already the one landing.
+
+**Limits, as they are:**
+
+- **A status is forgeable.** Anyone who can post statuses - the agent's own `gh`
+  token included - can post `norma/review` without `land`. What `land` checks is
+  the description's shape and tier, not who posted it. Independence needs a poster
+  the author does not control (a CI job) - out of scope.
+- **Counts are self-reported**, as in 0.28.0.
+- **The round count is a lower bound.** A round that never posted a verdict is not
+  counted, and a review can iterate locally without posting. What is counted
+  cannot be erased: statuses cannot be deleted.
+- **A force push removes old commits from the pull request's list**, and their
+  failures are then invisible. A `head_ref_force_pushed` event in its timeline,
+  more than 250 commits, or an API error makes the rounds **unknown**, and the
+  pull request the owner's. `land`'s own updates are merges, so the loop never
+  needs a force push.
 
 ### `profiles/*.sh` - stack adapters
 

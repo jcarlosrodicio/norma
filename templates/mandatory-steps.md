@@ -258,7 +258,9 @@ Either way, with `HARNESS_LAND_REVIEW=required` in `scripts/harness/config.sh`,
 `land` merges only a head carrying a passing review verdict - the commit status
 `norma/review`, posted with `scripts/harness/land --review <pr> blocking=<n>
 unresolved=<n>` from a checkout at that head - a verdict the review reports, tied
-to that commit. A push after it needs a new review.
+to that commit. A push after it needs a new review. With `HARNESS_REVIEW_TIERS=on`
+the verdict also names `tier=<deep|standard|quick>`, no lower than
+`scripts/harness/land --tier <pr>` prints.
 
 Either way, `land` needs the paths CI ignores in `HARNESS_LAND_NO_CI`
 (`scripts/harness/config.sh`) when the workflow has a `paths-ignore`: without them a

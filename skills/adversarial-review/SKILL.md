@@ -328,7 +328,10 @@ from a checkout at the pull request's head. It posts the commit status
 `norma/review` - success only with nothing blocking and nothing unresolved - and a
 project that sets `HARNESS_LAND_REVIEW=required` lands no head without a passing
 one. The event and the report say what the review found; the status says which
-commit it found it in, which is the only thing a merge can check.
+commit it found it in, which is the only thing a merge can check. A project with
+`HARNESS_REVIEW_TIERS=on` in `config.sh` adds `tier=<deep|standard|quick>`, the
+tier the review ran at, no lower than the minimum `scripts/harness/land --tier
+<pr>` prints; `land` counts the round itself.
 
 ---
 

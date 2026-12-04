@@ -366,9 +366,14 @@ working outside a repository sees.
 | Under `Landing: agent`, without `--owner`: a comment or review from the repository's own people whose first line starts `Owner review`, whatever its verdict, read before the CI wait and again before each merge; or comments or reviews that cannot be read | 1 | The owner and the agents share one account, so this line is how the owner takes one pull request back. A comment can take a merge away, never grant one; only `--owner` lands it. Its limits - a comment edited or deleted, the seconds before the merge - are in `01-architecture.md`. |
 | `HARNESS_LAND_REVIEW` other than `required` or unset | 2 | A typo would silently turn the requirement off. |
 | With `HARNESS_LAND_REVIEW=required`: no `norma/review` on the head, one that is not `success`, or one that cannot be read | 1 | A review vouches for one commit; a head without a passing verdict is one nobody vouched for. Asked before the CI wait, and `--owner` does not replace it. The message names `land --review`. |
-| `--review` without exactly a pull request, `blocking=<n>` and `unresolved=<n>` | 2 | A verdict a machine reads has one shape. |
+| `--review` without exactly a pull request, `blocking=<n>` and `unresolved=<n>` - and, optionally, `tier=<deep\|standard\|quick>` | 2 | A verdict a machine reads has one shape. |
 | `--review` from a checkout that is not the pull request's head, or with changes to tracked files, staged or not, or whose head cannot be read | 1 | The verdict is posted for the commit checked out, so that is the commit it has to be. Untracked files are not read: a worktree always has some. |
 | `--review` that GitHub refuses to post | 1 | Said, so nobody assumes a verdict that is not there. |
+| `HARNESS_REVIEW_TIERS` other than `on` or unset; with it on, `HARNESS_REVIEW_MAX_ROUNDS` that is not a whole number of 1 or more | 2 | A typo would silently turn the tiers, or the round budget, off. Decided before GitHub is asked anything. |
+| With `HARNESS_REVIEW_TIERS=on`: `--review` without `tier=<deep\|standard\|quick>` | 2 | A verdict that names no tier cannot be held to a minimum. |
+| With `HARNESS_REVIEW_TIERS=on`: `--review` with a tier below the pull request's minimum - a Deep path, an owner path, a verification mechanism, a lowered or unchecked floor, a doubt about its files, or a file that needs tests or is an agent instruction for quick | 1 | The change sets the depth of its review, not its author. The message names the files and the reasons, and nothing is posted. `land --tier <pr>` says the minimum beforehand. |
+| With `HARNESS_REVIEW_TIERS=on`, at the merge: a passing `norma/review` that names no tier or minimum, or whose tier is below its recorded minimum or below the minimum its files set now | 1 | A status anyone can post is held to both minimums: the one recorded at `--review`, which carries the floor judged at the head, and the one its paths set, recomputed. |
+| With `HARNESS_REVIEW_TIERS=on`, under `Landing: agent`, without `--owner`: as many failing `norma/review` rounds on the pull request's commits as `HARNESS_REVIEW_MAX_ROUNDS` - "did not converge" - or rounds that cannot be counted: a force push in its timeline, more than 250 commits, or a read that fails | 1 | A review still blocking after its budget is a question for the owner, not a fourth round. Rounds that cannot be counted could hide failures. Its limits - a forgeable status, a count that is a lower bound - are in `01-architecture.md`. |
 | The head moved while the files were read, or moved by more than `land`'s own update to its base | 1 | The files checked must be those of the head the merge is pinned to. Run it again. |
 | The pull request or the companion not open | 1 | Checked for both before anything merges, so a closed companion never leaves half a delivery. |
 | The companion's repository takes no merge method its rules leave, or how it merges cannot be read | 1 | Checked before anything merges; the companion is merged the way its own repository takes, which may not be `HARNESS_LAND_METHOD`. |
@@ -396,8 +401,13 @@ when the line says so, and under `agent` `owner` again for a pull request the
 change makes the owner's, with the reason on stderr - from the same rules `land`
 refuses with, so asking first and landing never disagree.
 
-`land` reads `HARNESS_LAND_NO_CI`, `HARNESS_LAND_OWNER_PATHS`, `HARNESS_LAND_FIXED_PATHS`, `HARNESS_LAND_REVIEW` and `HARNESS_LAND_METHOD` the same way, from
-`config.sh` on the default branch: a branch that empties its own CI wait with
+`land --tier <pr>` refuses nothing but a missing pull request, extra arguments
+(exit 2) and a head commit it cannot read (exit 1): it prints the minimum review
+tier on stdout and the reasons on stderr, and a doubt is `deep`.
+
+`land` reads `HARNESS_LAND_NO_CI`, `HARNESS_LAND_OWNER_PATHS`, `HARNESS_LAND_FIXED_PATHS`, `HARNESS_LAND_REVIEW`, `HARNESS_LAND_METHOD` and the `HARNESS_REVIEW_*` settings the same way, from
+`config.sh` on the default branch - the pull request's own `config.sh` is only read
+as text, for lists that can raise its minimum tier, never run: a branch that empties its own CI wait with
 `HARNESS_LAND_NO_CI="**"` still waits. With no default branch known to git, or no
 `config.sh` on it, it says so, names `git remote set-head origin -a`, and lands
 with the defaults - every pull request waits for CI, merged with `merge`. That

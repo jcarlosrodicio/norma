@@ -326,7 +326,9 @@ Then:
    commit, and a project with `HARNESS_LAND_REVIEW=required` lands nothing without
    a passing one. A fix pushed after it - a red check, a conflict - is a head
    nobody reviewed: review that diff, record the review, and post again. Never
-   post counts you did not get from a review.
+   post counts you did not get from a review. With `HARNESS_REVIEW_TIERS=on` in
+   `config.sh` the verdict also takes `tier=<deep|standard|quick>`, the tier the
+   review ran at, no lower than `scripts/harness/land --tier <pr>` prints.
 
    Then run `scripts/harness/land --landing <pr>`
    from this branch's checkout, at the head you pushed, and act on what it prints;

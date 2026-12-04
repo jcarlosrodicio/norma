@@ -1129,6 +1129,21 @@ case "$1 $2" in
           [ -z "${OWNER_REVIEWS:-}" ] || jq -r "$5" "$OWNER_REVIEWS"
         fi
         exit 0 ;;
+      # review rounds: PR_COMMITS are the pull request's commits; FAILED lists one
+      # sha per failing norma/review posted on it - twice for one overwritten -
+      # among a passing one, a pending one and another context's failure, all run
+      # through land's own --jq. FORCE_PUSHED puts a force push in the timeline.
+      */pulls/*/commits*) [ -z "${COMMITS_FAIL:-}" ] || exit 1; echo "${PR_COMMITS:-abcdef0123456789}" | tr , '\n'; exit 0 ;;
+      */issues/*/timeline*)
+        [ -z "${TIMELINE_FAIL:-}" ] || exit 1
+        ev=commented; [ -z "${FORCE_PUSHED:-}" ] || ev=head_ref_force_pushed
+        printf '[{"event": "committed"}, {"event": "%s"}]\n' "$ev" | jq -r "$5"; exit 0 ;;
+      */commits/*/statuses*)
+        [ -z "${STATUSES_FAIL:-}" ] || exit 1
+        s=${3#*/commits/}; s=${s%%/*}
+        printf '%s\n' "${FAILED:-}" | tr , '\n' | jq -Rn --arg s "$s" '[inputs | select(. == $s) | {context: "norma/review", state: "failure"}]
+          + [{context: "norma/review", state: "success"}, {context: "norma/review", state: "pending"}, {context: "ci", state: "failure"}]' \
+          | jq -r "$5"; exit 0 ;;
     esac
     [ -z "${FILES_FAIL:-}" ] || exit 1
     # the companion's files are CO_FILES; PREV are the old names of renamed files,
@@ -1221,6 +1236,14 @@ case "$1 $2" in
     else p="${HEAD_SHA-abcdef0123456789}"; fi
     echo "$p 0123456789fedcba" ;;
   "api repos/me/app/compare/0123456789fedcba...master") echo "${COMPARE-identical}" ;;
+  # the pull request's commit count: PR_COMMIT_COUNT, or as many as PR_COMMITS
+  "api repos/me/app/pulls/"*) echo "${PR_COMMIT_COUNT:-$(echo "${PR_COMMITS:-abcdef0123456789}" | tr , '\n' | wc -l | tr -d ' ')}" ;;
+  # its config.sh at a head git does not have: the file PR_CONF, none (a 404)
+  # without it, or PR_CONF_FAIL - a read that fails
+  "api repos/me/app/contents/"*)
+    [ -z "${PR_CONF_FAIL:-}" ] || { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    [ -n "${PR_CONF:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$PR_CONF" ;;
   "api repos/"*)
     [ -z "${REF_GONE:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     [ -z "${REF_FORBIDDEN:-}" ] || { echo "gh: Forbidden (HTTP 403)" >&2; exit 1; } ;;
@@ -2085,6 +2108,340 @@ git remote set-url origin https://github.com/me/app.git/
 LAND_ENV=""
 landing 7
 assert_has "reads the repository from a remote with a trailing slash" "$LOG" "pr merge 7 -R me/app "
+done_repo
+
+# Review tiers, HARNESS_REVIEW_TIERS=on: a verdict names its tier, never below the
+# minimum the pull request's files, the trusted lists and the floor set; the
+# rounds are counted from the failing verdicts on its commits, and past the
+# budget - or when they cannot be counted - the pull request is the owner's.
+new_repo; with_land
+printf '#!/bin/sh\necho "floor stub $*"\nexit ${FLOOR_RC:-0}\n' > scripts/harness/verify
+chmod +x scripts/harness/verify
+git add scripts/harness/verify
+# commits config.sh to master and points origin at it: the trusted config
+trusted() {
+  git add scripts/harness/config.sh && git commit -qm config --no-verify --allow-empty
+  git update-ref refs/remotes/origin/master HEAD
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+}
+# land --tier, its answer in OUT and its reasons in ERR
+tiering() {
+  : > "$R/gh.log"
+  set +e
+  OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
+    sh scripts/harness/land --tier "$@" 2>"$R/tier.err"); RC=$?
+  ERR=$(cat "$R/tier.err"); LOG=$(cat "$R/gh.log")
+  set -e
+}
+# Off, land is what it was: a tier is taken and not recorded, and neither the
+# environment nor the branch turns tiers on.
+trusted
+LAND_ENV="HEAD_SHA=local"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "tiers off: a verdict with a tier is posted" "$RC" 0
+assert_has "as it was, with no tier in it" "$LOG" "-f description=blocking=0 unresolved=0 token"
+assert_has "saying the tier is not recorded" "$OUT" "tier=deep is not recorded"
+LAND_ENV="HEAD_SHA=local HARNESS_REVIEW_TIERS=on HARNESS_REVIEW_QUICK_PATHS=**"
+landing --review 7 blocking=0 unresolved=0
+assert_eq "tiers set only in the environment are off" "$RC" 0
+assert_has "and the verdict is the old one" "$LOG" "-f description=blocking=0 unresolved=0 token"
+echo 'HARNESS_REVIEW_TIERS=on' >> scripts/harness/config.sh
+LAND_ENV="" BRANCH_ONLY=1
+landing 7
+assert_eq "tiers turned on by the branch alone ask for no review" "$RC" 0
+BRANCH_ONLY=
+git checkout -q scripts/harness/config.sh
+tiering 7
+assert_eq "--tier works with tiers off too" "$RC" 0
+assert_has "saying land holds nothing to it" "$ERR" "HARNESS_REVIEW_TIERS is not on"
+
+echo 'HARNESS_REVIEW_TIERS=on' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local"
+landing --review 7 blocking=0 unresolved=0
+assert_eq "tiers on: a verdict without a tier refuses" "$RC" 2
+assert_has "saying it names one" "$OUT" "a verdict names its tier"
+assert_no "posting nothing" "$LOG" "statuses"
+for bad in "7 tier=shallow blocking=0 unresolved=0" "7 tier= blocking=0 unresolved=0" \
+  "7 blocking=0 unresolved=0 blocking=1" "7 tier=deep blocking=0"; do
+  landing --review $bad
+  assert_eq "refuses a malformed tiered verdict: $bad" "$RC" 2
+done
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "posts a standard verdict on code" "$RC" 0
+assert_has "with its tier, minimum and round" "$LOG" \
+  "-f description=tier=standard min=standard round=1/3 blocking=0 unresolved=0 token"
+assert_has "after judging the floor at the head" "$OUT" "floor stub --floor"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "a higher tier than the minimum is fine" "$RC" 0
+assert_has "recorded as such" "$LOG" "-f description=tier=deep min=standard round=1/3"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "a quick verdict on code refuses" "$RC" 1
+assert_has "naming the file and the reason" "$OUT" "tier=quick is below the minimum for me/app#7, standard: it touches src/a.ts, which needs tests"
+assert_no "posting nothing" "$LOG" "statuses"
+LAND_ENV="HEAD_SHA=local FILES=docs/guide.md,README.md"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "a quick verdict on documentation is posted" "$RC" 0
+assert_has "with quick as its minimum" "$LOG" "-f description=tier=quick min=quick"
+
+# Every cause of a deep minimum refuses a lower tier.
+echo 'HARNESS_REVIEW_DEEP_PATHS="db/**"' >> scripts/harness/config.sh
+echo 'HARNESS_LAND_OWNER_PATHS="pay/**"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts,db/schema.sql"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a Deep path refuses a standard verdict" "$RC" 1
+assert_has "naming it" "$OUT" "it touches db/schema.sql, a Deep path"
+assert_no "posting nothing" "$LOG" "statuses"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "and takes a deep one" "$RC" 0
+assert_has "recorded with deep as its minimum" "$LOG" "-f description=tier=deep min=deep"
+assert_no "without running the floor guard it no longer needs" "$OUT" "floor stub"
+LAND_ENV="HEAD_SHA=local FILES=pay/charge.ts"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "so does an owner path" "$RC" 1
+assert_has "naming it" "$OUT" "it touches pay/charge.ts, an owner path"
+LAND_ENV="HEAD_SHA=local FILES=AGENTS.md"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "and the harness's own owner paths" "$RC" 1
+for f in scripts/harness/config.sh .githooks/pre-commit .github/workflows/ci.yml; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_eq "a verification mechanism refuses a standard verdict: $f" "$RC" 1
+  assert_has "naming it: $f" "$OUT" "it touches $f, a verification mechanism"
+done
+echo 'HARNESS_LAND_FIXED_PATHS=all' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=.github/workflows/ci.yml"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a workflow is deep under HARNESS_LAND_FIXED_PATHS=all too" "$RC" 1
+assert_has "as a verification mechanism" "$OUT" "it touches .github/workflows/ci.yml, a verification mechanism"
+assert_no "not as an owner path" "$OUT" "an owner path"
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d' scripts/harness/config.sh
+echo 'HARNESS_LAND_FIXED_PATHS=agent' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=AGENTS.md"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "an agent instruction handed to the agent is never quick" "$RC" 1
+assert_has "saying why" "$OUT" "it touches AGENTS.md, which changes what agents do: never quick"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "and takes a standard verdict" "$RC" 0
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d' scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FLOOR_RC=1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a floor guard that finds the bar lowered refuses a standard verdict" "$RC" 1
+assert_has "saying so" "$OUT" "the floor guard found the bar lowered"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "and takes a deep one" "$RC" 0
+assert_has "recording the floor in its minimum" "$LOG" "-f description=tier=deep min=deep"
+LAND_ENV="HEAD_SHA=local FLOOR_RC=2"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "so does a floor guard that could not check" "$RC" 1
+assert_has "said apart" "$OUT" "the floor guard could not check it"
+for doubt in FILES_FAIL=1 FILES= CHANGED_FILES=3000 CHANGED_FILES=x; do
+  LAND_ENV="HEAD_SHA=local $doubt"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_eq "a doubt about its files is deep: $doubt" "$RC" 1
+done
+
+# The lists: quick, and the paths that need tests.
+echo 'HARNESS_FULL_PATHS="package.json"' >> scripts/harness/config.sh
+echo 'HARNESS_REVIEW_QUICK_PATHS="src/generated/**"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=package.json"
+tiering 7
+assert_eq "a HARNESS_FULL_PATHS file outside HARNESS_CODE_PATHS is not quick" "$OUT" "standard"
+assert_has "it needs tests" "$ERR" "it touches package.json, which needs tests"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts"
+tiering 7
+assert_eq "code inside HARNESS_REVIEW_QUICK_PATHS is quick" "$OUT" "quick"
+assert_has "saying why" "$ERR" "every file matches HARNESS_REVIEW_QUICK_PATHS"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,src/a.ts"
+tiering 7
+assert_eq "but not with one file outside it" "$OUT" "standard"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,db/x.sql"
+tiering 7
+assert_eq "and a Deep path wins over it" "$OUT" "deep"
+# globbing off: *.lock is a pattern, not the lock files of the current directory
+sed -i.bak '/HARNESS_REVIEW_DEEP_PATHS/d' scripts/harness/config.sh
+echo 'HARNESS_REVIEW_DEEP_PATHS="db/** *.lock"' >> scripts/harness/config.sh
+trusted
+touch Cargo.lock
+LAND_ENV="HEAD_SHA=local FILES=yarn.lock"
+tiering 7
+assert_eq "the patterns are not expanded against the working tree" "$OUT" "deep"
+rm Cargo.lock
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts"
+tiering 7
+assert_eq "--tier prints the minimum" "$OUT" "standard"
+assert_has "and why, on stderr" "$ERR" "land: standard: it touches src/a.ts, which needs tests"
+assert_has "having judged the floor at the head" "$ERR" "floor stub --floor"
+LAND_ENV="FILES=src/a.ts"
+tiering 7
+assert_eq "--tier from another checkout prints the minimum of the paths" "$OUT" "standard"
+assert_has "saying the floor was not judged" "$ERR" "the floor is not judged here"
+assert_no "without running the guard on the wrong code" "$ERR" "floor stub"
+LAND_ENV=""
+landing --tier
+assert_eq "--tier without a pull request is not in this version" "$RC" 2
+landing --tier 7 8
+assert_eq "and takes one pull request" "$RC" 2
+
+# The change's own lists, read as text: a Deep path it adds counts, one it removes
+# still counts, a quick path it adds does not - and nothing in it runs.
+printf 'touch %s/ran-plain\nHARNESS_REVIEW_DEEP_PATHS="$(touch %s/ran-subst) api/**"\nHARNESS_REVIEW_QUICK_PATHS="src/**"\n' "$R" "$R" \
+  >> scripts/harness/config.sh
+sed -i.bak '/^HARNESS_REVIEW_DEEP_PATHS="db/d' scripts/harness/config.sh
+git add scripts/harness/config.sh && git commit -qm "the change's own lists" --no-verify
+LAND_ENV="HEAD_SHA=local FILES=api/v1.ts"
+tiering 7
+assert_eq "a Deep path the change adds counts" "$OUT" "deep"
+assert_has "named" "$ERR" "it touches api/v1.ts, a Deep path"
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql"
+tiering 7
+assert_eq "one it removes still counts" "$OUT" "deep"
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts"
+tiering 7
+assert_eq "a quick path it adds does not" "$OUT" "standard"
+assert_nofile "the change's config.sh is never run" "$R/ran-plain"
+assert_nofile "nor a substitution in a list of it" "$R/ran-subst"
+cp scripts/harness/config.sh "$R/pr-config"
+git reset -q --hard HEAD~1
+LAND_ENV="FILES=api/v1.ts PR_CONF=$R/pr-config"
+tiering 7
+assert_eq "read from GitHub at a head git does not have" "$OUT" "deep"
+assert_has "asking for that head's config.sh" "$LOG" "contents/scripts/harness/config.sh?ref=abcdef0123456789"
+LAND_ENV="FILES=api/v1.ts"
+tiering 7
+assert_eq "none there is no list of its own" "$OUT" "quick"
+LAND_ENV="FILES=api/v1.ts PR_CONF_FAIL=1"
+tiering 7
+assert_eq "and one that cannot be read is deep" "$OUT" "deep"
+assert_has "saying so" "$ERR" "its scripts/harness/config.sh could not be read"
+assert_nofile "still never run" "$R/ran-plain"
+
+# Rounds, counted from the failing verdicts on the pull request's commits.
+H=$(git rev-parse HEAD)
+C1=1111111111111111
+C2=2222222222222222
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$H"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "the first failing verdict is round 1" "$LOG" "-f state=failure -f context=norma/review -f description=tier=standard min=standard round=1/3 blocking=1"
+assert_has "having read the statuses of every commit" "$LOG" "repos/me/app/commits/$H/statuses?per_page=100"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$H FAILED=$C1"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "after one failing verdict, round 2" "$LOG" "round=2/3"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "after two, round 3" "$LOG" "-f state=success -f context=norma/review -f description=tier=standard min=standard round=3/3"
+assert_no "and a clean round 3 does not escalate" "$OUT" "did not converge"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing --review 7 tier=standard blocking=2 unresolved=1
+assert_has "round 3 with blockers" "$LOG" "-f state=failure -f context=norma/review -f description=tier=standard min=standard round=3/3"
+assert_has "escalates to the owner" "$OUT" "the review did not converge, and me/app#7 is now the owner's to land"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$H FAILED=$C1,$C1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "overwritten verdicts on one commit are each counted" "$LOG" "round=3/3"
+for unknown in FORCE_PUSHED=1 PR_COMMIT_COUNT=251 TIMELINE_FAIL=1 COMMITS_FAIL=1 STATUSES_FAIL=1; do
+  LAND_ENV="HEAD_SHA=local $unknown"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_has "rounds that cannot be counted are unknown: $unknown" "$LOG" "round=unknown/3"
+  assert_has "and the pull request the owner's: $unknown" "$OUT" "cannot be counted"
+done
+echo 'HARNESS_REVIEW_MAX_ROUNDS=1' >> scripts/harness/config.sh
+trusted
+H=$(git rev-parse HEAD)
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$H"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "the budget is the project's" "$LOG" "round=1/1"
+assert_has "and spent at once with a budget of one" "$OUT" "did not converge"
+for bad in 0 x -1 ''; do
+  sed -i.bak '/HARNESS_REVIEW_MAX_ROUNDS/d' scripts/harness/config.sh
+  echo "HARNESS_REVIEW_MAX_ROUNDS='$bad'" >> scripts/harness/config.sh
+  LAND_ENV=""
+  landing 7
+  assert_eq "refuses a round budget that is not 1 or more: '$bad'" "$RC" 2
+  assert_no "before asking GitHub anything: '$bad'" "$LOG" "pr "
+done
+sed -i.bak '/HARNESS_REVIEW_MAX_ROUNDS/d' scripts/harness/config.sh
+echo 'HARNESS_REVIEW_TIERS=yes' >> scripts/harness/config.sh
+landing 7
+assert_eq "refuses a HARNESS_REVIEW_TIERS that is not on" "$RC" 2
+assert_has "saying what it takes" "$OUT" "HARNESS_REVIEW_TIERS must be on or unset"
+assert_no "before asking GitHub anything" "$LOG" "pr "
+sed -i.bak '/HARNESS_REVIEW_TIERS=yes/d' scripts/harness/config.sh
+
+# At the merge: a passing verdict is required, with a tier no lower than the
+# minimum recorded with it nor the one its files set now.
+LAND_ENV=""
+landing 7
+assert_eq "tiers on require a review" "$RC" 1
+assert_has "naming the command, with its tier" "$OUT" "scripts/harness/land --review 7 tier=<t> blocking=<n> unresolved=<n>"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="REVIEW=success"
+landing 7
+assert_eq "a verdict with no tier refuses" "$RC" 1
+assert_has "saying so" "$OUT" "names no tier and minimum"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=quick,min=quick,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a forged quick verdict on code refuses" "$RC" 1
+assert_has "against the minimum its files set" "$OUT" "is tier quick, below the minimum its files set, standard"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=standard,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a tier below its own recorded minimum refuses" "$RC" 1
+assert_has "saying so" "$OUT" "below the minimum recorded with it, deep"
+# The floor is judged at --review, at the head; the merge trusts the minimum
+# recorded there for it, wherever it runs - here, not at the head.
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a deep verdict recorded with the floor lands" "$RC" 0
+assert_no "without judging the floor again" "$OUT" "floor stub"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=2/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a standard verdict on code lands" "$RC" 0
+landing --owner 7
+assert_eq "--owner too" "$RC" 0
+LAND_ENV=""
+landing --owner 7
+assert_eq "and --owner does not stand in for it" "$RC" 1
+
+# Under Landing: agent, a review that did not converge, or whose rounds cannot be
+# counted, makes the pull request the owner's. Deep is not owner.
+mkdir -p docs/harness
+printf '# Loop\n\n### Landing\n\nLanding: agent\n' > docs/harness/mandatory-steps.md
+git add docs/harness/mandatory-steps.md
+trusted
+H=$(git rev-parse HEAD)
+OK_DESC="REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=3/3,blocking=0,unresolved=0"
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing 7
+assert_eq "an agent lands a review that converged in the budget" "$RC" 0
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2,$H"
+landing 7
+assert_eq "not one with as many failing rounds as the budget" "$RC" 1
+assert_has "saying it did not converge" "$OUT" "me/app#7 is the owner's to land: its review did not converge - 3 failing norma/review rounds, the budget is 3"
+assert_no "merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "which the owner lands" "$RC" 0
+for unknown in FORCE_PUSHED=1 PR_COMMIT_COUNT=251 STATUSES_FAIL=1; do
+  LAND_ENV="HEAD_SHA=local $OK_DESC $unknown"
+  landing 7
+  assert_eq "rounds that cannot be counted are the owner's: $unknown" "$RC" 1
+  assert_has "saying so: $unknown" "$OUT" "its review rounds cannot be counted"
+done
+LAND_ENV="HEAD_SHA=local FORCE_PUSHED=1"
+asking 7
+assert_eq "--landing <pr> agrees" "$OUT" "owner"
+assert_has "and says why" "$ERR" "it was force-pushed"
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a deep review of a path that is not the owner's is the agent's to land" "$RC" 0
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "at the tier it needs" "$RC" 1
+assert_has "and no lower" "$OUT" "below the minimum its files set, deep: it touches db/x.sql, a Deep path"
 done_repo
 rm -rf "$FAKE_BIN"
 

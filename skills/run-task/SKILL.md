@@ -381,7 +381,8 @@ deploy. When the user approves, and only then, follow
 The merge is the one of those that can follow without asking again, and only
 this way: if the approval included opening a pull request, first post the last
 review's verdict on its head - `scripts/harness/land --review <pr> blocking=<n>
-unresolved=<n>`, from this branch's checkout at the pushed commit - because a
+unresolved=<n>`, with `tier=<t>` too when `config.sh` sets `HARNESS_REVIEW_TIERS=on`,
+from this branch's checkout at the pushed commit - because a
 project with `HARNESS_LAND_REVIEW=required` lands nothing without it, and a commit
 pushed after it needs its diff reviewed and the verdict posted again. Then run
 `scripts/harness/land --landing <pr>` from this branch's checkout at the pushed
