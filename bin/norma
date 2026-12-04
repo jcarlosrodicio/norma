@@ -84,6 +84,43 @@ detect_profile() {
 
 same() { [ -f "$1" ] && [ -f "$2" ] && cmp -s "$1" "$2"; }
 
+# The physical path of $1, following every symlink on the way; fails when one
+# points nowhere. readlink without -f, because -f is not on every machine.
+resolve() {
+  f=$1; hops=0
+  while [ -L "$f" ]; do
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || return 1
+    l=$(readlink "$f")
+    case $l in /*) f=$l ;; *) f=$(dirname "$f")/$l ;; esac
+  done
+  [ -e "$f" ] || return 1
+  d=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$d" "$(basename "$f")"
+}
+
+# safe_dest <path> [replace]
+# Every write install and upgrade make goes through here first. cp, chmod, `>`
+# and `>>` follow a symlink, and so does a write into a directory reached through
+# one: a link that dangles or leaves the repository would have the harness create
+# or overwrite a file somewhere else on the machine. So the directories above the
+# destination must resolve inside the repository, and so must the destination
+# itself when it is a link - unless the caller replaces the link rather than
+# writing through it (`replace`). Links that stay inside, like CLAUDE.md ->
+# AGENTS.md, are fine.
+safe_dest() {
+  root=$(pwd -P)
+  a=$(dirname "$1")
+  while [ ! -e "$a" ]; do
+    [ -L "$a" ] && die "refusing to write $1: $a is a symlink that points nowhere"
+    a=$(dirname "$a")
+  done
+  r=$(cd "$a" 2>/dev/null && pwd -P) || r=""
+  case "$r/" in "$root"/*) ;; *) die "refusing to write $1: $a leads outside the repository${r:+, to $r}" ;; esac
+  if [ "${2:-}" = replace ] || [ ! -L "$1" ]; then return 0; fi
+  r=$(resolve "$1") || die "refusing to write $1: it is a symlink that points nowhere"
+  case "$r" in "$root"/*) ;; *) die "refusing to write $1: it is a symlink that leads outside the repository, to $r" ;; esac
+}
+
 # install_owned <source> <target> [mode]
 # The harness owns the target: it is replaced, unless it was edited locally and
 # --force was not given.
@@ -94,6 +131,7 @@ install_owned() {
     warn "$dst was modified locally and upstream has not changed - keeping it (use --force to replace)"
     return 0
   fi
+  safe_dest "$dst"
   [ "$DRY" -eq 1 ] && { step "would write $dst"; return 0; }
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
@@ -107,6 +145,7 @@ install_kept() {
   src=$1; dst=$2
   # A dangling symlink fails -e, and cp would follow it out of the repository.
   if [ -e "$dst" ] || [ -L "$dst" ]; then step "= $dst (kept, yours)"; return 0; fi
+  safe_dest "$dst"
   [ "$DRY" -eq 1 ] && { step "would create $dst"; return 0; }
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
@@ -124,6 +163,7 @@ review_variants() {
 ensure_line() {
   line=$1; file=$2
   [ -f "$file" ] && grep -qxF "$line" "$file" && return 0
+  safe_dest "$file"
   [ "$DRY" -eq 1 ] && { step "would add '$line' to $file"; return 0; }
   [ -f "$file" ] && [ -n "$(tail -c1 "$file")" ] && printf '\n' >> "$file"
   printf '%s\n' "$line" >> "$file"
@@ -169,6 +209,7 @@ inject_agents_block() {
       return 0
     fi
   fi
+  safe_dest AGENTS.md
   if [ ! -f AGENTS.md ]; then
     [ "$DRY" -eq 1 ] && { step "would create AGENTS.md"; return 0; }
     { printf '# Repository instructions for AI agents\n\n'
@@ -233,6 +274,7 @@ vendor_skills() {
     src=$HOME_DIR/skills/$s
     [ -d "$src" ] || continue
     dst=.agents/skills/$s
+    safe_dest "$dst" replace
     # A symlink is replaced even when it resolves to identical content: one that
     # escapes the repository does not survive a clone on another machine.
     if [ "$SELF" -eq 1 ]; then
@@ -274,6 +316,7 @@ vendor_skills() {
     # there, not whether it was right.
     link=.claude/skills/$s
     want=../../.agents/skills/$s
+    safe_dest "$link" replace
     relink=0
     if [ -L "$link" ]; then
       if [ "$(readlink "$link")" != "$want" ]; then relink=1; fi
@@ -327,6 +370,7 @@ cmd_install() {
   inject_agents_block
 
   if [ ! -e CLAUDE.md ]; then
+    safe_dest CLAUDE.md replace
     [ "$DRY" -eq 1 ] && step "would link CLAUDE.md -> AGENTS.md" || { ln -sfn AGENTS.md CLAUDE.md; step "+ CLAUDE.md -> AGENTS.md"; }
   else
     step "= CLAUDE.md (kept, yours)"
