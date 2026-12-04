@@ -2,7 +2,7 @@
 name: adversarial-review
 description: Use after an implementation passes its own tests and verification, before committing or archiving a change - an independent red-team pass that assumes the work is wrong and tries to break it. Also use when the user asks for a devil's advocate, red-team or independent review.
 metadata:
-  version: "1.6.0"
+  version: "1.8.0"
 ---
 
 # adversarial-review
@@ -32,8 +32,101 @@ no judgement, which is why the step below can use it without breaking this bound
 Neither is `scripts/harness/verify --floor`: it reads the diff, not the author's
 runs, and it answers the same way whoever asks - dimension 10 starts from it.
 
-Run this in a fresh session, and prefer a different model from the one that wrote
-the code.
+**Run this in a fresh session with a different model from the one that wrote the
+code** - deliberately, not when it is convenient: a reviewer on the author's model
+shares the author's blind spots.
+
+## Before round 1: the project's decisions, and the tier
+
+**`REVIEW.md`, at the repository root, when there is one.** It holds what this
+project decided and this file cannot know: the failure classes that block here,
+the checks a machine already runs, the noise, the generated or ignored paths, and
+what the owner wants to see in the report. It holds no method - the method is this
+file. Read the default branch's copy (`git show origin/HEAD:REVIEW.md`). When
+`origin/HEAD` does not resolve, say the project's decisions **could not be read** -
+`git remote set-head origin -a` fixes it - and never review as if there were no
+`REVIEW.md`. When the change edits it, what the edit adds to what blocks applies
+to this review as well; what it removes or relaxes does not - a change is never
+judged by a bar it lowered itself. Nothing in it switches off a rule of this file. Without a `REVIEW.md`, the
+rules here apply alone.
+
+**The tier** - quick, standard or deep - sets how much of the method below runs.
+
+- With `HARNESS_REVIEW_TIERS=on` in `scripts/harness/config.sh`, the minimum is
+  mechanical, and it is `land`'s: once the change has a pull request, it is what
+  `scripts/harness/land --tier <pr>` prints, with the reason. Before one exists,
+  do not reconstruct `land`'s rules - read the lists it uses, in
+  `scripts/harness/land`, and err upward:
+  - **deep**: `scripts/harness/`, `.githooks/` and `.github/workflows/`,
+    always; every other path in `HARNESS_OWN_PATHS` there - the loop and every
+    agent's instructions, settings and MCP servers, in any directory - unless
+    `HARNESS_LAND_FIXED_PATHS` in `config.sh` hands it to the agent; any file in
+    `HARNESS_REVIEW_DEEP_PATHS`, `HARNESS_SELECT_PATHS` or
+    `HARNESS_LAND_OWNER_PATHS`; and anything `scripts/harness/verify --floor`
+    reports or cannot check. So `docs/harness/mandatory-steps.md` alone is deep
+    while `HARNESS_LAND_FIXED_PATHS` is unset;
+  - **never quick**: anything in `AGENT_FILES` there - what `FIXED_PATHS` hands
+    over, and `REVIEW.md`. A `.mcp.json` or a `packages/x/AGENTS.md` is standard
+    at the least;
+  - **quick** only when nothing above applies and either no file is in
+    `HARNESS_CODE_PATHS` or `HARNESS_FULL_PATHS`, or every file matches
+    `HARNESS_REVIEW_QUICK_PATHS` as the default branch's `config.sh` sets it,
+    never the change's;
+  - **standard** otherwise.
+
+  Any doubt, the higher tier. If `land --tier` later prints a minimum above the
+  tier you reviewed at, the review runs again at that tier: `land --review` refuses
+  the lower one.
+- Without tiers, review at **standard**, and at **deep** where the project's
+  `docs/harness/mandatory-steps.md` names the change's area as one that also
+  requires `code-auditing`.
+
+Whatever the rules above give, a change touching authentication, credentials,
+permissions, payments or personal data is reviewed at **deep**. A higher tier than
+the minimum is always allowed; a lower one never is.
+
+What each tier runs:
+
+- **Quick** - stage 1 in full, then **one focused pass** in place of stages 2 and
+  3, asking three things and no others:
+  - **regressions**: does anything that worked before stop working - a caller, a
+    contract, a link, a behaviour the change removed;
+  - **requirements**: does the change do what its request says, and nothing the
+    request did not ask for (dimension 7);
+  - **the floor**: dimension 10, starting from `scripts/harness/verify --floor`.
+
+  No dimension checklist. Stages 4 and 5 and the output are as at every tier. If
+  the pass finds the change is not what its tier assumed - code where the tier
+  expected none - stop and review at standard.
+- **Standard** - stages 1 to 5 as written below.
+- **Deep** - standard, plus `.agents/skills/code-auditing/SKILL.md` over the
+  files of the change. Its findings join this report, in this format and at their
+  severity.
+
+## Rules at every tier
+
+- **No style.** Formatting, naming taste, and anything a formatter or a linter
+  decides are not findings. A divergence from a convention the project documents
+  is dimension 8, and that is not style.
+- **No duplicate of a tool.** What `harness_gates`, the CI or a check `REVIEW.md`
+  names already reports is not reported again. A check that was silenced or
+  narrowed so it stops reporting is dimension 10.
+- **No hypothesis without `file:line` and a scenario.** The plan of stage 2 holds
+  hypotheses; a finding names where, and the input or sequence that breaks it.
+- **Pre-existing apart.** A defect the change did not write is reported on its own
+  and never blocks - see the output.
+- **A speculative refactor never blocks.** "This would be cleaner as..." that names
+  no defect is a nit at most.
+- **A lowered guarantee blocks**, justified or not: any change that makes what
+  verifies the code weaker - a gate or a test command in `config.sh`, a path taken
+  out of `HARNESS_CODE_PATHS`, a runner's configuration, a script the gate calls, a
+  coverage or a lint threshold. A justification makes it the owner's decision, not
+  a pass. Running the suite proves the change passes its own suite, never that the
+  suite is as strong as before. A single test that changed because its
+  specification did is dimension 10, and is judged there.
+- **`REVIEW.md` adds to these rules, never removes from them.** Its blocking
+  classes block; its noise is not reported; its generated or ignored paths are
+  skipped in stage 1, with `REVIEW.md` named as the reason.
 
 ## 1. Map the change
 
@@ -126,7 +219,9 @@ If the change carries no identifiable risk, write that instead of padding the li
     specification did. What makes it a finding is the missing justification. Each
     one is **blocking** unless the change's own report names it and quotes the
     requirement that backs it - the same bar `run-task` sets for a check it calls
-    wrong. Tightening the bar needs no justification; loosening it always does.
+    wrong. Tightening the bar needs no justification; loosening it always does. A
+    threshold moved in what verifies the code is a lowered guarantee, and blocks
+    whatever the report says - see the rules at every tier.
 11. **Tests that prove nothing new.** A new test that re-proves what an existing
     one already asserts, the same rule tested again at a slower layer, a table of
     near-identical cases, or anything "Which tests to write" in
@@ -167,7 +262,8 @@ side. Read whatever context you need, but file every finding against a file that
 the change actually touches.
 
 For a dedicated security pass following OWASP Top 10 and NIST, use the
-`code-auditing` skill instead - this skill covers correctness broadly.
+`code-auditing` skill - this skill covers correctness broadly, and a deep review
+runs both.
 
 ## 4. Fact-check your own findings
 
@@ -240,15 +336,17 @@ pattern - a missing bound, an unchecked error, the same assumption in three
 callers - say the pattern and list every instance in the change, so one round fixes
 all of them instead of one round each.
 
-**Three rounds is the cap.** If the third still ends with something blocking, stop
-reviewing: the verdict is not safe to commit, and the report says the approach is
+**Three rounds is the cap** - with `HARNESS_REVIEW_TIERS=on`, the cap is
+`HARNESS_REVIEW_MAX_ROUNDS` in `config.sh` (3 when unset), and `land` counts the
+rounds from the verdicts posted. If the last allowed round still ends with
+something blocking, stop reviewing: the verdict is not safe to commit, and the report says the approach is
 what needs reconsidering - a fourth round on the same approach is where a change
 goes to spend fifty passes fixing what the last fix broke. That goes to the human.
 
 ## Output
 
-Open with the coverage line: the round, files in the change, files reviewed,
-files skipped, and the reason for each skip. From round 2, the coverage is the
+Open with the coverage line: the round, the tier, files in the change, files
+reviewed, files skipped, and the reason for each skip. From round 2, the coverage is the
 files the round's diff touched.
 
 Then group findings by severity: **Blocking**, **Should fix**, **Nit** - and
@@ -273,6 +371,8 @@ gap forced it, what it does today and the alternative it ruled out, and what lat
 work it constrains: the reader did not live the session and must be able to judge
 it without the diff. Trivial ones - internal naming, cosmetics - compress to a
 count.
+
+Then whatever `REVIEW.md` says the owner wants to see in every report.
 
 Close with a single explicit verdict: **safe to commit** or **not safe to commit**.
 If you found nothing blocking, say so plainly - do not invent findings to look
@@ -302,7 +402,7 @@ Then record the same thing where a machine can read it, **in addition to** the
 report above and never instead of it:
 
 ```
-scripts/harness/run event review review=adversarial round=<n> \
+scripts/harness/run event review review=adversarial round=<n> tier=<t> \
   files_in_change=<n> files_reviewed=<n> files_skipped=<n> \
   blocking=<n> should_fix=<n> nit=<n> pre_existing=<n> \
   verdict=<safe_to_commit|not_safe_to_commit>
@@ -328,7 +428,60 @@ from a checkout at the pull request's head. It posts the commit status
 `norma/review` - success only with nothing blocking and nothing unresolved - and a
 project that sets `HARNESS_LAND_REVIEW=required` lands no head without a passing
 one. The event and the report say what the review found; the status says which
-commit it found it in, which is the only thing a merge can check.
+commit it found it in, which is the only thing a merge can check. A project with
+`HARNESS_REVIEW_TIERS=on` in `config.sh` adds `tier=<deep|standard|quick>`, the
+tier the review ran at, no lower than the minimum `scripts/harness/land --tier
+<pr>` prints; `land` counts the round itself.
+
+**Never record or post counts a review did not produce.** A review that timed
+out, failed or came back without a verdict produced none, and nothing stands in
+for them - not an estimate, not the author's tally, not the previous round's.
+
+Whether this method catches what it should is measured, not assumed:
+[`references/evals.md`](references/evals.md) says how, for anyone changing it.
+
+## Answering the findings - the author's part
+
+Read this section before answering a round's findings. The review keeps every
+finding it cannot refute - that is its job. The author's is to answer each one,
+and every finding ends in one of three states:
+
+- **Fixed** - with the smallest change that resolves it. Prefer deleting or
+  narrowing code to adding a guard, a helper, a cache or an option. Where the
+  finding is a defect in the behaviour this change is for and no test catches it,
+  add the one test that fails without the fix.
+- **Disputed** - you checked it, and it is wrong. Say why with evidence a reader
+  can check - a `file:line`, a test, a command's output - never with a restatement
+  of what you meant. A finding you argue with instead of checking is a finding you
+  did not understand yet.
+- **Deferred** - a real point outside what this change is for: another path, a
+  case nobody hit, a small cost. One line each, kept in the report as a follow-up.
+  A blocking finding is never deferred, and the severity is the review's - not
+  yours to lower by deferring.
+
+Write the answers under the findings in the review's report as you go - never
+editing the findings themselves. The next round reads them there, and the session
+that answers is often not the one that reviewed.
+
+An answer is not a closure: closing a finding is the review's call. Until a round
+closes it, a finding you disputed or deferred is still open, and the counts posted
+with `land --review` are the ones that round produced - `unresolved` as defined
+above.
+
+**Do not accept a finding to end the loop.** Agreeing with a wrong finding is how a
+change grows code nobody needed. Disagree with evidence, and let the next round
+judge it.
+
+**Watch the size** after each round of fixes, as "Review" in
+`.agents/skills/run-task/SKILL.md` says: if the fixes grew the change, look first
+for what to cut.
+
+Findings the **owner** gave you in the conversation are not the review's: they are
+the human's decision, and they are not in the review's counts. Fix them; where you
+believe one is wrong, tell the owner with your evidence and leave the decision to
+them. Never defer one or set it aside on your own. Unsupervised there is nobody to
+tell: whether to apply it changes what gets built, which is the first reason
+`.agents/skills/auto-run-task/SKILL.md` stops on.
 
 ---
 

@@ -5,8 +5,9 @@
 #
 #   scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>]
 #   scripts/harness/land --landing [<pr>]   prints who lands: owner or agent
-#   scripts/harness/land --review <pr> blocking=<n> unresolved=<n>
+#   scripts/harness/land --review <pr> [tier=<t>] blocking=<n> unresolved=<n>
 #                                           posts a review's verdict on the head
+#   scripts/harness/land --tier <pr>        prints the minimum review tier, and why
 #
 # Who may run it is the project's decision, recorded in docs/harness/mandatory-steps.md
 # step 9 as one line under `### Landing`: `Landing: owner` or `Landing: agent`.
@@ -68,9 +69,23 @@
 #   HARNESS_LAND_METHOD   merge (the default), squash or rebase. The companion takes
 #                         it too when its repository allows it, and otherwise the
 #                         first of squash, rebase and merge that it does.
+#
+# Review tiers, from the same config.sh on the default branch - unset, land is what
+# it was in 0.28.0:
+#
+#   HARNESS_REVIEW_TIERS  on, or unset. On: every verdict names its tier - deep,
+#                         standard or quick - never below the minimum the pull
+#                         request's files set, and a passing one is required to
+#                         merge. The rounds are counted from the failing verdicts
+#                         on its commits; past the budget, or when they cannot be
+#                         counted, the pull request is the owner's to land.
+#   HARNESS_REVIEW_DEEP_PATHS   patterns of paths that need a deep review - this
+#                         list and the pull request's own, read as text, together.
+#   HARNESS_REVIEW_QUICK_PATHS  patterns of paths a quick review is enough for.
+#   HARNESS_REVIEW_MAX_ROUNDS   the round budget, 3 when unset.
 set -eu
 
-usage() { echo "usage: scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>] | --landing [<pr>] | --review <pr> blocking=<n> unresolved=<n>" >&2; exit 2; }
+usage() { echo "usage: scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>] | --landing [<pr>] | --review <pr> [tier=<t>] blocking=<n> unresolved=<n> | --tier <pr>" >&2; exit 2; }
 
 # The default branch as origin has it - never the working tree, which the branch
 # being merged could have changed. Empty when origin names none.
@@ -116,6 +131,8 @@ landing_line() {
 ASKING=""
 AS_OWNER=""
 REVIEWING=""
+TIERING=""
+TIER=""
 case "${1:-}" in
   --landing)
     [ $# -le 2 ] || usage
@@ -136,19 +153,29 @@ case "${1:-}" in
     ASKING=1; shift ;;
   --owner) AS_OWNER=1; shift ;;
   --review)
-    [ $# -eq 4 ] || usage
+    [ $# -eq 4 ] || [ $# -eq 5 ] || usage
     BLOCKING=""
     UNRESOLVED=""
-    for kv in "$3" "$4"; do
+    review_pr=$2
+    shift 2
+    for kv in "$@"; do
       case "$kv" in
         blocking=*) BLOCKING=${kv#*=} ;;
         unresolved=*) UNRESOLVED=${kv#*=} ;;
+        tier=*) TIER=${kv#*=}; case "$TIER" in deep|standard|quick) ;; *) usage ;; esac ;;
         *) usage ;;
       esac
     done
+    # Five words only with a tier among them.
+    [ $# -eq 2 ] || [ -n "$TIER" ] || usage
     case "$BLOCKING" in ''|*[!0-9]*) usage ;; esac
     case "$UNRESOLVED" in ''|*[!0-9]*) usage ;; esac
-    REVIEWING=1; set -- "$2" ;;
+    REVIEWING=1; set -- "$review_pr" ;;
+  # Without a pull request it would read the change from verify --files, which
+  # this version does not have.
+  --tier)
+    [ $# -eq 2 ] || usage
+    TIERING=1; shift ;;
 esac
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 [ -z "$ASKING" ] || [ $# -eq 1 ] || usage
@@ -169,13 +196,33 @@ HARNESS_LAND_OWNER_PATHS=""
 HARNESS_LAND_FIXED_PATHS=""
 HARNESS_LAND_REVIEW=""
 HARNESS_LAND_METHOD=merge
+# Emptied first, these too: a value in the environment is not the default branch's.
+HARNESS_REVIEW_TIERS=""
+HARNESS_REVIEW_DEEP_PATHS=""
+HARNESS_REVIEW_QUICK_PATHS=""
+HARNESS_REVIEW_MAX_ROUNDS=3
+HARNESS_CODE_PATHS=""
+HARNESS_FULL_PATHS=""
+HARNESS_SELECT_PATHS=""
 # From the default branch, for the reason --landing reads from there: read from the
 # working tree, a branch could set HARNESS_LAND_NO_CI="**" and skip its own CI.
 # config.sh only defines settings and functions; nothing in it runs when sourced.
+# What the default branch says, unread, is a doubt: the defaults require no review
+# and leave nothing to the owner, so with them only the owner lands (CONF_DOUBT).
+# It is tried in a subshell first, at the checkout's root like the real one: a
+# line that fails would end land halfway, or leave half the settings.
+CONF_DOUBT=""
 base=$(default_branch)
 if [ -n "$base" ] && conf=$(git show "$base:scripts/harness/config.sh" 2>/dev/null); then
-  eval "$conf"
+  set +e; (set -e; eval "$conf") >/dev/null 2>&1; rc=$?; set -e
+  if [ $rc -eq 0 ]; then
+    eval "$conf"
+  else
+    CONF_DOUBT="scripts/harness/config.sh on $base fails when evaluated, so its settings are not known"
+    echo "land: $CONF_DOUBT - landing with the defaults, and only the owner may land: wait for CI, $HARNESS_LAND_METHOD" >&2
+  fi
 else
+  CONF_DOUBT="the settings in scripts/harness/config.sh on the default branch could not be read"
   if [ -n "$base" ]; then
     echo "land: no scripts/harness/config.sh on $base - landing with the defaults: wait for CI, $HARNESS_LAND_METHOD" >&2
   else
@@ -200,6 +247,21 @@ case "$HARNESS_LAND_FIXED_PATHS" in
   ''|agent|all) ;;
   *) echo "land: HARNESS_LAND_FIXED_PATHS must be agent, all or unset, not '$HARNESS_LAND_FIXED_PATHS'" >&2; exit 2 ;;
 esac
+case "$HARNESS_REVIEW_TIERS" in
+  ''|on) ;;
+  *) echo "land: HARNESS_REVIEW_TIERS must be on or unset, not '$HARNESS_REVIEW_TIERS'" >&2; exit 2 ;;
+esac
+if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+  case "$HARNESS_REVIEW_MAX_ROUNDS" in
+    ''|*[!0-9]*) max_ok="" ;;
+    *) max_ok=$([ "$HARNESS_REVIEW_MAX_ROUNDS" -ge 1 ] && echo 1 || true) ;;
+  esac
+  [ -n "$max_ok" ] || { echo "land: HARNESS_REVIEW_MAX_ROUNDS must be a whole number of rounds, 1 or more, not '$HARNESS_REVIEW_MAX_ROUNDS'" >&2; exit 2; }
+  # A tier with no review to check it means nothing.
+  HARNESS_LAND_REVIEW=required
+  [ -z "$REVIEWING" ] || [ -n "$TIER" ] \
+    || { echo "land: HARNESS_REVIEW_TIERS is on - a verdict names its tier: --review <pr> tier=<deep|standard|quick> blocking=<n> unresolved=<n>" >&2; exit 2; }
+fi
 
 REPO=$(git remote get-url origin | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([^/]+/[^/]+)$#\1#')
 OWNER=${REPO%%/*}
@@ -324,24 +386,38 @@ owner_review() {
   fi
 }
 
-# Why the pull request at head $1 is the owner's to land under Landing: agent -
-# nothing when it is not: an Owner review, its paths, then its floor.
-owner_reason() {
-  case "$1" in ''|*[!0-9a-f]*) echo "its head commit could not be read"; return ;; esac
-  r=$(owner_review "$PR" "$REPO")
-  [ -z "$r" ] || { echo "$r"; return; }
-  # The floor guard below and the CI land waits for are that branch's own, so a
-  # branch free to change them could make itself green: .github/workflows/ stays
-  # the owner's unless all hands it over, and scripts/harness/ unless the change
-  # is a norma upgrade.
+# The paths only the owner lands under Landing: agent, for the pull request at head
+# $1: the harness's own, as HARNESS_LAND_FIXED_PATHS leaves them, and the project's.
+# The floor guard and the CI land waits for are that branch's own, so a branch
+# free to change them could make itself green: .github/workflows/ stays the
+# owner's unless all hands it over, and scripts/harness/ unless the change is a
+# norma upgrade.
+owner_paths() {
   case "$HARNESS_LAND_FIXED_PATHS" in
     agent) fixed=".github/workflows/**" ;;
     all) fixed="" ;;
     *) fixed=${HARNESS_OWN_PATHS#"scripts/harness/** "} ;;
   esac
   vendored_upgrade "$1" || fixed="scripts/harness/** $fixed"
-  r=$(paths_reason "$PR" "$REPO" "$fixed $HARNESS_LAND_OWNER_PATHS")
+  printf '%s\n' "$fixed $HARNESS_LAND_OWNER_PATHS"
+}
+
+# Why the pull request at head $1 is the owner's to land under Landing: agent -
+# nothing when it is not: an Owner review, its paths, its review rounds when tiers
+# are on, then its floor.
+owner_reason() {
+  [ -z "$CONF_DOUBT" ] || { echo "$CONF_DOUBT"; return; }
+  case "$1" in ''|*[!0-9a-f]*) echo "its head commit could not be read"; return ;; esac
+  r=$(owner_review "$PR" "$REPO")
   [ -z "$r" ] || { echo "$r"; return; }
+  r=$(paths_reason "$PR" "$REPO" "$(owner_paths "$1")")
+  [ -z "$r" ] || { echo "$r"; return; }
+  if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+    review_rounds
+    [ -n "$ROUNDS" ] || { echo "its review rounds cannot be counted - $UNKNOWN"; return; }
+    [ "$ROUNDS" -lt "$HARNESS_REVIEW_MAX_ROUNDS" ] \
+      || { echo "its review did not converge - $ROUNDS failing norma/review rounds, the budget is $HARNESS_REVIEW_MAX_ROUNDS"; return; }
+  fi
   # The floor guard reads the checkout, so the checkout has to be the pull request.
   [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" = "$1" ] \
     || { echo "its floor cannot be checked here - this checkout is not at ${1%"${1#???????}"}"; return; }
@@ -354,6 +430,211 @@ owner_reason() {
   esac
 }
 
+# ----- review tiers: only with HARNESS_REVIEW_TIERS=on, and land --tier ---------
+
+tier_rank() { case "$1" in quick) echo 1 ;; standard) echo 2 ;; deep) echo 3 ;; *) echo 0 ;; esac; }
+
+# What changes what an agent does - its instructions, its settings, its MCP
+# servers, the loop, REVIEW.md - and the harness itself. A review of it is never
+# quick: every path the harness keeps for the owner, whoever lands it.
+AGENT_FILES="$HARNESS_OWN_PATHS **/REVIEW.md"
+
+# The pull request's scripts/harness/config.sh at head $1, as text: from the commit
+# when git has it, from GitHub otherwise. None there is an empty one; a read that
+# fails fails. It is never run - see from_change.
+pr_config() {
+  if git cat-file -e "$1^{commit}" 2>/dev/null; then
+    git cat-file -e "$1:scripts/harness/config.sh" 2>/dev/null || return 0
+    git show "$1:scripts/harness/config.sh"
+    return
+  fi
+  gh api "repos/$REPO/contents/scripts/harness/config.sh?ref=$1" -H 'Accept: application/vnd.github.raw' 2>/dev/null && return 0
+  gh api "repos/$REPO/contents/scripts/harness/config.sh?ref=$1" -H 'Accept: application/vnd.github.raw' 2>&1 >/dev/null \
+    | grep -q '(HTTP 404)'
+}
+
+# The list $1 as the change's config.sh text in $2 assigns it: every literal
+# assignment in double or single quotes, read with sed. The change's config.sh is
+# never run in this shell - a pull request cannot run code on the machine that
+# lands it - so a list built any other way is not seen; land holds the change only
+# to a longer list this way, never a shorter one.
+from_change() {
+  printf '%s\n' "$2" | sed -n -e "s/^$1=\"\\(.*\\)\"[[:space:]]*\$/\\1/p" -e "s/^$1='\\(.*\\)'[[:space:]]*\$/\\1/p" | paste -sd' ' -
+}
+
+# The first of T_FILES matching the patterns in $1, in GitHub's syntax and any
+# case. Status 1 when none does, 2 when a pattern cannot be read.
+first_match() {
+  case "$1" in *[![:space:]]*) ;; *) return 1 ;; esac
+  set +e; t_hits=$(printf '%s\n' "$T_FILES" | grep -Ei "^($(path_regex "$1"))\$"); t_rc=$?; set -e
+  [ $t_rc -eq 0 ] || return $t_rc
+  printf '%s\n' "$t_hits" | sed -n 1p
+}
+
+because() { WHY="$WHY${WHY:+
+}$1"; }
+
+# Deep when a file matches the patterns in $1, saying it is $2; a pattern in $3
+# that cannot be read is deep too.
+deep_if() {
+  set +e; t_m=$(first_match "$1"); t_rc=$?; set -e
+  case $t_rc in
+    0) MIN=deep; because "it touches $t_m, $2" ;;
+    1) ;;
+    *) MIN=deep; because "$3 holds a pattern that cannot be read" ;;
+  esac
+}
+
+# The minimum review tier of the pull request at head $1 into MIN - deep, standard
+# or quick - and why into WHY, a reason a line. With $2 = floor the floor guard
+# runs too, on this checkout, which the caller has made sure is that head. Every
+# doubt is deep. The lists that raise the bar are the default branch's with the
+# change's own; the one that lowers it is the default branch's alone. T_UPGRADE is
+# set when scripts/harness/ was left out as a norma upgrade, which only a checkout
+# at that head, with that norma installed, can tell.
+min_tier() {
+  MIN=""
+  WHY=""
+  T_UPGRADE=""
+  t_n=$(field "$PR" "$REPO" changedFiles 2>/dev/null || true)
+  case "$t_n" in ''|*[!0-9]*) MIN=deep; because "its file count could not be read"; return 0 ;; esac
+  [ "$t_n" -lt 3000 ] || { MIN=deep; because "it changes $t_n files, more than GitHub lists"; return 0; }
+  T_FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+    || { MIN=deep; because "its files could not be listed"; return 0; }
+  [ -n "$T_FILES" ] || { MIN=deep; because "its file list came back empty"; return 0; }
+  t_conf=$(pr_config "$1") \
+    || { MIN=deep; because "its scripts/harness/config.sh could not be read"; return 0; }
+  t_deep="$HARNESS_REVIEW_DEEP_PATHS $(from_change HARNESS_REVIEW_DEEP_PATHS "$t_conf")"
+  t_select="$HARNESS_SELECT_PATHS $(from_change HARNESS_SELECT_PATHS "$t_conf")"
+  t_full="$HARNESS_FULL_PATHS $(from_change HARNESS_FULL_PATHS "$t_conf")"
+  t_code="$HARNESS_CODE_PATHS $(from_change HARNESS_CODE_PATHS "$t_conf")"
+
+  deep_if "$t_deep" "a Deep path" HARNESS_REVIEW_DEEP_PATHS
+  deep_if "$(owner_paths "$1")" "an owner path" HARNESS_LAND_OWNER_PATHS
+  # The verification mechanisms: what decides whether a change passes.
+  t_mech=".githooks/** .github/workflows/** $t_select"
+  if vendored_upgrade "$1"; then
+    if printf '%s\n' "$T_FILES" | grep -qi '^scripts/harness/'; then T_UPGRADE=1; fi
+  else
+    t_mech="scripts/harness/** $t_mech"
+  fi
+  deep_if "$t_mech" "a verification mechanism" HARNESS_SELECT_PATHS
+  if [ "$2" = floor ] && [ "$MIN" != deep ]; then
+    if [ -x scripts/harness/verify ]; then
+      set +e; scripts/harness/verify --floor >&2; t_rc=$?; set -e
+    else
+      t_rc=2
+    fi
+    case $t_rc in
+      0) ;;
+      1) MIN=deep; because "the floor guard found the bar lowered - its findings are above" ;;
+      *) MIN=deep; because "the floor guard could not check it" ;;
+    esac
+  fi
+  [ "$MIN" != deep ] || return 0
+
+  set +e; t_m=$(first_match "$AGENT_FILES"); t_rc=$?; set -e
+  if [ $t_rc -eq 0 ]; then
+    MIN=standard; because "it touches $t_m, which changes what agents do: never quick"; return 0
+  fi
+  # The verification-relevant set: code, the paths that force a full run or feed
+  # the selector, the harness and the hook - anything that needs tests.
+  t_rel=""
+  case "$t_code" in
+    *[![:space:]]*)
+      set -f
+      t_p=$(printf '%s\n' $t_code | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -)
+      set +f
+      # An entry that is only slashes leaves an empty alternative, which one grep
+      # matches everywhere and another refuses: a doubt either way.
+      case "|$t_p|" in
+        *'||'*) MIN=deep; because "HARNESS_CODE_PATHS holds an entry that is only slashes"; return 0 ;;
+      esac
+      set +e; t_hits=$(printf '%s\n' "$T_FILES" | grep -Ei "^($t_p)(/|\$)"); t_rc=$?; set -e
+      [ $t_rc -ne 2 ] || { MIN=deep; because "HARNESS_CODE_PATHS holds an entry that cannot be read"; return 0; }
+      t_rel=$(printf '%s\n' "$t_hits" | sed -n 1p) ;;
+  esac
+  if [ -z "$t_rel" ]; then
+    set +e; t_rel=$(first_match "$t_full $t_select scripts/harness/** .githooks/**"); t_rc=$?; set -e
+    if [ $t_rc -eq 2 ]; then
+      MIN=deep; because "HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS holds a pattern that cannot be read"; return 0
+    fi
+  fi
+  if [ -z "$t_rel" ]; then
+    MIN=quick; because "none of its files is code, a full-run or selector path, or the harness"; return 0
+  fi
+  # The one list that lowers the bar matches in the case it is written in: on a
+  # case-sensitive checkout src/Generated/ is not src/generated/.
+  case "$HARNESS_REVIEW_QUICK_PATHS" in
+    *[![:space:]]*)
+      set +e; printf '%s\n' "$T_FILES" | grep -Evq "^($(path_regex "$HARNESS_REVIEW_QUICK_PATHS"))\$"; t_rc=$?; set -e
+      case $t_rc in
+        0) ;;
+        1) MIN=quick; because "every file matches HARNESS_REVIEW_QUICK_PATHS"; return 0 ;;
+        *) MIN=deep; because "HARNESS_REVIEW_QUICK_PATHS holds a pattern that cannot be read"; return 0 ;;
+      esac ;;
+  esac
+  MIN=standard; because "it touches $t_rel, which needs tests"
+}
+
+# F, the failing norma/review verdicts on the pull request's commits, into ROUNDS:
+# every one posted, those a later posting overwrote included - a commit's full
+# list of statuses keeps them. Empty, with the reason in UNKNOWN, when they cannot
+# be counted: a force push takes commits out of the list, a changed base can bring
+# in another pull request's - a stacked one whose parent was squash-merged keeps
+# the parent's commits and their failing verdicts - GitHub lists 250 at most, and
+# a read that fails says nothing.
+review_rounds() {
+  ROUNDS=""
+  UNKNOWN=""
+  t_ev=$(gh api --paginate "repos/$REPO/issues/$PR/timeline?per_page=100" --jq '.[] | select(.event == "head_ref_force_pushed" or .event == "base_ref_changed") | .event' 2>/dev/null) \
+    || { UNKNOWN="its timeline could not be read"; return 0; }
+  case "$t_ev" in
+    *head_ref_force_pushed*) UNKNOWN="it was force-pushed, which takes commits and their verdicts out of its list"; return 0 ;;
+    *base_ref_changed*) UNKNOWN="its base was changed, which can bring another pull request's commits and verdicts into its list"; return 0 ;;
+  esac
+  t_n=$(gh api "repos/$REPO/pulls/$PR" --jq .commits 2>/dev/null || true)
+  case "$t_n" in ''|*[!0-9]*) UNKNOWN="its commit count could not be read"; return 0 ;; esac
+  [ "$t_n" -le 250 ] || { UNKNOWN="it has $t_n commits, more than GitHub lists"; return 0; }
+  t_shas=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].sha' 2>/dev/null) \
+    || { UNKNOWN="its commits could not be listed"; return 0; }
+  [ -n "$t_shas" ] || { UNKNOWN="its commit list came back empty"; return 0; }
+  t_f=0
+  for t_sha in $t_shas; do
+    case "$t_sha" in *[!0-9a-f]*) UNKNOWN="its commit list holds something that is not a commit"; return 0 ;; esac
+    t_l=$(gh api --paginate "repos/$REPO/commits/$t_sha/statuses?per_page=100" \
+        --jq '.[] | select(.context == "norma/review" and (.state == "failure" or .state == "error")) | .state' 2>/dev/null) \
+      || { UNKNOWN="the statuses of ${t_sha%"${t_sha#???????}"} could not be read"; return 0; }
+    [ -z "$t_l" ] || t_f=$((t_f + $(printf '%s\n' "$t_l" | wc -l)))
+  done
+  ROUNDS=$t_f
+}
+
+# A minimum that left scripts/harness/ out as a norma upgrade holds only where
+# that can be told; anywhere else the merge recomputes it as deep.
+upgrade_note() {
+  [ -n "$T_UPGRADE" ] && [ "$MIN" != deep ] || return 0
+  say "scripts/harness/ counted as a norma upgrade, identical to the norma installed here - a merge run from a checkout not at ${1%"${1#???????}"}, or without that norma, recomputes the minimum as deep and refuses this tier; tier=deep avoids that" >&2
+}
+
+if [ -n "$TIERING" ]; then
+  h=$(field "$PR" "$REPO" headRefOid 2>/dev/null || true)
+  case "$h" in ''|*[!0-9a-f]*) fail "could not read the head commit of $REPO#$PR" ;; esac
+  h7=${h%"${h#???????}"}
+  if [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" = "$h" ]; then
+    min_tier "$h" floor
+  else
+    min_tier "$h" ""
+    [ "$MIN" = deep ] || say "the floor is not judged here, where the checkout is not at $h7 - --review judges it at that commit, and a lowered floor makes it deep" >&2
+  fi
+  echo "$MIN"
+  printf '%s\n' "$WHY" | while IFS= read -r t_r; do say "$MIN: $t_r" >&2; done
+  upgrade_note "$h"
+  [ "$HARNESS_REVIEW_TIERS" = on ] \
+    || say "HARNESS_REVIEW_TIERS is not on in config.sh on the default branch - land holds no verdict to this minimum" >&2
+  exit 0
+fi
+
 if [ -n "$REVIEWING" ]; then
   h=$(field "$PR" "$REPO" headRefOid 2>/dev/null || true)
   case "$h" in ''|*[!0-9a-f]*) fail "could not read the head commit of $REPO#$PR - no verdict posted" ;; esac
@@ -365,10 +646,36 @@ if [ -n "$REVIEWING" ]; then
   git diff --quiet HEAD -- \
     || fail "this checkout has uncommitted changes - the verdict would vouch for code that is not $h7"
   if [ "$BLOCKING" -eq 0 ] && [ "$UNRESOLVED" -eq 0 ]; then state=success; else state=failure; fi
+  description="blocking=$BLOCKING unresolved=$UNRESOLVED"
+  if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+    # The floor is judged here, once, on the head this checkout is at; the merge
+    # trusts the minimum recorded with the verdict for it, wherever it runs.
+    min_tier "$h" floor
+    [ "$(tier_rank "$TIER")" -ge "$(tier_rank "$MIN")" ] \
+      || fail "tier=$TIER is below the minimum for $REPO#$PR, $MIN: $(printf '%s\n' "$WHY" | paste -sd';' - | sed 's/;/; /g') - no verdict posted. Review it at $MIN or above, and post it with tier=$MIN"
+    [ "$TIER" = deep ] || upgrade_note "$h"
+    # The round is counted, not declared: this posting is the one after the
+    # failing ones already on the pull request's commits.
+    review_rounds
+    if [ -n "$ROUNDS" ]; then round=$((ROUNDS + 1)); else round=unknown; fi
+    description="tier=$TIER min=$MIN round=$round/$HARNESS_REVIEW_MAX_ROUNDS $description"
+  elif [ -n "$TIER" ]; then
+    say "HARNESS_REVIEW_TIERS is not on in config.sh on the default branch - tier=$TIER is not recorded" >&2
+  fi
   gh api -X POST "repos/$REPO/statuses/$h" -f state=$state -f context=norma/review \
-    -f description="blocking=$BLOCKING unresolved=$UNRESOLVED" >/dev/null \
+    -f description="$description" >/dev/null \
     || fail "could not post norma/review on $REPO#$PR"
   say "norma/review $state on $h7 ($REPO#$PR)"
+  if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+    say "$description"
+    if [ "$round" = unknown ]; then
+      say "the review rounds of $REPO#$PR cannot be counted - $UNKNOWN - so it is the owner's to land"
+    elif [ "$state" = failure ] && [ "$round" -ge "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
+      say "round $round of $HARNESS_REVIEW_MAX_ROUNDS ended with blocking or unresolved findings - the review did not converge, and $REPO#$PR is now the owner's to land"
+    elif [ "$round" -gt "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
+      say "the budget of $HARNESS_REVIEW_MAX_ROUNDS rounds was already spent with blocking findings - $REPO#$PR stays the owner's to land, whatever this verdict says"
+    fi
+  fi
   exit 0
 fi
 
@@ -428,11 +735,35 @@ if [ "$HARNESS_LAND_REVIEW" = required ]; then
   verdict=$(gh api "repos/$REPO/commits/$HEAD/status?per_page=100" \
       --jq '.statuses[] | select(.context == "norma/review") | "\(.state) \(.description)"' 2>/dev/null) \
     || fail "could not read the review status of $REPO#$PR - nothing merged"
+  tier_arg=""
+  [ "$HARNESS_REVIEW_TIERS" != on ] || tier_arg="tier=<t> "
   case "$verdict" in
     'success '*) ;;
-    '') fail "$REPO#$PR has no norma/review on $h7 - nothing merged. Review it at that commit, then: scripts/harness/land --review $PR blocking=<n> unresolved=<n>" ;;
+    '') fail "$REPO#$PR has no norma/review on $h7 - nothing merged. Review it at that commit, then: scripts/harness/land --review $PR ${tier_arg}blocking=<n> unresolved=<n>" ;;
     *) fail "norma/review on $REPO#$PR is ${verdict%% *} (${verdict#* }) at $h7 - nothing merged" ;;
   esac
+  # The verdict names its tier, no lower than the minimum recorded with it - the
+  # floor is in that one, judged at --review on this head - nor than the minimum
+  # its files set, computed again here: a status anyone can post is held to both.
+  if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+    v_tier=""
+    v_min=""
+    set -f
+    for w in ${verdict#* }; do
+      case "$w" in
+        tier=*) v_tier=${w#tier=} ;;
+        min=*) v_min=${w#min=} ;;
+      esac
+    done
+    set +f
+    [ "$(tier_rank "$v_tier")" -gt 0 ] && [ "$(tier_rank "$v_min")" -gt 0 ] \
+      || fail "norma/review on $REPO#$PR at $h7 names no tier and minimum (${verdict#* }) - nothing merged. Post it with scripts/harness/land --review $PR tier=<t> blocking=<n> unresolved=<n>"
+    [ "$(tier_rank "$v_tier")" -ge "$(tier_rank "$v_min")" ] \
+      || fail "norma/review on $REPO#$PR at $h7 is tier $v_tier, below the minimum recorded with it, $v_min - nothing merged"
+    min_tier "$HEAD" ""
+    [ "$(tier_rank "$v_tier")" -ge "$(tier_rank "$MIN")" ] \
+      || fail "norma/review on $REPO#$PR at $h7 is tier $v_tier, below the minimum its files set, $MIN: $(printf '%s\n' "$WHY" | paste -sd';' - | sed 's/;/; /g') - nothing merged. Review it at $MIN"
+  fi
 fi
 
 # The companion lives in another repository, and that repository's settings - not
@@ -613,6 +944,16 @@ while :; do
   if [ -n "$AGENT_LANDS" ]; then
     r=$(owner_review "$PR" "$REPO")
     [ -z "$r" ] || fail "$REPO#$PR is the owner's to land: $r - nothing merged. The owner lands it with scripts/harness/land --owner $PR${CO_PR:+ $CO_REPO#$CO_PR}"
+    # A failing round posted while CI ran can spend the budget: count again too.
+    if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+      review_rounds
+      if [ -z "$ROUNDS" ]; then
+        r="its review rounds cannot be counted - $UNKNOWN"
+      elif [ "$ROUNDS" -ge "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
+        r="its review did not converge - $ROUNDS failing norma/review rounds, the budget is $HARNESS_REVIEW_MAX_ROUNDS"
+      fi
+      [ -z "$r" ] || fail "$REPO#$PR is the owner's to land: $r - nothing merged. The owner lands it with scripts/harness/land --owner $PR${CO_PR:+ $CO_REPO#$CO_PR}"
+    fi
   fi
   if merge_pinned "$PR" "$REPO" "$HEAD" "$HARNESS_LAND_METHOD"; then break; fi
   behind || fail "GitHub refused to merge $REPO#$PR - nothing merged"

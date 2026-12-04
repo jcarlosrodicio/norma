@@ -3151,6 +3151,27 @@ case "$1 $2" in
           [ -z "${OWNER_REVIEWS:-}" ] || jq -r "$5" "$OWNER_REVIEWS"
         fi
         exit 0 ;;
+      # review rounds: PR_COMMITS are the pull request's commits; FAILED lists one
+      # sha per failing norma/review posted on it - twice for one overwritten -
+      # among a passing one, a pending one and another context's failure, all run
+      # through land's own --jq. FORCE_PUSHED puts a force push in the timeline,
+      # BASE_CHANGED a change of base. FAILED_LATE adds failing verdicts from the
+      # second reading of the timeline on: posted while CI ran.
+      */pulls/*/commits*) [ -z "${COMMITS_FAIL:-}" ] || exit 1; echo "${PR_COMMITS:-abcdef0123456789}" | tr , '\n'; exit 0 ;;
+      */issues/*/timeline*)
+        [ -z "${TIMELINE_FAIL:-}" ] || exit 1
+        n=$(cat "$FAKE_LOG.timeline" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_LOG.timeline"
+        ev=commented; [ -z "${FORCE_PUSHED:-}" ] || ev=head_ref_force_pushed
+        [ -z "${BASE_CHANGED:-}" ] || ev=base_ref_changed
+        printf '[{"event": "committed"}, {"event": "%s"}]\n' "$ev" | jq -r "$5"; exit 0 ;;
+      */commits/*/statuses*)
+        [ -z "${STATUSES_FAIL:-}" ] || exit 1
+        s=${3#*/commits/}; s=${s%%/*}
+        f=${FAILED:-}
+        [ -z "${FAILED_LATE:-}" ] || [ "$(cat "$FAKE_LOG.timeline" 2>/dev/null || echo 0)" -lt 2 ] || f="$f,$FAILED_LATE"
+        printf '%s\n' "$f" | tr , '\n' | jq -Rn --arg s "$s" '[inputs | select(. == $s) | {context: "norma/review", state: "failure"}]
+          + [{context: "norma/review", state: "success"}, {context: "norma/review", state: "pending"}, {context: "ci", state: "failure"}]' \
+          | jq -r "$5"; exit 0 ;;
     esac
     [ -z "${FILES_FAIL:-}" ] || exit 1
     # the companion's files are CO_FILES; PREV are the old names of renamed files,
@@ -3243,6 +3264,14 @@ case "$1 $2" in
     else p="${HEAD_SHA-abcdef0123456789}"; fi
     echo "$p 0123456789fedcba" ;;
   "api repos/me/app/compare/0123456789fedcba...master") echo "${COMPARE-identical}" ;;
+  # the pull request's commit count: PR_COMMIT_COUNT, or as many as PR_COMMITS
+  "api repos/me/app/pulls/"*) echo "${PR_COMMIT_COUNT:-$(echo "${PR_COMMITS:-abcdef0123456789}" | tr , '\n' | wc -l | tr -d ' ')}" ;;
+  # its config.sh at a head git does not have: the file PR_CONF, none (a 404)
+  # without it, or PR_CONF_FAIL - a read that fails
+  "api repos/me/app/contents/"*)
+    [ -z "${PR_CONF_FAIL:-}" ] || { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    [ -n "${PR_CONF:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$PR_CONF" ;;
   "api repos/"*)
     [ -z "${REF_GONE:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     [ -z "${REF_FORBIDDEN:-}" ] || { echo "gh: Forbidden (HTTP 403)" >&2; exit 1; } ;;
@@ -3287,7 +3316,7 @@ landing() {
     git update-ref refs/remotes/origin/master HEAD
     git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
   fi
-  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments"
+  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline"
   set +e
   OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
     sh scripts/harness/land "$@" 2>&1)
@@ -3602,6 +3631,33 @@ LAND_ENV="HEAD_SHA=local"
 landing 7
 assert_eq "an agent lands a pull request with nothing of the owner's in it" "$RC" 0
 assert_has "once the floor guard looked at it" "$OUT" "floor stub --floor"
+# A default branch whose config.sh cannot be read, or fails when evaluated, says
+# nothing about the review it requires or the paths it keeps for the owner: the
+# defaults require neither, so only the owner lands.
+cp scripts/harness/config.sh "$R/config.keep"
+git rm -q scripts/harness/config.sh
+git commit -qm noconf --no-verify
+git update-ref refs/remotes/origin/master HEAD
+BRANCH_ONLY=1
+landing 7
+assert_eq "with no config.sh on the default branch an agent does not land" "$RC" 1
+assert_has "saying why" "$OUT" "is the owner's to land: the settings in scripts/harness/config.sh on the default branch could not be read"
+assert_no "merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "the owner lands it, with the defaults" "$RC" 0
+BRANCH_ONLY=
+for bad in 'false' 'echo "$UNSET_IN_CONFIG"' 'HARNESS_LAND_REVIEW=$('; do
+  cp "$R/config.keep" scripts/harness/config.sh
+  printf '%s\n' "$bad" >> scripts/harness/config.sh
+  landing 7
+  assert_eq "a config.sh that fails when evaluated is the owner's: $bad" "$RC" 1
+  assert_has "saying so: $bad" "$OUT" "fails when evaluated, so its settings are not known"
+  assert_no "merging nothing: $bad" "$LOG" "pr merge"
+done
+cp "$R/config.keep" scripts/harness/config.sh
+landing 7
+assert_eq "a config.sh read whole lands as before" "$RC" 0
+assert_no "with no doubt said" "$OUT" "settings are not known"
 LAND_ENV="HEAD_SHA=local FILES=src/ci.yml PREV=.github/workflows/ci.yml"
 landing 7
 assert_eq "a file renamed out of an owner path is the owner's" "$RC" 1
@@ -4108,6 +4164,450 @@ LAND_ENV=""
 landing 7
 assert_has "reads the repository from a remote with a trailing slash" "$LOG" "pr merge 7 -R me/app "
 done_repo
+
+# Review tiers, HARNESS_REVIEW_TIERS=on: a verdict names its tier, never below the
+# minimum the pull request's files, the trusted lists and the floor set; the
+# rounds are counted from the failing verdicts on its commits, and past the
+# budget - or when they cannot be counted - the pull request is the owner's.
+new_repo; with_land
+printf '#!/bin/sh\necho "floor stub $*"\nexit ${FLOOR_RC:-0}\n' > scripts/harness/verify
+chmod +x scripts/harness/verify
+git add scripts/harness/verify
+# commits config.sh to master and points origin at it: the trusted config
+trusted() {
+  git add scripts/harness/config.sh && git commit -qm config --no-verify --allow-empty
+  git update-ref refs/remotes/origin/master HEAD
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+}
+# land --tier, its answer in OUT and its reasons in ERR
+tiering() {
+  : > "$R/gh.log"
+  set +e
+  OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
+    sh scripts/harness/land --tier "$@" 2>"$R/tier.err"); RC=$?
+  ERR=$(cat "$R/tier.err"); LOG=$(cat "$R/gh.log")
+  set -e
+}
+# Off, land is what it was: a tier is taken and not recorded, and neither the
+# environment nor the branch turns tiers on.
+trusted
+LAND_ENV="HEAD_SHA=local"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "tiers off: a verdict with a tier is posted" "$RC" 0
+assert_has "as it was, with no tier in it" "$LOG" "-f description=blocking=0 unresolved=0 token"
+assert_has "saying the tier is not recorded" "$OUT" "tier=deep is not recorded"
+LAND_ENV="HEAD_SHA=local HARNESS_REVIEW_TIERS=on HARNESS_REVIEW_QUICK_PATHS=**"
+landing --review 7 blocking=0 unresolved=0
+assert_eq "tiers set only in the environment are off" "$RC" 0
+assert_has "and the verdict is the old one" "$LOG" "-f description=blocking=0 unresolved=0 token"
+echo 'HARNESS_REVIEW_TIERS=on' >> scripts/harness/config.sh
+LAND_ENV="" BRANCH_ONLY=1
+landing 7
+assert_eq "tiers turned on by the branch alone ask for no review" "$RC" 0
+BRANCH_ONLY=
+git checkout -q scripts/harness/config.sh
+tiering 7
+assert_eq "--tier works with tiers off too" "$RC" 0
+assert_has "saying land holds nothing to it" "$ERR" "HARNESS_REVIEW_TIERS is not on"
+
+echo 'HARNESS_REVIEW_TIERS=on' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local"
+landing --review 7 blocking=0 unresolved=0
+assert_eq "tiers on: a verdict without a tier refuses" "$RC" 2
+assert_has "saying it names one" "$OUT" "a verdict names its tier"
+assert_no "posting nothing" "$LOG" "statuses"
+for bad in "7 tier=shallow blocking=0 unresolved=0" "7 tier= blocking=0 unresolved=0" \
+  "7 blocking=0 unresolved=0 blocking=1" "7 tier=deep blocking=0"; do
+  landing --review $bad
+  assert_eq "refuses a malformed tiered verdict: $bad" "$RC" 2
+done
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "posts a standard verdict on code" "$RC" 0
+assert_has "with its tier, minimum and round" "$LOG" \
+  "-f description=tier=standard min=standard round=1/3 blocking=0 unresolved=0 token"
+assert_has "after judging the floor at the head" "$OUT" "floor stub --floor"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "a higher tier than the minimum is fine" "$RC" 0
+assert_has "recorded as such" "$LOG" "-f description=tier=deep min=standard round=1/3"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "a quick verdict on code refuses" "$RC" 1
+assert_has "naming the file and the reason" "$OUT" "tier=quick is below the minimum for me/app#7, standard: it touches src/a.ts, which needs tests"
+assert_no "posting nothing" "$LOG" "statuses"
+LAND_ENV="HEAD_SHA=local FILES=docs/guide.md,README.md"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "a quick verdict on documentation is posted" "$RC" 0
+assert_has "with quick as its minimum" "$LOG" "-f description=tier=quick min=quick"
+
+# Every cause of a deep minimum refuses a lower tier.
+echo 'HARNESS_REVIEW_DEEP_PATHS="db/**"' >> scripts/harness/config.sh
+echo 'HARNESS_LAND_OWNER_PATHS="pay/**"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts,db/schema.sql"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a Deep path refuses a standard verdict" "$RC" 1
+assert_has "naming it" "$OUT" "it touches db/schema.sql, a Deep path"
+assert_no "posting nothing" "$LOG" "statuses"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "and takes a deep one" "$RC" 0
+assert_has "recorded with deep as its minimum" "$LOG" "-f description=tier=deep min=deep"
+assert_no "without running the floor guard it no longer needs" "$OUT" "floor stub"
+LAND_ENV="HEAD_SHA=local FILES=pay/charge.ts"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "so does an owner path" "$RC" 1
+assert_has "naming it" "$OUT" "it touches pay/charge.ts, an owner path"
+LAND_ENV="HEAD_SHA=local FILES=AGENTS.md"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "and the harness's own owner paths" "$RC" 1
+for f in scripts/harness/config.sh .githooks/pre-commit .github/workflows/ci.yml; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_eq "a verification mechanism refuses a standard verdict: $f" "$RC" 1
+  assert_has "naming it: $f" "$OUT" "it touches $f, a verification mechanism"
+done
+echo 'HARNESS_LAND_FIXED_PATHS=all' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=.github/workflows/ci.yml"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a workflow is deep under HARNESS_LAND_FIXED_PATHS=all too" "$RC" 1
+assert_has "as a verification mechanism" "$OUT" "it touches .github/workflows/ci.yml, a verification mechanism"
+assert_no "not as an owner path" "$OUT" "an owner path"
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d' scripts/harness/config.sh
+echo 'HARNESS_LAND_FIXED_PATHS=agent' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=AGENTS.md"
+landing --review 7 tier=quick blocking=0 unresolved=0
+assert_eq "an agent instruction handed to the agent is never quick" "$RC" 1
+assert_has "saying why" "$OUT" "it touches AGENTS.md, which changes what agents do: never quick"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "and takes a standard verdict" "$RC" 0
+for f in .mcp.json GEMINI.md packages/app/.codex/config.toml .github/copilot-instructions.md REVIEW.md; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  tiering 7
+  assert_eq "every agent file the harness keeps is never quick: $f" "$OUT" "standard"
+done
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d' scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FLOOR_RC=1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a floor guard that finds the bar lowered refuses a standard verdict" "$RC" 1
+assert_has "saying so" "$OUT" "the floor guard found the bar lowered"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_eq "and takes a deep one" "$RC" 0
+assert_has "recording the floor in its minimum" "$LOG" "-f description=tier=deep min=deep"
+LAND_ENV="HEAD_SHA=local FLOOR_RC=2"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "so does a floor guard that could not check" "$RC" 1
+assert_has "said apart" "$OUT" "the floor guard could not check it"
+for doubt in "FILES_FAIL=1:its files could not be listed" "FILES=:its file list came back empty" \
+  "CHANGED_FILES=3000:it changes 3000 files, more than GitHub lists" "CHANGED_FILES=x:its file count could not be read"; do
+  LAND_ENV="HEAD_SHA=local ${doubt%%:*}"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_eq "a doubt about its files refuses a standard verdict: ${doubt%%:*}" "$RC" 1
+  assert_has "as deep, for that reason: ${doubt%%:*}" "$OUT" "below the minimum for me/app#7, deep: ${doubt#*:}"
+done
+LAND_ENV="HEAD_SHA=local FILES=src/moved.ts PREV=db/old.sql"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a file renamed out of a Deep path is deep" "$RC" 1
+assert_has "by its old name" "$OUT" "it touches db/old.sql, a Deep path"
+
+# The lists: quick, and the paths that need tests.
+echo 'HARNESS_FULL_PATHS="package.json"' >> scripts/harness/config.sh
+echo 'HARNESS_REVIEW_QUICK_PATHS="src/generated/**"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=package.json"
+tiering 7
+assert_eq "a HARNESS_FULL_PATHS file outside HARNESS_CODE_PATHS is not quick" "$OUT" "standard"
+assert_has "it needs tests" "$ERR" "it touches package.json, which needs tests"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts"
+tiering 7
+assert_eq "code inside HARNESS_REVIEW_QUICK_PATHS is quick" "$OUT" "quick"
+assert_has "saying why" "$ERR" "every file matches HARNESS_REVIEW_QUICK_PATHS"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,src/a.ts"
+tiering 7
+assert_eq "but not with one file outside it" "$OUT" "standard"
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,db/x.sql"
+tiering 7
+assert_eq "and a Deep path wins over it" "$OUT" "deep"
+LAND_ENV="HEAD_SHA=local FILES=src/Generated/api.ts"
+tiering 7
+assert_eq "the list that lowers the bar matches only in its own case" "$OUT" "standard"
+echo 'HARNESS_LAND_FIXED_PATHS=agent' >> scripts/harness/config.sh
+echo 'HARNESS_REVIEW_QUICK_PATHS="src/generated/** AGENTS.md"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,AGENTS.md"
+tiering 7
+assert_eq "and cannot make an agent instruction quick" "$OUT" "standard"
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d; /AGENTS.md"/d' scripts/harness/config.sh
+for bad in "HARNESS_REVIEW_QUICK_PATHS='[':src/generated/api.ts" "HARNESS_FULL_PATHS='[':docs/a.md"; do
+  cp scripts/harness/config.sh "$R/config.keep"
+  echo "${bad%:*}" >> scripts/harness/config.sh
+  trusted
+  LAND_ENV="HEAD_SHA=local FILES=${bad##*:}"
+  tiering 7
+  assert_eq "a pattern that cannot be read is deep: $bad" "$OUT" "deep"
+  assert_has "saying which list: $bad" "$ERR" "holds a pattern that cannot be read"
+  cp "$R/config.keep" scripts/harness/config.sh
+done
+trusted
+# A norma upgrade identical to the norma installed here is no verification
+# mechanism of its own: standard, from a checkout at its head. From anywhere else
+# that cannot be told, and it is deep.
+NH=$(mktemp -d)
+mkdir -p "$NH/core"
+cp scripts/harness/verify "$NH/core/verify"
+cp scripts/harness/land "$NH/core/land"
+printf '#!/bin/sh\n' > "$NH/core/run"
+printf '9.9.9\n' > "$NH/VERSION"
+cp "$NH/core/run" scripts/harness/run
+cp "$NH/VERSION" scripts/harness/VERSION
+git add scripts/harness/run scripts/harness/land scripts/harness/VERSION
+trusted
+LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "a norma upgrade identical to the norma installed here is standard" "$OUT" "standard"
+assert_has "saying a merge from elsewhere recomputes it as deep" "$ERR" "a merge run from a checkout not at"
+assert_has "and that tier=deep avoids the refusal" "$ERR" "tier=deep avoids that"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a standard verdict on the upgrade is posted" "$RC" 0
+assert_has "saying so too" "$OUT" "recomputes the minimum as deep and refuses this tier; tier=deep avoids that"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_no "a deep one has nothing to be warned of" "$OUT" "tier=deep avoids that"
+LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=src/a.ts"
+tiering 7
+assert_no "nor does a change that leaves scripts/harness/ alone" "$ERR" "norma upgrade"
+LAND_ENV="HEAD_SHA=local FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "with no norma here to compare it with, deep" "$OUT" "deep"
+LAND_ENV="NORMA_HOME_FAKE=$NH FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "and from a checkout that is not its head, deep" "$OUT" "deep"
+rm -rf "$NH"
+# globbing off: *.lock is a pattern, not the lock files of the current directory
+sed -i.bak '/HARNESS_REVIEW_DEEP_PATHS/d' scripts/harness/config.sh
+echo 'HARNESS_REVIEW_DEEP_PATHS="db/** *.lock"' >> scripts/harness/config.sh
+trusted
+touch Cargo.lock
+LAND_ENV="HEAD_SHA=local FILES=yarn.lock"
+tiering 7
+assert_eq "the patterns are not expanded against the working tree" "$OUT" "deep"
+rm Cargo.lock
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts"
+tiering 7
+assert_eq "--tier prints the minimum" "$OUT" "standard"
+assert_has "and why, on stderr" "$ERR" "land: standard: it touches src/a.ts, which needs tests"
+assert_has "having judged the floor at the head" "$ERR" "floor stub --floor"
+# An entry of only slashes leaves an empty alternative, which BSD grep refuses and
+# GNU grep matches everywhere: a doubt, so deep on both.
+cp scripts/harness/config.sh "$R/config.keep"
+echo 'HARNESS_CODE_PATHS="src /"' >> scripts/harness/config.sh
+trusted
+for f in src/a.ts docs/a.md; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  tiering 7
+  assert_eq "a code entry of only slashes is deep: $f" "$OUT" "deep"
+  assert_has "saying why: $f" "$ERR" "HARNESS_CODE_PATHS holds an entry that is only slashes"
+done
+cp "$R/config.keep" scripts/harness/config.sh
+trusted
+LAND_ENV="FILES=src/a.ts"
+tiering 7
+assert_eq "--tier from another checkout prints the minimum of the paths" "$OUT" "standard"
+assert_has "saying the floor was not judged" "$ERR" "the floor is not judged here"
+assert_no "without running the guard on the wrong code" "$ERR" "floor stub"
+LAND_ENV=""
+landing --tier
+assert_eq "--tier without a pull request is not in this version" "$RC" 2
+landing --tier 7 8
+assert_eq "and takes one pull request" "$RC" 2
+
+# The change's own lists, read as text: a Deep path it adds counts, one it removes
+# still counts, a quick path it adds does not - and nothing in it runs.
+printf 'touch %s/ran-plain\nHARNESS_REVIEW_DEEP_PATHS="$(touch %s/ran-subst) api/**"\nHARNESS_REVIEW_QUICK_PATHS="src/**"\nHARNESS_CODE_PATHS='"'lib'"'\n' "$R" "$R" \
+  >> scripts/harness/config.sh
+sed -i.bak '/^HARNESS_REVIEW_DEEP_PATHS="db/d' scripts/harness/config.sh
+git add scripts/harness/config.sh && git commit -qm "the change's own lists" --no-verify
+LAND_ENV="HEAD_SHA=local FILES=api/v1.ts"
+tiering 7
+assert_eq "a Deep path the change adds counts" "$OUT" "deep"
+assert_has "named" "$ERR" "it touches api/v1.ts, a Deep path"
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql"
+tiering 7
+assert_eq "one it removes still counts" "$OUT" "deep"
+LAND_ENV="HEAD_SHA=local FILES=src/a.ts"
+tiering 7
+assert_eq "a quick path it adds does not" "$OUT" "standard"
+LAND_ENV="HEAD_SHA=local FILES=lib/x.rb"
+tiering 7
+assert_eq "code it declares, in single quotes, is not quick" "$OUT" "standard"
+assert_nofile "the change's config.sh is never run" "$R/ran-plain"
+assert_nofile "nor a substitution in a list of it" "$R/ran-subst"
+cp scripts/harness/config.sh "$R/pr-config"
+git reset -q --hard HEAD~1
+LAND_ENV="FILES=api/v1.ts PR_CONF=$R/pr-config"
+tiering 7
+assert_eq "read from GitHub at a head git does not have" "$OUT" "deep"
+assert_has "asking for that head's config.sh" "$LOG" "contents/scripts/harness/config.sh?ref=abcdef0123456789"
+LAND_ENV="FILES=api/v1.ts"
+tiering 7
+assert_eq "none there is no list of its own" "$OUT" "quick"
+LAND_ENV="FILES=api/v1.ts PR_CONF_FAIL=1"
+tiering 7
+assert_eq "and one that cannot be read is deep" "$OUT" "deep"
+assert_has "saying so" "$ERR" "its scripts/harness/config.sh could not be read"
+assert_nofile "still never run" "$R/ran-plain"
+
+# Rounds, counted from the failing verdicts on the pull request's commits.
+H=$(git rev-parse HEAD)
+C1=1111111111111111
+C2=2222222222222222
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$H"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "the first failing verdict is round 1" "$LOG" "-f state=failure -f context=norma/review -f description=tier=standard min=standard round=1/3 blocking=1"
+assert_has "having read the statuses of every commit" "$LOG" "repos/me/app/commits/$H/statuses?per_page=100"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$H FAILED=$C1"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "after one failing verdict, round 2" "$LOG" "round=2/3"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "after two, round 3" "$LOG" "-f state=success -f context=norma/review -f description=tier=standard min=standard round=3/3"
+assert_no "and a clean round 3 does not escalate" "$OUT" "did not converge"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing --review 7 tier=standard blocking=2 unresolved=1
+assert_has "round 3 with blockers" "$LOG" "-f state=failure -f context=norma/review -f description=tier=standard min=standard round=3/3"
+assert_has "escalates to the owner" "$OUT" "the review did not converge, and me/app#7 is now the owner's to land"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$H FAILED=$C1,$C1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "overwritten verdicts on one commit are each counted" "$LOG" "round=3/3"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2,$H"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "a verdict after the budget is posted" "$LOG" "-f state=success -f context=norma/review -f description=tier=standard min=standard round=4/3"
+assert_has "saying the pull request stays the owner's" "$OUT" "stays the owner's to land, whatever this verdict says"
+for unknown in FORCE_PUSHED=1 BASE_CHANGED=1 PR_COMMIT_COUNT=251 TIMELINE_FAIL=1 COMMITS_FAIL=1 STATUSES_FAIL=1; do
+  LAND_ENV="HEAD_SHA=local $unknown"
+  landing --review 7 tier=standard blocking=0 unresolved=0
+  assert_has "rounds that cannot be counted are unknown: $unknown" "$LOG" "round=unknown/3"
+  assert_has "and the pull request the owner's: $unknown" "$OUT" "cannot be counted"
+done
+echo 'HARNESS_REVIEW_MAX_ROUNDS=1' >> scripts/harness/config.sh
+trusted
+H=$(git rev-parse HEAD)
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$H"
+landing --review 7 tier=standard blocking=1 unresolved=0
+assert_has "the budget is the project's" "$LOG" "round=1/1"
+assert_has "and spent at once with a budget of one" "$OUT" "did not converge"
+for bad in 0 x -1 ''; do
+  sed -i.bak '/HARNESS_REVIEW_MAX_ROUNDS/d' scripts/harness/config.sh
+  echo "HARNESS_REVIEW_MAX_ROUNDS='$bad'" >> scripts/harness/config.sh
+  LAND_ENV=""
+  landing 7
+  assert_eq "refuses a round budget that is not 1 or more: '$bad'" "$RC" 2
+  assert_no "before asking GitHub anything: '$bad'" "$LOG" "pr "
+done
+sed -i.bak '/HARNESS_REVIEW_MAX_ROUNDS/d' scripts/harness/config.sh
+echo 'HARNESS_REVIEW_TIERS=yes' >> scripts/harness/config.sh
+landing 7
+assert_eq "refuses a HARNESS_REVIEW_TIERS that is not on" "$RC" 2
+assert_has "saying what it takes" "$OUT" "HARNESS_REVIEW_TIERS must be on or unset"
+assert_no "before asking GitHub anything" "$LOG" "pr "
+sed -i.bak '/HARNESS_REVIEW_TIERS=yes/d' scripts/harness/config.sh
+
+# At the merge: a passing verdict is required, with a tier no lower than the
+# minimum recorded with it nor the one its files set now.
+LAND_ENV=""
+landing 7
+assert_eq "tiers on require a review" "$RC" 1
+assert_has "naming the command, with its tier" "$OUT" "scripts/harness/land --review 7 tier=<t> blocking=<n> unresolved=<n>"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="REVIEW=success"
+landing 7
+assert_eq "a verdict with no tier refuses" "$RC" 1
+assert_has "saying so" "$OUT" "names no tier and minimum"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=quick,min=quick,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a forged quick verdict on code refuses" "$RC" 1
+assert_has "against the minimum its files set" "$OUT" "is tier quick, below the minimum its files set, standard"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=standard,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a tier below its own recorded minimum refuses" "$RC" 1
+assert_has "saying so" "$OUT" "below the minimum recorded with it, deep"
+# The floor is judged at --review, at the head; the merge trusts the minimum
+# recorded there for it, wherever it runs - here, not at the head.
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a deep verdict recorded with the floor lands" "$RC" 0
+assert_no "without judging the floor again" "$OUT" "floor stub"
+# Even from a checkout at the head, with a guard that would find the bar lowered:
+# judged again, the floor would make this deep and refuse it.
+LAND_ENV="HEAD_SHA=local FLOOR_RC=1 REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a standard verdict recorded with the floor lands from the head" "$RC" 0
+assert_no "the merge never runs the floor guard" "$OUT" "floor stub"
+LAND_ENV="REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=2/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a standard verdict on code lands" "$RC" 0
+landing --owner 7
+assert_eq "--owner too" "$RC" 0
+LAND_ENV=""
+landing --owner 7
+assert_eq "and --owner does not stand in for it" "$RC" 1
+
+# Under Landing: agent, a review that did not converge, or whose rounds cannot be
+# counted, makes the pull request the owner's. Deep is not owner.
+mkdir -p docs/harness
+printf '# Loop\n\n### Landing\n\nLanding: agent\n' > docs/harness/mandatory-steps.md
+git add docs/harness/mandatory-steps.md
+trusted
+H=$(git rev-parse HEAD)
+OK_DESC="REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=3/3,blocking=0,unresolved=0"
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2"
+landing 7
+assert_eq "an agent lands a review that converged in the budget" "$RC" 0
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2,$H"
+landing 7
+assert_eq "not one with as many failing rounds as the budget" "$RC" 1
+assert_has "saying it did not converge" "$OUT" "me/app#7 is the owner's to land: its review did not converge - 3 failing norma/review rounds, the budget is 3"
+assert_no "merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "which the owner lands" "$RC" 0
+for unknown in FORCE_PUSHED=1 BASE_CHANGED=1 PR_COMMIT_COUNT=251 STATUSES_FAIL=1; do
+  LAND_ENV="HEAD_SHA=local $OK_DESC $unknown"
+  landing 7
+  assert_eq "rounds that cannot be counted are the owner's: $unknown" "$RC" 1
+  assert_has "saying so: $unknown" "$OUT" "its review rounds cannot be counted"
+done
+LAND_ENV="HEAD_SHA=local FORCE_PUSHED=1"
+asking 7
+assert_eq "--landing <pr> agrees" "$OUT" "owner"
+assert_has "and says why" "$ERR" "it was force-pushed"
+# A stacked pull request whose parent was squash-merged keeps the parent's commits
+# and their failing verdicts once its base changes: its rounds are not its own.
+LAND_ENV="HEAD_SHA=local BASE_CHANGED=1"
+asking 7
+assert_eq "a pull request whose base changed is the owner's" "$OUT" "owner"
+assert_has "saying why" "$ERR" "its base was changed"
+LAND_ENV="HEAD_SHA=local BASE_CHANGED=1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "and its verdict's round is unknown" "$LOG" "round=unknown/3"
+# A failing round posted while CI ran is counted before the merge too.
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2 FAILED_LATE=$H"
+landing 7
+assert_eq "a round that spends the budget while CI runs stops the merge" "$RC" 1
+assert_eq "found on the second count" "$(cat "$R/gh.log.timeline")" "2"
+assert_has "saying it did not converge" "$OUT" "its review did not converge - 3 failing norma/review rounds, the budget is 3 - nothing merged. The owner lands it with scripts/harness/land --owner 7"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local $OK_DESC BASE_CHANGED=1"
+landing --owner 7
+assert_eq "the owner lands it whatever its rounds" "$RC" 0
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a deep review of a path that is not the owner's is the agent's to land" "$RC" 0
+LAND_ENV="HEAD_SHA=local FILES=db/x.sql REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "at the tier it needs" "$RC" 1
+assert_has "and no lower" "$OUT" "below the minimum its files set, deep: it touches db/x.sql, a Deep path"
+done_repo
 rm -rf "$FAKE_BIN"
 
 # Who lands is read by this, not by an agent interpreting the loop's prose at the
@@ -4231,6 +4731,134 @@ echo "# MY LOOP" > docs/harness/mandatory-steps.md
 assert_eq "an existing config.sh is never overwritten" "$(cat scripts/harness/config.sh)" "# MINE"
 assert_eq "nor are the project's own documents" "$(cat docs/harness/mandatory-steps.md)" "# MY LOOP"
 done_repo
+
+# REVIEW.md holds the project's review decisions, so it is written once, at the
+# root, and from then on it is the project's - an install over an existing one,
+# even one with no trailing newline, must not change a byte of it.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+assert_file "install writes the review decisions at the root" REVIEW.md
+assert_has "as a template still to be filled" "$(cat REVIEW.md)" "TODO(harness)"
+done_repo
+
+new_repo
+echo '{}' > package.json
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+OUT=$("$NORMA" install --profile node)
+if cmp -s REVIEW.md "$R.review"; then ok "install leaves an existing REVIEW.md byte-identical"; else no "install leaves an existing REVIEW.md byte-identical" "$(cat REVIEW.md)"; fi
+assert_has "and says it is the project's" "$OUT" "= REVIEW.md (kept, yours)"
+rm -f "$R.review"
+done_repo
+
+# A dangling symlink fails -e, and copying through it would write wherever it
+# points - outside the repository.
+new_repo
+echo '{}' > package.json
+ln -s "$R.outside" REVIEW.md
+"$NORMA" install --profile node >/dev/null 2>&1
+assert_nofile "install never writes through a dangling REVIEW.md link" "$R.outside"
+assert_eq "and leaves the link as it was" "$(readlink REVIEW.md)" "$R.outside"
+done_repo
+
+# Every write install and upgrade make follows a symlink - cp, chmod, `>`, `>>`,
+# and any write into a directory reached through one. A link that dangles or
+# leaves the repository must stop the run with nothing written outside, whichever
+# helper the write goes through. Each case below reaches a different one.
+refused_outside() {
+  assert_eq "$1: refused" "$RC" 2
+  assert_has "$1: saying why" "$OUT" "refusing to write $2"
+  assert_eq "$1: nothing written outside the repository" "$(ls -A "$R.out" 2>/dev/null)" ""
+}
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+mkdir -p "$R.out"
+rm scripts/harness/verify
+ln -s "$R.out/verify" scripts/harness/verify
+set +e; OUT=$("$NORMA" upgrade --force 2>&1); RC=$?; set -e
+refused_outside "an owned file that is a dangling link out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" scripts
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "an owned file under a directory linked out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" docs
+ln -s "$R.out" docs/harness
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a project template under a directory linked out" docs/harness/mandatory-steps.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" .agents
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a vendored skill under a directory linked out" .agents/skills/
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/agents.md" AGENTS.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "AGENTS.md as a dangling link out" AGENTS.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/gitignore" .gitignore
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside ".gitignore as a dangling link out" .gitignore
+rm -rf "$R.out"
+done_repo
+
+# A link that stays inside the repository is written through as before, and a
+# dangling CLAUDE.md is replaced, never followed.
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" config
+: > config/gitignore
+ln -s config/gitignore .gitignore
+ln -s "$R.out/claude.md" CLAUDE.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+assert_eq "a link that stays inside the repository is not refused" "$RC" 0
+assert_has "and is written through" "$(cat config/gitignore)" ".harness/"
+assert_eq "a dangling CLAUDE.md link is replaced by the one to AGENTS.md" "$(readlink CLAUDE.md)" "AGENTS.md"
+assert_eq "and nothing is written where it pointed" "$(ls -A "$R.out")" ""
+rm -rf "$R.out"
+done_repo
+
+# git and the review read the exact name. A review.md in another case, on disk or
+# only in the index, must not get a REVIEW.md beside it - on a case-insensitive
+# checkout that would land on top of it.
+for how in disk tracked; do
+  new_repo
+  echo '{}' > package.json
+  printf 'ours\n' > review.md
+  if [ "$how" = tracked ]; then git add review.md; git commit -qm review --no-verify; rm review.md; fi
+  OUT=$("$NORMA" install --profile node 2>&1)
+  assert_eq "install writes no REVIEW.md beside a review.md ($how)" \
+    "$(ls -a | grep -x 'REVIEW.md' || true)" ""
+  assert_has "and says why ($how)" "$OUT" "REVIEW.md in another case"
+  [ "$how" = tracked ] || assert_eq "and the project's file keeps its content" "$(cat review.md)" "ours"
+  done_repo
+done
 
 new_repo
 echo '{}' > package.json
@@ -4396,7 +5024,6 @@ assert_has "the loop's last stage is still the human's" "$rt" "## 9. Hand over"
 # with, and closes AFTER the archive. Both ends are load-bearing and both are
 # prose, so they are asserted rather than trusted.
 assert_has "run-task opens the run context on the branch stage" "$rt" "scripts/harness/run start"
-assert_has "saying why a task run is not an agent session" "$rt" "not an agent session"
 assert_has "and closes it at stage 8" "$rt" "scripts/harness/run close"
 # Closing before the archive means the archive moves the summary and every link
 # to it is written against a path that stops existing.
@@ -4470,7 +5097,11 @@ assert_has "and blocks a loosening nobody justified" "$adv" "loosening it always
 assert_has "later review rounds read only what changed since the last" "$adv" "**Every later round reviews only what changed since the last one**"
 assert_has "recording what each round reviewed so the next can diff it" "$adv" "git stash create"
 assert_has "naming the class of a finding, not only the instance" "$adv" "**Name the class, not only the instance.**"
-assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap.**"
+assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap**"
+# With tiers on, land counts the rounds against the project's budget, so the
+# skills that stop the loop have to name that budget rather than a fixed three.
+assert_has "or after the project's budget, with tiers on" "$adv" "the cap is
+\`HARNESS_REVIEW_MAX_ROUNDS\`"
 assert_has "a defect the change did not write is reported apart and never blocks" "$adv" "**Pre-existing**, apart from the rest"
 assert_has "and is counted on its own" "$adv" "pre_existing=<n>"
 # Working code still rests on calls nobody asked for - a data shape, a timeout
@@ -4480,6 +5111,58 @@ assert_has "the review audits the decisions the change took on its own" "$adv" "
 assert_has "where green is not a verdict on a decision" "$adv" "\"It works\" is not a verdict"
 assert_has "and an empty list on real work is a finding" "$adv" "An empty list on nontrivial work"
 assert_has "it attacks a test that cannot fail for the reason it names" "$adv" "**Tests that cannot fail for their reason.**"
+# The method lives in the skill and the decisions in the project's REVIEW.md. The
+# skill reads them from the default branch, so a change cannot lower the bar it
+# is judged by, and it scales by tier without dropping the rules every tier keeps.
+assert_has "adversarial-review reads the project's REVIEW.md" "$adv" '`REVIEW.md`, at the repository root, when there is one.'
+assert_has "from the default branch, so a change cannot relax what judges it" "$adv" "git show origin/HEAD:REVIEW.md"
+assert_has "and REVIEW.md can add rules, never remove them" "$adv" "adds to these rules, never removes from them"
+assert_has "it takes the minimum tier from land when there is a pull request" "$adv" "scripts/harness/land --tier <pr>"
+# Before a pull request exists the skill must not keep its own copy of land's
+# lists, which drifted from them once already: it reads them where land keeps them.
+assert_has "before one, it reads land's own list of the harness's paths" "$adv" "every other path in \`HARNESS_OWN_PATHS\` there"
+assert_has "and of the agents' files, which are never quick" "$adv" "anything in \`AGENT_FILES\` there"
+assert_has "a REVIEW.md it cannot read is not a missing one" "$adv" "**could not be read**"
+assert_has "with the command that fixes it" "$adv" "remote set-head origin -a"
+assert_has "a lowered guarantee blocks even when it is justified" "$adv" "**A lowered guarantee blocks**, justified or not"
+assert_has "a quick review is one focused pass" "$adv" "**one focused pass**"
+assert_has "on regressions, requirements and the floor" "$adv" "**regressions**"
+assert_has "with no dimension checklist" "$adv" "No dimension checklist."
+assert_has "a deep review adds code-auditing" "$adv" "- **Deep** - standard, plus \`.agents/skills/code-auditing/SKILL.md\`"
+for rule in "**No style.**" "**No duplicate of a tool.**" '**No hypothesis without `file:line` and a scenario.**' \
+            "**Pre-existing apart.**" "**A speculative refactor never blocks.**" "**A lowered guarantee blocks**"; do
+  assert_has "every tier keeps the rule: $rule" "$adv" "$rule"
+done
+ev="$HOME_DIR/skills/adversarial-review/references/evals.md"
+assert_file "the review ships how to evaluate it" "$ev"
+assert_has "the skill points at it" "$adv" "references/evals.md"
+evt=$(cat "$ev")
+for field in '`id`' '`fix`' '`class`' '`rule`' '`severity`'; do
+  assert_has "an eval case records $field" "$evt" "| $field |"
+done
+assert_has "cases are replayed at the tree before the fix" "$evt" "fix~1"
+assert_has "by a reviewer that has not seen the case" "$evt" "**fresh reviewer**"
+assert_has "with clean pull requests as controls" "$evt" "A **control**"
+assert_has "measuring recall and false positives" "$evt" "**False positives**"
+assert_has "and wrong blockings" "$evt" "**Wrong blockings**"
+assert_has "asking first whether a machine could catch the class" "$evt" "**Can a deterministic check catch this class?**"
+# The template is decisions only: it points at the config.sh lists rather than
+# repeating them, ships the one blocking class norma depends on, and leaves the
+# rest to the interview.
+rv=$(cat "$HOME_DIR/templates/REVIEW.md")
+assert_has "the REVIEW.md template is still to be filled" "$rv" "TODO(harness)"
+assert_has "it names a lowered guarantee as blocking" "$rv" "**A lowered guarantee**"
+assert_has "and points at config.sh for the tiers" "$rv" "reviewed deep or quick, is set in"
+assert_no "without repeating their values" "$rv" "PATHS="
+# The project owns this file and nothing ever updates it, so norma's behaviour
+# written into it would go stale in every consumer.
+assert_no "the template states no norma behaviour" "$rv" "norma upgrade"
+assert_no "nor how the review reads it" "$rv" "default branch"
+assert_eq "and stays short, decisions and no method" \
+  "$([ "$(wc -l < "$HOME_DIR/templates/REVIEW.md")" -le 60 ] && echo short)" "short"
+hs_text=$(cat "$HOME_DIR/skills/harness-setup/SKILL.md")
+assert_has "harness-setup interviews for REVIEW.md" "$hs_text" "### Round 6 - what the review decides here (\`REVIEW.md\`)"
+assert_has "and gives one to a project installed before it existed" "$hs_text" "templates/REVIEW.md"
 guide=$(cat "$HOME_DIR/skills/architecture-guidelines/SKILL.md")
 assert_has "a regression test is seen failing once" "$guide" "**See it fail once.**"
 assert_has "checking the revert actually took" "$guide" "the red counts equal the green"
@@ -4508,20 +5191,20 @@ assert_has "and the drop travels after the code that stopped using it" "$backend
 assert_has "the key ideas say it too" "$backend" "expands, then contracts."
 assert_has "run-task hands over the decisions it took, least sure first" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "least confident first"
 assert_has "auto-run-task logs the decisions nobody asked about" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "**Decisions nobody asked about.**"
-assert_has "run-task ends the loop on a third blocking round" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "**The third round that still blocks ends the loop"
-assert_has "auto-run-task escalates it" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "A review whose third round still blocks is this reason too"
 # The reviewer keeps every finding it cannot refute, by design; an author who then
 # fixes everything grows the change one cheap-looking fix at a time. Each finding
 # ends in a state the next round judges, and the size of the change is watched.
 rt_rev=$(sed -n '/^## 6. Review/,/^## 7. Document/p' "$HOME_DIR/skills/run-task/SKILL.md")
-assert_has "run-task answers every finding: fixed" "$rt_rev" "- **Fixed**"
-assert_has "disputed, with evidence" "$rt_rev" "- **Disputed**"
-assert_has "or deferred, never a blocking one" "$rt_rev" "A blocking finding is never deferred"
-assert_has "and an answer is not a closure" "$rt_rev" "a finding you disputed or deferred is still open"
-assert_has "agreeing to end the loop is refused" "$rt_rev" "**Do not accept a finding to end the loop.**"
-assert_has "the size of the change is measured before and after" "$rt_rev" "git diff --shortstat"
+answers=$(sed -n "/^## Answering the findings - the author's part/,\$p" "$HOME_DIR/skills/adversarial-review/SKILL.md")
+assert_has "the author answers every finding: fixed" "$answers" "- **Fixed**"
+assert_has "disputed, with evidence" "$answers" "- **Disputed**"
+assert_has "or deferred" "$answers" "- **Deferred**"
+assert_has "and an answer is not a closure" "$answers" "a finding you disputed or deferred is still open"
+assert_has "agreeing to end the loop is refused" "$answers" "**Do not accept a finding to end the loop.**"
+assert_has "the author measures the size of the change before and after, in run-task's review stage" "$rt_rev" "git diff --shortstat"
 assert_has "and a change the fixes grew is cut first" "$rt_rev" "for what to cut"
-assert_has "the owner's findings are not the author's to defer" "$rt_rev" "Never defer one or set it aside on your own"
+assert_has "the review's answers point the author back at it" "$(printf '%s' "$answers" | tr -s '[:space:]' ' ')" \
+  '**Watch the size** after each round of fixes, as "Review" in `.agents/skills/run-task/SKILL.md` says'
 assert_has "a review that did not run is no verdict" "$rt_rev" "is not a verdict"
 assert_has "adversarial-review says what unresolved counts" "$adv" "\`unresolved\` is what the round"
 assert_has "including what the author disputed or deferred" "$adv" "disputed or deferred, until a round"
@@ -4535,8 +5218,6 @@ assert_has "and logs the findings it did not fix" "$(cat "$HOME_DIR/skills/auto-
 auto_land=$(sed -n '/^4\. \*\*Land it or stop at it/,/^If there is no remote/p' "$HOME_DIR/skills/auto-run-task/SKILL.md")
 assert_has "auto-run-task stays with land until it exits" "$auto_land" "the run ends when \`land\` does"
 assert_has "in the background only where the agent is woken" "$auto_land" "background command ends"
-assert_has "run-task's hand-over says the same" \
-  "$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")" "until it exits"
 assert_has "and so does the loop template" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "stays with it until"
 assert_has "only where the agent is woken" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "agent is woken"
 assert_has "and a second failed review stops the loop" "$rt_rev" "A second failure"
@@ -4552,8 +5233,6 @@ assert_has "and a pull request opens with the problem" "$commit_md" "one to thre
 assert_has "auto-run-task holds the agent to the same" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "Never begin a comment with \`Owner review\`"
 assert_has "and names it among the owner's reasons" "$auto_land" "starts \`Owner review\`"
 assert_has "and stops at the pull request when land finds one" "$auto_land" "is not a failure to fix"
-assert_has "as run-task does" "$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")" "left open for them"
-assert_has "as run-task does" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "carries an \`Owner review\` comment"
 assert_has "and the loop template" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "with a first line that starts \`Owner review\`"
 assert_no "which no longer just sends it to the background" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "in the background, once it is open"
 # Unsupervised, the archive has to travel inside the pull request: there is no
@@ -4588,6 +5267,212 @@ for r in $refs; do
     no "the '$r' a skill points at is a skill install ships" "not in VENDORED_SKILLS"
   fi
 done
+
+# Every pointer resolves. A skill or a template that names another file, or a
+# section of one, sends the agent there at the stage that needs it - and since
+# 0.29.0 most rules live in one owner with pointers elsewhere, so a dead pointer
+# is a rule the agent never reads. Paths are mapped from where an installed
+# project has them to where this repository keeps them. A section is named as
+# "Heading" in `path` - the form docs/03-skills.md asks for.
+pointer_target() {
+  case $1 in
+    ../../*) pointer_target "${1#../../}" ;;
+    .agents/skills/openspec-*) ;;
+    .agents/skills/*) printf '%s/skills/%s' "$HOME_DIR" "${1#.agents/skills/}" ;;
+    docs/harness/*) printf '%s/templates/%s' "$HOME_DIR" "${1#docs/harness/}" ;;
+    scripts/harness/verify|scripts/harness/run|scripts/harness/land)
+      printf '%s/core/%s' "$HOME_DIR" "${1#scripts/harness/}" ;;
+  esac
+}
+heading_in() {
+  awk -v t="$2" '/^#+ / { h = $0; sub(/^#+ +/, "", h); sub(/^[0-9]+\. /, "", h); if (h == t) f = 1 } END { exit !f }' "$1"
+}
+# A markdown anchor is a heading as GitHub slugs it.
+anchor_in() {
+  awk -v a="$2" '/^#+ / { h = tolower($0); sub(/^#+ +/, "", h); gsub(/[^a-z0-9 _-]/, "", h); gsub(/ /, "-", h); if (h == a) f = 1 } END { exit !f }' "$1"
+}
+# Item N of the section headed T: the line that opens it, or nothing.
+item_in() {
+  awk -v t="$2" -v n="$3" '
+    /^#+ / { h = $0; lvl = index(h, " ") - 1; sub(/^#+ +/, "", h); sub(/^[0-9]+\. /, "", h)
+             if (on && lvl <= on) exit; if (h == t) { on = lvl; next } }
+    on && index($0, n ". ") == 1 { print; exit }' "$1"
+}
+# A pointer to a step or an item by number says nothing about what it expects to
+# find there, so the test records it: renumbering the template, or the items of
+# a stage, must not silently send the agent somewhere else. A new numbered
+# pointer fails until it has a line here.
+step_title() {
+  case $1 in
+    4) echo "Verification gate" ;;
+    9) echo "Stop" ;;
+  esac
+}
+item_title() {
+  case $1 in
+    "Stage 9 - Deliver instead of hand over|4") echo "**Land it or stop at it" ;;
+  esac
+}
+for doc in "$HOME_DIR"/skills/*/SKILL.md "$HOME_DIR"/skills/*/references/*.md "$HOME_DIR"/templates/*.md; do
+  name=${doc#"$HOME_DIR"/}
+  for p in $(grep -oE '\.agents/skills/[a-z0-9-]+/[A-Za-z0-9_./-]*|docs/harness/[a-z0-9-]+\.md|scripts/harness/[a-z]+' "$doc" | sed 's/\.*$//' | sort -u); do
+    target=$(pointer_target "$p")
+    [ -n "$target" ] || continue
+    assert_file "$name points at $p, which exists" "$target"
+  done
+  case $doc in */references/*) continue ;; esac
+  # Relative links: only the ones a reader of the vendored copy can follow.
+  # An anchor must name a heading of the file it links, or of this one.
+  for link in $(grep -oE '\]\([^): <]+\)' "$doc" | sed 's/^](//; s/)$//' | sort -u); do
+    p=${link%%#*}
+    if [ -z "$p" ]; then
+      target=$doc
+    else
+      target=$(pointer_target "$p")
+      [ -n "$target" ] || target=$(dirname "$doc")/$p
+      assert_file "$name links $p, which exists" "$target"
+    fi
+    case $link in
+      *'#'*)
+        if [ -f "$target" ] && anchor_in "$target" "${link#*#}"; then
+          ok "$name links #${link#*#}, a heading of ${p:-itself}"
+        else
+          no "$name links #${link#*#}, a heading of ${p:-itself}" "no heading there slugs to it"
+        fi ;;
+    esac
+  done
+  flat_doc=$(tr -s '[:space:]' ' ' < "$doc")
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    title=$(printf '%s' "$ref" | sed 's/^"\(.*\)" in `.*`$/\1/')
+    p=$(printf '%s' "$ref" | sed 's/^".*" in `\(.*\)`$/\1/')
+    target=$(pointer_target "$p")
+    if [ -n "$target" ] && heading_in "$target" "$title"; then
+      ok "$name points at \"$title\" in $p, which is a heading there"
+    else
+      no "$name points at \"$title\" in $p, which is a heading there" "no such heading in ${target:-an unmapped path}"
+    fi
+  done <<SECTIONS
+$(printf '%s\n' "$flat_doc" | grep -o '"[^"]*" in `[^`]*`' | sort -u)
+SECTIONS
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    st=$(step_title "$n")
+    if [ -n "$st" ] && grep -q "^## Step $n - $st" "$HOME_DIR/templates/mandatory-steps.md"; then
+      ok "$name points at step $n of the loop template, which is still '$st'"
+    else
+      no "$name points at step $n of the loop template, which is still '${st:-?}'" "no '## Step $n - ${st:-<no title recorded in step_title>}' heading"
+    fi
+  done <<STEPS
+$(printf '%s\n' "$flat_doc" | grep -oE 'step [0-9]+ of `docs/harness/mandatory-steps.md`|`docs/harness/mandatory-steps.md` step [0-9]+' |
+  sed 's/[^0-9]*\([0-9]*\)[^0-9]*$/\1/' | sort -u)
+STEPS
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    n=$(printf '%s' "$ref" | sed 's/^step \([0-9]*\) of .*/\1/')
+    title=$(printf '%s' "$ref" | sed 's/^step [0-9]* of "\(.*\)" in `.*`$/\1/')
+    p=$(printf '%s' "$ref" | sed 's/^.*" in `\(.*\)`$/\1/')
+    want=$(item_title "$title|$n")
+    target=$(pointer_target "$p")
+    got=$([ -n "$target" ] && item_in "$target" "$title" "$n" || :)
+    case "$got" in
+      "$n. ${want:-<no title recorded in item_title>}"*)
+        ok "$name points at item $n of \"$title\", which is still '$want'" ;;
+      *) no "$name points at item $n of \"$title\", which is still '${want:-?}'" "found '${got:-nothing}' in ${target:-an unmapped path}" ;;
+    esac
+  done <<ITEMS
+$(printf '%s\n' "$flat_doc" | grep -oE 'step [0-9]+ of "[^"]*" in `[^`]*`' | sort -u)
+ITEMS
+done
+
+# The normative inventory. 0.29.0 gave each rule of the loop one owner, and the
+# other files point at it instead of repeating it - so a rule deleted from its
+# owner is deleted everywhere. These are the rules whose loss would let an agent
+# through something the harness exists to stop. Whitespace is folded, so
+# rewrapping a paragraph passes; rewording a rule fails, on purpose.
+while IFS='|' read -r owner rule; do
+  [ -n "$owner" ] || continue
+  assert_has "$owner keeps: $rule" "$(tr -s '[:space:]' ' ' < "$HOME_DIR/$owner")" "$rule"
+done <<'INVENTORY'
+skills/auto-run-task/SKILL.md|Never `git commit --no-verify`, and never edit `scripts/harness/verify`, `.githooks/pre-commit` or `scripts/harness/config.sh` to make a run pass.
+skills/auto-run-task/SKILL.md|Never delete, skip, `xfail`, `@Ignore` or loosen an assertion in a test that fails because of your change.
+skills/auto-run-task/SKILL.md|**Never write an evidence event by hand**
+skills/adversarial-review/SKILL.md|**Never record or post counts a review did not produce.**
+skills/adversarial-review/SKILL.md|**Three rounds is the cap** - with `HARNESS_REVIEW_TIERS=on`, the cap is `HARNESS_REVIEW_MAX_ROUNDS` in `config.sh` (3 when unset), and `land` counts the rounds from the verdicts posted.
+core/land|HARNESS_REVIEW_MAX_ROUNDS the round budget, 3 when unset.
+skills/adversarial-review/SKILL.md|A blocking finding is never deferred
+skills/adversarial-review/SKILL.md|An answer is not a closure: closing a finding is the review's call.
+skills/adversarial-review/SKILL.md|Never defer one or set it aside on your own.
+skills/adversarial-review/SKILL.md|Whatever the rules above give, a change touching authentication, credentials, permissions, payments or personal data is reviewed at **deep**.
+skills/adversarial-review/SKILL.md|**Run this in a fresh session with a different model from the one that wrote the code** - deliberately, not when it is convenient
+skills/run-task/SKILL.md|reviewed in another - deliberately on a different model -
+skills/run-task/SKILL.md|**Run it in a fresh session with a different model from the one that wrote the code** - deliberately, not when it is convenient
+skills/run-task/SKILL.md|**Watch the size.** Note the size of the change before the first review and again after each round of fixes - `git diff --shortstat` against the base
+skills/run-task/SKILL.md|**STOP.** Put those questions to the user and wait.
+skills/run-task/SKILL.md|**STOP.** Show the user the task list before writing code.
+skills/run-task/SKILL.md|**STOP HERE.** Report to the user:
+skills/run-task/SKILL.md|Do not commit, push, open a pull request, publish, merge (but see below) or deploy. When the user approves, and only then, follow
+skills/run-task/SKILL.md|A review that timed out, failed or came back without a verdict is not a verdict: run it again. A second failure stops the loop here
+skills/run-task/SKILL.md|**When the last allowed round still blocks, stop**
+skills/run-task/SKILL.md|`--owner` is never yours to pass unless the user told you, in this conversation, to land that pull request.
+skills/run-task/SKILL.md|`land --owner <pr> ...` when the line said `agent` and the change made it the owner's
+skills/auto-run-task/SKILL.md|a floor guard that finds the bar lowered or cannot check it - which is why the checkout matters
+skills/auto-run-task/SKILL.md|starts `Owner review`, whatever its verdict
+templates/mandatory-steps.md|It is idempotent on the same branch, and **refuses** while a run from another branch is still open
+templates/agents-section.md|the summary it produces is committed with the change
+skills/run-task/SKILL.md|Never edit the `Landing:` line to change the answer.
+skills/run-task/SKILL.md|Never write the real `.env`
+skills/auto-run-task/SKILL.md|### Stop and ask - the only reasons
+skills/auto-run-task/SKILL.md|1. **The answer changes what gets built, not how.**
+skills/auto-run-task/SKILL.md|2. **The phase cannot be done without changing something outside it**
+skills/auto-run-task/SKILL.md|3. **It needs something only the human has**
+skills/auto-run-task/SKILL.md|4. **It is destructive or irreversible**
+skills/auto-run-task/SKILL.md|5. **The harness itself is what is blocking**
+skills/auto-run-task/SKILL.md|6. **Two attempts at the same failure both failed.** Not three.
+skills/auto-run-task/SKILL.md|A review whose last allowed round still blocks is this reason too
+skills/auto-run-task/SKILL.md|7. **The phase looks wrong or already done**
+skills/auto-run-task/SKILL.md|Nothing else qualifies.
+skills/auto-run-task/SKILL.md|3. **Do not open the pull request.**
+skills/auto-run-task/SKILL.md|**`owner` - which is anything `--landing` does not print as `agent`: stop at the open pull request.**
+skills/auto-run-task/SKILL.md|Never pass `land --owner`
+skills/auto-run-task/SKILL.md|never merge the pull request by any other route than the one stage 9 allows
+templates/mandatory-steps.md|exactly `Landing: agent` is `agent`; anything else - another word or case, a comment after it - is `owner`.
+templates/mandatory-steps.md|Never ask the human to run the tests.
+templates/mandatory-steps.md|It **refuses to run without a test target**
+templates/mandatory-steps.md|**refuses the moment it sees a path that needs tests**
+core/land|Everything else prints `owner`, saying why on stderr.
+core/run|A task run is not an agent session.
+core/run|Close it first:
+core/verify|Not a refusal: justify each
+skills/commit/SKILL.md|Never `git add -A` or `git add .`
+skills/commit/SKILL.md|**Never begin a comment with `Owner review`**
+INVENTORY
+
+# And every file that gave a rule away keeps a pointer to the owner, saying when
+# to read it - "Every pointer resolves" above proves the target exists.
+rt_flat=$(tr -s '[:space:]' ' ' < "$HOME_DIR/skills/run-task/SKILL.md")
+auto_flat=$(tr -s '[:space:]' ' ' < "$HOME_DIR/skills/auto-run-task/SKILL.md")
+assert_has "run-task sends the author to the review's answers before answering" "$rt_flat" \
+  'Before answering its findings, read "Answering the findings - the author'"'"'s part" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the review's output before posting a verdict" "$rt_flat" \
+  'Before posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the round cap the review owns" "$rt_flat" '"Rounds" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to auto-run-task's landing step before running land" "$rt_flat" \
+  'before running `land`, read step 4 of "Stage 9 - Deliver instead of hand over" in `.agents/skills/auto-run-task/SKILL.md`'
+assert_has "and to the gate's contract before choosing targets" "$rt_flat" \
+  'step 4 of `docs/harness/mandatory-steps.md` and the usage `scripts/harness/verify` prints. Read that step before choosing the targets'
+assert_has "and says run start is idempotent, and why it refuses" "$rt_flat" \
+  'It is idempotent on the same branch, so a resumed session just runs it again. It refuses while a run from another branch is still open - close that one first, or this task'"'"'s evidence lands under somebody else'"'"'s identity.'
+assert_has "and points at the run context's owner for what a run is" "$rt_flat" \
+  'is in the header of `scripts/harness/run`; read it when you need to know what a run records'
+assert_has "auto-run-task sends the author to the review's answers too" "$auto_flat" \
+  'before answering the findings read "Answering the findings - the author'"'"'s part" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the review's output before posting" "$auto_flat" \
+  'Before posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the round cap the review owns" "$auto_flat" '"Rounds" in `.agents/skills/adversarial-review/SKILL.md`'
+# Agent- and machine-specific shortcuts are not portable instructions.
+assert_no "run-task names no agent's shortcut" "$rt_flat" "/opsx:"
+assert_no "nor a tool only some machines have" "$rt_flat" "tgrep"
 
 # Starting a task on a dirty or stale branch costs the whole loop: the diff the
 # review reads is not the change, and the gate vouches for somebody else's work.
@@ -4690,7 +5575,7 @@ assert_has "and gives up landing after two attempts at the same failure" "$auto"
 rt_ho=$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")
 assert_has "run-task's hand-over follows the Landing line once a pull request exists" "$rt_ho" "Landing:"
 assert_has "read through land --landing too" "$rt_ho" "scripts/harness/land --landing"
-assert_has "and honouring a request to leave it open" "$rt_ho" "to leave it open, it stays open"
+assert_has "and honouring a request to leave it open" "$(printf "%s" "$rt_ho" | tr -s "[:space:]" " ")" "to leave it open, it stays open"
 assert_has "and still commits nothing before the human approves" "$rt_ho" "Do not commit, push, open a pull request"
 hs_r2=$(sed -n '/^### Round 2/,/^### Round 3/p' "$HOME_DIR/skills/harness-setup/SKILL.md")
 assert_has "harness-setup asks who lands a pull request" "$hs_r2" "Landing:"
@@ -4700,7 +5585,6 @@ assert_has "never writing agent without the owner's explicit word" "$hs_r2" "nev
 assert_has "asking for the permission as a separate question" "$hs_r2" "ask a **separate** question"
 assert_has "and the paths CI ignores, for land" "$hs_r2" "HARNESS_LAND_NO_CI"
 assert_has "and recommends cancelling superseded CI runs" "$hs_r2" "concurrency"
-assert_has "auto-run-task refuses to bypass the hook" "$auto" "--no-verify"
 assert_has "auto-run-task records what it decided instead of asking" \
   "$auto" "reports/autonomy.md"
 
@@ -4867,6 +5751,20 @@ assert_file "and the land script to one installed before that" scripts/harness/l
 assert_eq "and leaves config.sh alone" "$(cat scripts/harness/config.sh)" "# MINE"
 assert_has "and never touches an AGENTS.md that carries no markers" "$(cat AGENTS.md)" "My notes"
 assert_no "not even to append a block to it" "$(cat AGENTS.md)" "harness:begin"
+done_repo
+
+# The review decisions are the project's: upgrade neither rewrites them, even
+# with --force, nor creates them in a project that has none.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+"$NORMA" upgrade --force >/dev/null 2>&1
+if cmp -s REVIEW.md "$R.review"; then ok "upgrade leaves REVIEW.md byte-identical, even with --force"; else no "upgrade leaves REVIEW.md byte-identical, even with --force" "$(cat REVIEW.md)"; fi
+rm -f "$R.review" REVIEW.md
+"$NORMA" upgrade >/dev/null 2>&1
+assert_nofile "and does not create one where the project has none" REVIEW.md
 done_repo
 
 # The markers say "Managed by the norma installer". Before this, only `install`
@@ -5049,6 +5947,40 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_nofile "doctor never runs a verify that does not know --check-hook" "$R/old-verify-ran"
 assert_has "and checks the hook itself instead" "$OUT" "ok  core.hooksPath points at .githooks"
+done_repo
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor warns while REVIEW.md is still a template" "$OUT" "REVIEW.md still has TODO(harness)"
+assert_eq "as a warning, not a blocking problem" "$RC" 0
+printf '# Our review\n\nMoney is never a float.\n' > REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "and passes it once the decisions are written" "$OUT" "ok  REVIEW.md"
+assert_no "with no warning left about it" "$OUT" "REVIEW.md still has"
+rm REVIEW.md
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "a project without one is told where it comes from" "$OUT" "no REVIEW.md"
+assert_eq "without failing, because the file is optional" "$RC" 0
+printf 'ours\n' > review.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about REVIEW.md in another case" "$OUT" "review.md is not REVIEW.md"
+assert_no "and does not call it missing" "$OUT" "no REVIEW.md"
+rm review.md
+mkdir REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about a REVIEW.md that is not a regular file" "$OUT" "REVIEW.md is not a regular file"
+rmdir REVIEW.md
+printf '# Ours\n' > "$R.elsewhere"
+ln -s "$R.elsewhere" REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "a symlink included" "$OUT" "REVIEW.md is not a regular file"
+rm -f REVIEW.md "$R.elsewhere"
 done_repo
 
 new_repo

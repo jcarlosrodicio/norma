@@ -9,7 +9,9 @@ One suite, currently 918 tests, about five minutes locally. The gate runs it who
 is indivisible, so there is nothing to select - after parsing every shell file. It covers the gate's real
 behaviour, the config contract, the hook's four refusals, the run context and what
 the gate records through it, the floor guard, the land script against a fake `gh`, every stack profile and
-the detection that chooses one, the shape of the skill library, `start`,
+the detection that chooses one, the shape of the skill library - including that
+every pointer between skills and templates resolves and that each critical rule
+is still in the file that owns it - `start`,
 `install`, `upgrade` and `doctor`, and `install.sh` against a local release
 repository.
 
@@ -70,6 +72,15 @@ Helpers:
   documents - the same trick the interview-round tests use. It costs four lines
   and it catches a reordering that would otherwise be found by a dead link in a
   merged pull request.
+- **A rule moved to its owner is asserted in the owner.** The normative
+  inventory lists each critical rule once, against the one file that owns it,
+  with whitespace folded so rewrapping passes and rewording fails. A file that
+  gave the rule away is asserted to keep a pointer to it, and the pointer check
+  proves the target file - and the heading, when one is named - exists. A link's
+  anchor must name a heading of its file, and a pointer by number - step 4, item
+  4 - must still land on the title the test records for it, so renumbering fails
+  instead of sending the agent elsewhere. Neither proves an agent follows the
+  rule; only transcripts show that.
 
 ## Adding a test
 

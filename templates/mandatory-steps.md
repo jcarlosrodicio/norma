@@ -25,17 +25,16 @@ Create and switch to a branch before any edit. TODO(harness): state the naming
 convention (for example `phase-NN-<slug>`). Never work directly on the default
 branch.
 
-Then open the run context:
+Then open the run context, which ties the sessions of this task together; step 8
+closes it:
 
 ```
 scripts/harness/run start <the branch slug>
 ```
 
-A task run is not an agent session. This task may be implemented in one session,
-reviewed in another and corrected in a third, and that command is what makes the
-three one task. It is idempotent on the same branch and **refuses** while a run
-from another branch is still open. Every later step records its evidence against
-it, and step 8 closes it.
+It is idempotent on the same branch, and **refuses** while a run from another
+branch is still open: close that one first. What a run is, is in the header of
+`scripts/harness/run`.
 
 ## Step 1 - Plan before code
 
@@ -85,6 +84,15 @@ change when something is staged - so a documentation commit is still possible in
 tree that carries unrelated work in progress - and the pre-commit hook refuses code
 committed against a docs-only stamp, so the narrower scope is not a way in.
 
+`--changed` and `--reuse` are switched on only by the default branch's `config.sh`,
+never by the change being verified. Where it defines `harness_select`,
+`scripts/harness/verify --changed` lets the project's selector pick the targets, and
+a named run adds what the selector requires to what you named. Where it declares
+`HARNESS_REUSE_INERT_PATHS`, a change that only touched those paths since the last
+verification - a report, a summary - re-stamps with `scripts/harness/verify
+--reuse`: the gates run, the tests do not. Anything else it refuses, naming what to
+run instead; run that.
+
 Run **only the tests involved in this task**, not the whole suite. The full suite
 runs in CI on the pull request; repeating it locally on every task wastes time and
 tokens for no new information. Involved means: the tests for the code you changed,
@@ -103,10 +111,6 @@ changes only, and you justify it in the report.
 
 Record what you selected, why, and the passed/failed/skipped counts. Zero new static
 findings: fix them, do not annotate them away.
-
-When a run context is open, the gate also records the mode, the selection, the
-outcome and the duration into the run's evidence log. You run nothing extra for
-that, it never reaches the network, and it cannot make a verification fail.
 
 This gate is not advisory. `.githooks/pre-commit` refuses the commit when the stamp
 is missing, was made on another branch, or does not hold the content being
@@ -144,10 +148,8 @@ so here and why, so nobody goes looking.
 Write the verification report into the change folder: commands executed, results,
 what was verified by hand, and what was left uncovered.
 
-The skills for steps 5 and 7 each end by recording a machine-readable event -
-a surface and a verdict, a coverage count and a finding count. Those are **in
-addition to** this report, never instead of it: the findings, the file, the line
-and the triggering input live here, and nothing is reduced to a score.
+The skills for steps 5 and 7 also record a machine-readable event each, in
+addition to their reports and never instead of them.
 
 ## Step 7 - Adversarial review (MANDATORY)
 
@@ -184,11 +186,8 @@ request as the code, because neither needs it merged to be true:
    scripts/harness/run close openspec/changes/archive/<date>-<change>/reports/norma-run.json
    ```
 
-   `.harness/` is runtime state and disappears; that file is what survives this
-   task. After the archive, not before - closing first means the archive moves the
-   summary and every link to it points at a path that no longer exists. What it
-   cannot carry is the confirmation run below, because that one happens after the
-   summary is sealed; `.harness/stamp` and the hook are what attest to it.
+   After the archive, not before - closing first means the archive moves the
+   summary and every link to it points at a path that no longer exists.
    TODO(harness): if this project keeps its reports somewhere other than an OpenSpec
    change folder, say where - and if it has no OpenSpec at all, say that
    `scripts/harness/run close` with no argument prints the summary for the report.
@@ -264,7 +263,9 @@ Either way, with `HARNESS_LAND_REVIEW=required` in `scripts/harness/config.sh`,
 `land` merges only a head carrying a passing review verdict - the commit status
 `norma/review`, posted with `scripts/harness/land --review <pr> blocking=<n>
 unresolved=<n>` from a checkout at that head - a verdict the review reports, tied
-to that commit. A push after it needs a new review.
+to that commit. A push after it needs a new review. With `HARNESS_REVIEW_TIERS=on`
+the verdict also names `tier=<deep|standard|quick>`, no lower than
+`scripts/harness/land --tier <pr>` prints.
 
 Either way, `land` needs the paths CI ignores in `HARNESS_LAND_NO_CI`
 (`scripts/harness/config.sh`) when the workflow has a `paths-ignore`: without them a
