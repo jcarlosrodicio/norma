@@ -221,7 +221,7 @@ the path the pull request links - unlike the autonomy log, which is written befo
 the archive and therefore moves, this one is born at its final address.
 
 Then re-run stage 5, as `run-task` says: the archive moved files and the close wrote
-one, and the hook refuses a stamp older than them.
+one, and the hook refuses content the stamped tree does not hold.
 
 ### Stage 9 - Deliver instead of hand over
 

@@ -70,9 +70,9 @@ scripts/harness/verify --docs-only   # the change touches no code
 ```
 
 It runs the static gates declared in `scripts/harness/config.sh`, then the tests you
-named, and records the result in `.harness/verified`. It **refuses to run without a
-test target**, because naming the tests you selected is part of the step - a reviewer
-must be able to tell whether you picked the right subset.
+named, and records the result in `.harness/stamp`, naming the tree it verified. It
+**refuses to run without a test target**, because naming the tests you selected is
+part of the step - a reviewer must be able to tell whether you picked the right subset.
 
 `--docs-only` exists because a change that touches no code cannot name the tests
 involved in it, which would leave documentation, configuration and harness work
@@ -106,9 +106,12 @@ outcome and the duration into the run's evidence log. You run nothing extra for
 that, it never reaches the network, and it cannot make a verification fail.
 
 This gate is not advisory. `.githooks/pre-commit` refuses the commit when the stamp
-is missing, older than the staged files, or when you are on the default branch - so
-it holds for every agent and for you. After a fresh clone, restore it with
-`git config core.hooksPath .githooks`.
+is missing, was made on another branch, or does not hold the content being
+committed - edited after verifying, staged by hunks - or when you are on the default
+branch, so it holds for every agent and for you. A commit of some of the verified
+files is accepted: the content was verified, though that combination of files was
+not, and the pull request's CI verifies the final head. After a fresh clone,
+restore it with `git config core.hooksPath .githooks`.
 
 ## Step 5 - Runtime verification (MANDATORY when behaviour changed)
 
@@ -182,14 +185,14 @@ request as the code, because neither needs it merged to be true:
    task. After the archive, not before - closing first means the archive moves the
    summary and every link to it points at a path that no longer exists. What it
    cannot carry is the confirmation run below, because that one happens after the
-   summary is sealed; `.harness/verified` and the hook are what attest to it.
+   summary is sealed; `.harness/stamp` and the hook are what attest to it.
    TODO(harness): if this project keeps its reports somewhere other than an OpenSpec
    change folder, say where - and if it has no OpenSpec at all, say that
    `scripts/harness/run close` with no argument prints the summary for the report.
 
 **Then run step 4 again.** Archiving rewrites and moves files and closing the run
-writes one, so the stamp is now older than the change and the hook will refuse the
-commit - correctly, because it cannot tell either of them from a code edit.
+writes one, so the stamped tree no longer holds what is committed and the hook will
+refuse the commit - correctly, because it cannot tell either of them from a code edit.
 
 Leaving either half for after the merge costs a second branch, a second review and
 a second gate run, and leaves the default branch carrying code whose specs were
