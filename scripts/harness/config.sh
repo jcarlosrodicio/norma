@@ -13,6 +13,13 @@ HARNESS_CODE_PATHS="bin core profiles skills templates test scripts install.sh"
 # the loop, the agents' files and the workflows too. The owner's call, 2026-10-30.
 HARNESS_LAND_FIXED_PATHS=all
 
+# Review tiers (0.29.0): land sets the minimum review tier from the paths, and
+# derives the round count from the norma/review statuses. The owner's call,
+# 2026-12-04. core/ is the gate, hook and landing script every consumer runs, so
+# a change there is reviewed Deep like this repository's own harness is.
+HARNESS_REVIEW_TIERS=on
+HARNESS_REVIEW_DEEP_PATHS="core/**"
+
 SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
 
 harness_gates() {
@@ -27,7 +34,8 @@ harness_gates() {
 }
 
 harness_test_selected() {
-  # The suite is one file and takes two seconds, so there is nothing to select.
+  # The suite is one file and indivisible, so there is nothing to select. It
+  # takes about nine minutes on a Mac and about two in CI.
   # Name what you were verifying anyway: the stamp records it and a reviewer
   # reads it.
   if [ $# -gt 0 ]; then

@@ -1,8 +1,8 @@
 ---
 name: harness-setup
-description: Use to install or finish setting up the task harness in a repository - it detects the stack, interviews the human for every decision the installer cannot infer, and writes the gate config, the mandatory loop, the architecture adoption map and the index. Use it on a repository with no harness, and on one where docs/harness still contains TODO(harness) markers.
+description: Use to install or finish setting up the task harness in a repository - it detects the stack, interviews the human for every decision the installer cannot infer, and writes the gate config, the mandatory loop, the architecture adoption map, the review decisions and the index. Use it on a repository with no harness, and on one where docs/harness or REVIEW.md still contains TODO(harness) markers.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # harness-setup
@@ -44,6 +44,12 @@ norma doctor
 - It reports no harness in this repository: run `norma install --dry-run`, show
   the human what it would do, and run `norma install` once they agree.
 - It reports TODOs or missing pieces: that list is your worklist.
+- It reports no `REVIEW.md` - a harness installed before the file existed, since
+  `upgrade` never writes a file the project owns: copy
+  `$(norma home)/templates/REVIEW.md` to the repository root, and round 6 fills it.
+  Only on that report: when it says `REVIEW.md` is not a regular file, or that a
+  `review.md` in another case is there, copy nothing - ask the human, because
+  writing there would follow a link or land on their file.
 
 ## 1. Read the repository before asking anything
 
@@ -67,7 +73,7 @@ them what you already know and what you are about to ask about.
 
 ## 2. Interview, in rounds
 
-Ask in **five rounds**, in this order. Each round is a handful of questions with
+Ask in **six rounds**, in this order. Each round is a handful of questions with
 your proposed answer attached. **STOP after each round and wait**: a wrong answer in
 round 1 is copied into every document you write later.
 
@@ -85,6 +91,13 @@ depend only on domain and ports?" gets a decision.
 3. The command that runs **one** named test target, and the one that runs
    everything.
 4. The top-level directories that count as code, for `HARNESS_CODE_PATHS`.
+5. Only if the owner asks for it: `HARNESS_REUSE_INERT_PATHS`, the paths whose
+   change lets `verify --reuse` keep the last verification - the gates run, the
+   tests do not. Empty is the default and leaves reuse off. Declare only outputs
+   nothing reads - reports, run summaries, archived change folders - never a file
+   a test opens. Check the list once before writing it: in a scratch worktree,
+   alter or delete those paths and run `verify --full`; the result must not
+   change. It counts once it is on the default branch.
 
 ### Round 2 - the loop (`docs/harness/mandatory-steps.md`)
 
@@ -189,6 +202,28 @@ rediscover them. Ask until you can write it down:
 4. Optional per-agent extras the human may want: an indexed search server, a
    token-cutting proxy, a code graph, MCP servers. Ask, do not install.
 
+### Round 6 - what the review decides here (`REVIEW.md`)
+
+`.agents/skills/adversarial-review/SKILL.md` is the method, and it arrives with
+every upgrade. `REVIEW.md` holds only what this project decided - never how to
+review. Propose from what you found in step 1, and ask:
+
+1. The failure classes that block here, beyond the ones the skill blocks
+   everywhere - a migration that cannot run twice, a field clients read dropped,
+   money as a float. Keep the "lowered guarantee" line the template ships with:
+   it is what catches a change that weakens the suite it is verified by.
+2. What a machine already checks - the gates from round 1, the CI - named one line
+   each, so the review does not repeat their findings.
+3. The noise: what looks wrong here and is not, each with its reason.
+4. The generated or ignored paths the review should skip.
+5. What the owner wants every review report to say.
+6. The review tiers, which live in `config.sh`, not in `REVIEW.md`: whether to
+   turn on `HARNESS_REVIEW_TIERS`, and which paths are reviewed deep
+   (`HARNESS_REVIEW_DEEP_PATHS`) - propose the sensitive areas of round 2, and the
+   files the suite is made of: the runner's configuration, the scripts
+   `config.sh` calls - and which only ever quick (`HARNESS_REVIEW_QUICK_PATHS`).
+   `land` reads them from the default branch, like the settings of round 2.
+
 ## 3. Write
 
 Now write the answers into the files, replacing every `TODO(harness)` you touched:
@@ -206,6 +241,8 @@ Now write the answers into the files, replacing every `TODO(harness)` you touche
 - `docs/harness/architecture-rules.md` - the adoption map, including the
   not-applicable section with reasons.
 - `openspec/config.yaml` - the `context` block, if the project uses OpenSpec.
+- `REVIEW.md` - the decisions of round 6, pointing at the `config.sh` lists
+  rather than repeating them. The tier settings go into `config.sh`.
 - `AGENTS.md` - only if round 5 said so.
 
 Anything unanswered stays in the file as a marked open question. Do not quietly
@@ -217,12 +254,14 @@ Prove the harness works rather than asserting it:
 
 ```
 norma doctor
-scripts/harness/verify --docs-only
+scripts/harness/verify --full
 ```
 
 `doctor` must be clean, and the gate must actually run the project's real gates and
-record a stamp. If the gates fail, that is a finding about the repository, not about
-the harness - report it, do not paper over it by weakening the gates.
+its suite, and record a stamp. It is `--full` because the change is the harness
+itself, which `--docs-only` refuses. If the gates or the suite fail, that is a
+finding about the repository, not about the harness - report it, do not paper over
+it by weakening the gates.
 
 Then confirm the two refusals hold, because they are what makes the loop binding:
 
