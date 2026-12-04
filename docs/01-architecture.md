@@ -755,7 +755,9 @@ without a pull request reads `verify --files` and comes after that option exists
   merge it is not recomputed, so it does not depend on where `land` runs. The
   norma-upgrade exception does: it needs the checkout at the head and the norma
   installed here, and without them `scripts/harness/` counts as deep - the
-  conservative side.
+  conservative side. When the exception lowered the minimum, `--tier` and
+  `--review` say so, and that a verdict below deep is then refused by a merge run
+  anywhere else; `tier=deep` avoids that.
 - Under `Landing: agent`, F ≥ MAX on the pull request's commits makes it the
   owner's to land - "did not converge" - and so do rounds that cannot be counted.
   `--landing <pr>` answers the same. Under `Landing: owner`, and with `--owner`,
@@ -776,6 +778,15 @@ without a pull request reads `verify --files` and comes after that option exists
   more than 250 commits, or an API error makes the rounds **unknown**, and the
   pull request the owner's. `land`'s own updates are merges, so the loop never
   needs a force push.
+- **A changed base can bring in another pull request's history.** A stacked pull
+  request whose parent was squash-merged keeps the parent's commits, and their
+  failing verdicts would count as its own rounds. A `base_ref_changed` event in
+  its timeline makes the rounds **unknown** too, and the pull request the owner's:
+  an incomplete history is the owner's to judge.
+- **The rounds are counted twice under `Landing: agent`**: before CI is waited
+  for, and again right before the merge, so a failing round posted while CI ran
+  that spends the budget stops the agent's merge. What is posted in the seconds
+  between that count and the merge is not seen.
 
 ### `profiles/*.sh` - stack adapters
 
