@@ -442,7 +442,7 @@ stub stack adapter. They live here, once, because the gate is the same file ever
 before this repository existed the same eight tests were duplicated across three
 projects in two languages.
 
-The suite runs in a couple of seconds, under dash in CI, and norma installs its own
+The suite runs in about nine minutes, under dash in CI, and norma installs its own
 harness: every change to this repository passes the same gate and the same hook it
 installs elsewhere.
 

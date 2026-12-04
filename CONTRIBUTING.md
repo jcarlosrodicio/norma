@@ -45,7 +45,7 @@ scripts/harness/verify <what you were verifying>
 scripts/harness/verify --docs-only     # docs/, README.md, AGENTS.md only
 ```
 
-The gate parses every shell file and runs the whole suite in a couple of seconds.
+The gate parses every shell file and runs the whole suite, in about nine minutes.
 The hook refuses a commit without a fresh stamp from it. Put the test count in the
 commit message.
 
