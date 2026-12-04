@@ -3141,8 +3141,10 @@ assert_has "disputed, with evidence" "$answers" "- **Disputed**"
 assert_has "or deferred" "$answers" "- **Deferred**"
 assert_has "and an answer is not a closure" "$answers" "a finding you disputed or deferred is still open"
 assert_has "agreeing to end the loop is refused" "$answers" "**Do not accept a finding to end the loop.**"
-assert_has "the size of the change is measured before and after" "$answers" "git diff --shortstat"
-assert_has "and a change the fixes grew is cut first" "$answers" "for what to cut"
+assert_has "the author measures the size of the change before and after, in run-task's review stage" "$rt_rev" "git diff --shortstat"
+assert_has "and a change the fixes grew is cut first" "$rt_rev" "for what to cut"
+assert_has "the review's answers point the author back at it" "$(printf '%s' "$answers" | tr -s '[:space:]' ' ')" \
+  '**Watch the size** after each round of fixes, as "Review" in `.agents/skills/run-task/SKILL.md` says'
 assert_has "a review that did not run is no verdict" "$rt_rev" "is not a verdict"
 assert_has "adversarial-review says what unresolved counts" "$adv" "\`unresolved\` is what the round"
 assert_has "including what the author disputed or deferred" "$adv" "disputed or deferred, until a round"
@@ -3342,6 +3344,10 @@ skills/adversarial-review/SKILL.md|A blocking finding is never deferred
 skills/adversarial-review/SKILL.md|An answer is not a closure: closing a finding is the review's call.
 skills/adversarial-review/SKILL.md|Never defer one or set it aside on your own.
 skills/adversarial-review/SKILL.md|Whatever the rules above give, a change touching authentication, credentials, permissions, payments or personal data is reviewed at **deep**.
+skills/adversarial-review/SKILL.md|**Run this in a fresh session with a different model from the one that wrote the code** - deliberately, not when it is convenient
+skills/run-task/SKILL.md|reviewed in another - deliberately on a different model -
+skills/run-task/SKILL.md|**Run it in a fresh session with a different model from the one that wrote the code** - deliberately, not when it is convenient
+skills/run-task/SKILL.md|**Watch the size.** Note the size of the change before the first review and again after each round of fixes - `git diff --shortstat` against the base
 skills/run-task/SKILL.md|**STOP.** Put those questions to the user and wait.
 skills/run-task/SKILL.md|**STOP.** Show the user the task list before writing code.
 skills/run-task/SKILL.md|**STOP HERE.** Report to the user:

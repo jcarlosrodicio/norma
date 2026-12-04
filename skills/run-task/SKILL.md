@@ -65,9 +65,10 @@ scripts/harness/run start <the branch slug>
 
 It is idempotent on the same branch, so a resumed session just runs it again. It
 refuses while a run from another branch is still open - close that one first, or
-this task's evidence lands under somebody else's identity. What a run is - the
-task's identity across the sessions that implement, review and correct it - is in
-the header of `scripts/harness/run`; read it when you need to know what a run
+this task's evidence lands under somebody else's identity. This task is implemented
+in one session, reviewed in another - deliberately on a different model - and
+corrected in a third. What a run is - the task's identity across those sessions -
+is in the header of `scripts/harness/run`; read it when you need to know what a run
 records.
 
 ### Before the first edit
@@ -200,9 +201,18 @@ that skips this pays the same price for the same failure forever.
 
 ## 6. Review
 
-Follow `.agents/skills/adversarial-review/SKILL.md`, in a fresh session and
-preferably on a different model from the one that wrote the code. Its tier, its
-report and the counts it records and posts are its own rules, not this file's.
+**Watch the size.** Note the size of the change before the first review and again
+after each round of fixes - `git diff --shortstat` against the base, plus the new
+files it does not count until they are added - and put both in the report. If the
+fixes grew the change, look first for what to cut: a review loop grows a change
+one cheap-looking fix at a time, and the change you deliver should still be the
+one you planned.
+
+Follow `.agents/skills/adversarial-review/SKILL.md`. **Run it in a fresh session
+with a different model from the one that wrote the code** - deliberately, not when
+it is convenient: a reviewer on the author's model shares the author's blind spots.
+Its tier, its report and the counts it records and posts are its own rules, not
+this file's.
 
 A review that timed out, failed or came back without a verdict is not a verdict:
 run it again. A second failure stops the loop here - report that the review could

@@ -32,8 +32,9 @@ no judgement, which is why the step below can use it without breaking this bound
 Neither is `scripts/harness/verify --floor`: it reads the diff, not the author's
 runs, and it answers the same way whoever asks - dimension 10 starts from it.
 
-Run this in a fresh session, and prefer a different model from the one that wrote
-the code.
+**Run this in a fresh session with a different model from the one that wrote the
+code** - deliberately, not when it is convenient: a reviewer on the author's model
+shares the author's blind spots.
 
 ## Before round 1: the project's decisions, and the tier
 
@@ -471,12 +472,9 @@ above.
 change grows code nobody needed. Disagree with evidence, and let the next round
 judge it.
 
-**Watch the size.** Note the size of the change before the first review and again
-after each round of fixes - `git diff --shortstat` against the base, plus the new
-files it does not count until they are added - and put both in the report. If the
-fixes grew the change, look first for what to cut: a review loop grows a change
-one cheap-looking fix at a time, and the change you deliver should still be the
-one you planned.
+**Watch the size** after each round of fixes, as "Review" in
+`.agents/skills/run-task/SKILL.md` says: if the fixes grew the change, look first
+for what to cut.
 
 Findings the **owner** gave you in the conversation are not the review's: they are
 the human's decision, and they are not in the review's counts. Fix them; where you
