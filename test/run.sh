@@ -3143,6 +3143,32 @@ pointer_target() {
 heading_in() {
   awk -v t="$2" '/^#+ / { h = $0; sub(/^#+ +/, "", h); sub(/^[0-9]+\. /, "", h); if (h == t) f = 1 } END { exit !f }' "$1"
 }
+# A markdown anchor is a heading as GitHub slugs it.
+anchor_in() {
+  awk -v a="$2" '/^#+ / { h = tolower($0); sub(/^#+ +/, "", h); gsub(/[^a-z0-9 _-]/, "", h); gsub(/ /, "-", h); if (h == a) f = 1 } END { exit !f }' "$1"
+}
+# Item N of the section headed T: the line that opens it, or nothing.
+item_in() {
+  awk -v t="$2" -v n="$3" '
+    /^#+ / { h = $0; lvl = index(h, " ") - 1; sub(/^#+ +/, "", h); sub(/^[0-9]+\. /, "", h)
+             if (on && lvl <= on) exit; if (h == t) { on = lvl; next } }
+    on && index($0, n ". ") == 1 { print; exit }' "$1"
+}
+# A pointer to a step or an item by number says nothing about what it expects to
+# find there, so the test records it: renumbering the template, or the items of
+# a stage, must not silently send the agent somewhere else. A new numbered
+# pointer fails until it has a line here.
+step_title() {
+  case $1 in
+    4) echo "Verification gate" ;;
+    9) echo "Stop" ;;
+  esac
+}
+item_title() {
+  case $1 in
+    "Stage 9 - Deliver instead of hand over|4") echo "**Land it or stop at it" ;;
+  esac
+}
 for doc in "$HOME_DIR"/skills/*/SKILL.md "$HOME_DIR"/skills/*/references/*.md "$HOME_DIR"/templates/*.md; do
   name=${doc#"$HOME_DIR"/}
   for p in $(grep -oE '\.agents/skills/[a-z0-9-]+/[A-Za-z0-9_./-]*|docs/harness/[a-z0-9-]+\.md|scripts/harness/[a-z]+' "$doc" | sed 's/\.*$//' | sort -u); do
@@ -3152,10 +3178,24 @@ for doc in "$HOME_DIR"/skills/*/SKILL.md "$HOME_DIR"/skills/*/references/*.md "$
   done
   case $doc in */references/*) continue ;; esac
   # Relative links: only the ones a reader of the vendored copy can follow.
-  for p in $(grep -oE '\]\([^)#: <]+\)' "$doc" | sed 's/^](//; s/)$//' | sort -u); do
-    target=$(pointer_target "$p")
-    [ -n "$target" ] || target=$(dirname "$doc")/$p
-    assert_file "$name links $p, which exists" "$target"
+  # An anchor must name a heading of the file it links, or of this one.
+  for link in $(grep -oE '\]\([^): <]+\)' "$doc" | sed 's/^](//; s/)$//' | sort -u); do
+    p=${link%%#*}
+    if [ -z "$p" ]; then
+      target=$doc
+    else
+      target=$(pointer_target "$p")
+      [ -n "$target" ] || target=$(dirname "$doc")/$p
+      assert_file "$name links $p, which exists" "$target"
+    fi
+    case $link in
+      *'#'*)
+        if [ -f "$target" ] && anchor_in "$target" "${link#*#}"; then
+          ok "$name links #${link#*#}, a heading of ${p:-itself}"
+        else
+          no "$name links #${link#*#}, a heading of ${p:-itself}" "no heading there slugs to it"
+        fi ;;
+    esac
   done
   flat_doc=$(tr -s '[:space:]' ' ' < "$doc")
   while IFS= read -r ref; do
@@ -3173,15 +3213,32 @@ $(printf '%s\n' "$flat_doc" | grep -o '"[^"]*" in `[^`]*`' | sort -u)
 SECTIONS
   while IFS= read -r n; do
     [ -n "$n" ] || continue
-    if grep -q "^## Step $n - " "$HOME_DIR/templates/mandatory-steps.md"; then
-      ok "$name points at step $n of the loop template, which exists"
+    st=$(step_title "$n")
+    if [ -n "$st" ] && grep -q "^## Step $n - $st" "$HOME_DIR/templates/mandatory-steps.md"; then
+      ok "$name points at step $n of the loop template, which is still '$st'"
     else
-      no "$name points at step $n of the loop template, which exists" "no '## Step $n' heading"
+      no "$name points at step $n of the loop template, which is still '${st:-?}'" "no '## Step $n - ${st:-<no title recorded in step_title>}' heading"
     fi
   done <<STEPS
 $(printf '%s\n' "$flat_doc" | grep -oE 'step [0-9]+ of `docs/harness/mandatory-steps.md`|`docs/harness/mandatory-steps.md` step [0-9]+' |
   sed 's/[^0-9]*\([0-9]*\)[^0-9]*$/\1/' | sort -u)
 STEPS
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    n=$(printf '%s' "$ref" | sed 's/^step \([0-9]*\) of .*/\1/')
+    title=$(printf '%s' "$ref" | sed 's/^step [0-9]* of "\(.*\)" in `.*`$/\1/')
+    p=$(printf '%s' "$ref" | sed 's/^.*" in `\(.*\)`$/\1/')
+    want=$(item_title "$title|$n")
+    target=$(pointer_target "$p")
+    got=$([ -n "$target" ] && item_in "$target" "$title" "$n" || :)
+    case "$got" in
+      "$n. ${want:-<no title recorded in item_title>}"*)
+        ok "$name points at item $n of \"$title\", which is still '$want'" ;;
+      *) no "$name points at item $n of \"$title\", which is still '${want:-?}'" "found '${got:-nothing}' in ${target:-an unmapped path}" ;;
+    esac
+  done <<ITEMS
+$(printf '%s\n' "$flat_doc" | grep -oE 'step [0-9]+ of "[^"]*" in `[^`]*`' | sort -u)
+ITEMS
 done
 
 # The normative inventory. 0.29.0 gave each rule of the loop one owner, and the
@@ -3210,6 +3267,11 @@ skills/run-task/SKILL.md|Do not commit, push, open a pull request, publish, merg
 skills/run-task/SKILL.md|A review that timed out, failed or came back without a verdict is not a verdict: run it again. A second failure stops the loop here
 skills/run-task/SKILL.md|**When the last allowed round still blocks, stop**
 skills/run-task/SKILL.md|`--owner` is never yours to pass unless the user told you, in this conversation, to land that pull request.
+skills/run-task/SKILL.md|`land --owner <pr> ...` when the line said `agent` and the change made it the owner's
+skills/auto-run-task/SKILL.md|a floor guard that finds the bar lowered or cannot check it - which is why the checkout matters
+skills/auto-run-task/SKILL.md|starts `Owner review`, whatever its verdict
+templates/mandatory-steps.md|It is idempotent on the same branch, and **refuses** while a run from another branch is still open
+templates/agents-section.md|the summary it produces is committed with the change
 skills/run-task/SKILL.md|Never edit the `Landing:` line to change the answer.
 skills/run-task/SKILL.md|Never write the real `.env`
 skills/auto-run-task/SKILL.md|### Stop and ask - the only reasons
@@ -3251,8 +3313,10 @@ assert_has "and to auto-run-task's landing step before running land" "$rt_flat" 
   'before running `land`, read step 4 of "Stage 9 - Deliver instead of hand over" in `.agents/skills/auto-run-task/SKILL.md`'
 assert_has "and to the gate's contract before choosing targets" "$rt_flat" \
   'step 4 of `docs/harness/mandatory-steps.md` and the usage `scripts/harness/verify` prints. Read that step before choosing the targets'
-assert_has "and to the run context's owner when start refuses" "$rt_flat" \
-  'is owned by the header of `scripts/harness/run`; read it if `start` refuses'
+assert_has "and says run start is idempotent, and why it refuses" "$rt_flat" \
+  'It is idempotent on the same branch, so a resumed session just runs it again. It refuses while a run from another branch is still open - close that one first, or this task'"'"'s evidence lands under somebody else'"'"'s identity.'
+assert_has "and points at the run context's owner for what a run is" "$rt_flat" \
+  'is in the header of `scripts/harness/run`; read it when you need to know what a run records'
 assert_has "auto-run-task sends the author to the review's answers too" "$auto_flat" \
   'before answering the findings read "Answering the findings - the author'"'"'s part" in `.agents/skills/adversarial-review/SKILL.md`'
 assert_has "and to the review's output before posting" "$auto_flat" \
@@ -3363,7 +3427,7 @@ assert_has "and gives up landing after two attempts at the same failure" "$auto"
 rt_ho=$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")
 assert_has "run-task's hand-over follows the Landing line once a pull request exists" "$rt_ho" "Landing:"
 assert_has "read through land --landing too" "$rt_ho" "scripts/harness/land --landing"
-assert_has "and honouring a request to leave it open" "$rt_ho" "to leave it open, it stays open"
+assert_has "and honouring a request to leave it open" "$(printf "%s" "$rt_ho" | tr -s "[:space:]" " ")" "to leave it open, it stays open"
 assert_has "and still commits nothing before the human approves" "$rt_ho" "Do not commit, push, open a pull request"
 hs_r2=$(sed -n '/^### Round 2/,/^### Round 3/p' "$HOME_DIR/skills/harness-setup/SKILL.md")
 assert_has "harness-setup asks who lands a pull request" "$hs_r2" "Landing:"

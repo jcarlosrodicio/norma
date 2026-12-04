@@ -332,9 +332,10 @@ Then:
    never read the line by eye, and never infer it from anything else. It prints
    `agent` only for exactly `Landing: agent` **and** a pull request the change
    leaves to an agent; which changes stay the owner's - the harness, what an agent
-   is told or may reach, the project's owner paths, a lowered floor, a comment or
-   review from the owner whose first line starts `Owner review` - is `land`'s rule,
-   and it prints the reason on stderr. Read "Landing" in
+   is told or may reach, the project's owner paths, a floor guard that finds the bar
+   lowered or cannot check it - which is why the checkout matters - and a comment or
+   review from the owner whose first line starts `Owner review`, whatever its
+   verdict - is `land`'s rule, and it prints the reason on stderr. Read "Landing" in
    `docs/harness/mandatory-steps.md` only when that reason is not clear enough to
    report. `land` reads the owner's comments again right before it merges.
 

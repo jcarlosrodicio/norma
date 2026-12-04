@@ -32,7 +32,8 @@
   `git config core.hooksPath .githooks`.
 - **Run context:** `scripts/harness/run start <branch slug>` right after creating the
   branch, `scripts/harness/run close <report path>` when closing the change. It ties
-  the sessions of one task together; the header of `scripts/harness/run` says how.
+  the sessions of one task together, and the summary it produces is committed with
+  the change; the header of `scripts/harness/run` says how.
 - The agent executes verification itself. Never ask the human to run the tests.
 - Project skills are real directories in `.agents/skills` (vendored, so they survive
   a clone) and are exposed to Claude Code through relative symlinks in

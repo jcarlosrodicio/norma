@@ -25,13 +25,16 @@ Create and switch to a branch before any edit. TODO(harness): state the naming
 convention (for example `phase-NN-<slug>`). Never work directly on the default
 branch.
 
-Then open the run context, which ties the sessions of this task together - what
-it is, and why it refuses, is in the header of `scripts/harness/run`; step 8 closes
-it:
+Then open the run context, which ties the sessions of this task together; step 8
+closes it:
 
 ```
 scripts/harness/run start <the branch slug>
 ```
+
+It is idempotent on the same branch, and **refuses** while a run from another
+branch is still open: close that one first. What a run is, is in the header of
+`scripts/harness/run`.
 
 ## Step 1 - Plan before code
 
