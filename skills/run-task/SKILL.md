@@ -2,7 +2,7 @@
 name: run-task
 description: Use to run a complete implementation task end to end - a roadmap phase item, a feature, a fix or a refactor - from a vague request to code that is verified and waiting for human review. Invoke it whenever the user asks for work to be built rather than just discussed, and follow it in order without skipping stages. It stops three times for the human; use auto-run-task instead when they hand over a whole phase and want it delivered to a pull request without being asked anything.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # run-task
@@ -19,11 +19,10 @@ each stop with a decision it records instead of a question it asks.
 ## Portability
 
 This procedure references other instructions **by file path**, never by an
-agent-specific shortcut, so it runs identically whichever agent executes it. Read the
-referenced `SKILL.md` and follow it.
-
-If you are Claude Code, `/opsx:new`, `/opsx:ff`, `/opsx:apply` and `/opsx:verify` are
-shortcuts to the same files; using them is equivalent. Any other agent reads the path.
+agent-specific shortcut, so it runs identically whichever agent executes it. Read
+each referenced file when the stage that names it begins, and follow it. Where a
+rule lives in another file, this one says which file and when to read it, instead
+of repeating the rule.
 
 The project's own rules always win over this file: `AGENTS.md` is the index, and
 `docs/harness/mandatory-steps.md` is the binding checklist for the project you are in.
@@ -38,8 +37,6 @@ The project's own rules always win over this file: `AGENTS.md` is the index, and
    reference it points at in `.agents/skills/architecture-guidelines/`. That is the
    criteria layer: what good code looks like here, and which shared rules this
    project does not adopt. The project's own architecture document wins over both.
-4. Make sure the search index is serving so it reflects recent changes:
-   `tgrep status`, and if it reports no PID, `tgrep serve .` in the background.
 
 ## 1. Enrich
 
@@ -59,30 +56,25 @@ Create and switch to a feature branch before any edit, named after the roadmap p
 the work belongs to. Never work on the default branch - `.githooks/pre-commit`
 refuses commits there anyway.
 
-Then open the run context, which is what makes everything that follows one task
-rather than a pile of unrelated sessions:
+Then open the run context - here, not earlier, because a run minted before the
+branch exists can belong to a task that is then abandoned:
 
 ```
 scripts/harness/run start <the branch slug>
 ```
 
-**A task run is not an agent session.** This task is implemented in one session,
-reviewed in another - deliberately on a different model - and corrected in a third,
-and the identity that has to survive all three is the task's. That is what this
-records, in a file in the worktree rather than in an environment variable, because
-the reviewer is launched fresh and never inherits your environment.
-
 It is idempotent on the same branch, so a resumed session just runs it again. It
-**refuses** when a run from another branch is still open: close that one first,
-or the evidence of this task lands under somebody else's identity. Starting here
-and not earlier is deliberate - orienting and enriching happen before the branch
-exists, sometimes on the default branch and sometimes for a task that is then
-abandoned, and a run minted there would be an orphan. The cost is declared: what
-you did before the branch is not correlated.
+refuses while a run from another branch is still open - close that one first, or
+this task's evidence lands under somebody else's identity. This task is implemented
+in one session, reviewed in another - deliberately on a different model - and
+corrected in a third. What a run is - the task's identity across those sessions -
+is in the header of `scripts/harness/run`; read it when you need to know what a run
+records.
 
 ### Before the first edit
 
-That refusal is the only one of these git can make for you. Read `git status` and
+The hook's refusal of the default branch is the only one of these checks git can
+make for you. Read `git status` and
 the diff against the base branch before writing anything:
 
 - **Work in the tree that is not part of this task.** Stop and ask what to do with
@@ -115,11 +107,12 @@ Follow `.agents/skills/openspec-apply-change/SKILL.md`, respecting every step in
 `docs/harness/mandatory-steps.md`: tests before implementation, the project's layer
 boundaries, and the mandatory verification steps in their stated order.
 
-Write the fewest tests that pin the change, following "Which tests to write" in
-`.agents/skills/architecture-guidelines/SKILL.md`: search for the test that already
-covers the behaviour first, then one test per rule at the cheapest layer, in the
-owning module's file. Every test you add is run by every later task and every CI
-run. A regression test is seen failing once before it counts, as that list says.
+Write the fewest tests that pin the change. Before writing the first one, read
+"Which tests to write" in `.agents/skills/architecture-guidelines/SKILL.md` and
+follow it: search for the test that already covers the behaviour first, then one
+test per rule at the cheapest layer, in the owning module's file. Every test you add
+is run by every later task and every CI run. A regression test is seen failing once
+before it counts, as that list says.
 
 **`.env.example` is yours to write; `.env` is the human's.** When you add a variable,
 update the example in the same change - an example that lags the code is how the next
@@ -140,24 +133,19 @@ reference implementation of the pattern beats your own preference.
 scripts/harness/verify <the test targets involved in this task>
 ```
 
-One command, any agent. It runs the static gates plus only the tests involved in the
-task, and records the result - in `.harness/verified` for the hook, and, when a run
-context is open, as an entry in the run's evidence log carrying the mode, the
-selection, the outcome and the duration. You do not run anything extra for that; the
-gate does it, offline, and a failure to record can never fail a verification. It
-refuses to run without a target: naming what you selected is part of the step. `--full` is for genuinely cross-cutting changes only,
-and you justify it in the report. `--docs-only` is for a change that touches no code
-at all - it runs the static gates and refuses the moment it sees a code file, so it
-is not a way around the tests.
+One command, any agent: the static gates plus only the tests involved in the task,
+recorded for the hook and for the run. Its contract - what "involved" covers, when
+`--full` and `--docs-only` apply, why it refuses without a target - is owned by step
+4 of `docs/harness/mandatory-steps.md` and the usage `scripts/harness/verify`
+prints. Read that step before choosing the targets, and justify `--full` in the
+report.
 
-Once the tests are green the gate also prints the **floor guard**: what in this
-change may lower the bar - a skip or focus marker, a suppression comment, a stub,
-a deleted test file, assertions removed from a test that stayed, a change to
-`config.sh`. It is a warning, not a refusal, and the stamp is written either way.
-Each line it prints is either undone or justified in the report with the
-requirement behind it, the same bar as a check you call wrong below. The reviewer
-runs the same list with `scripts/harness/verify --floor`, so a line left
-unexplained is a finding waiting for them.
+Once the tests are green the gate may also print the **floor guard**: what in this
+change may lower the bar. It is a warning, not a refusal. Each line it prints is
+either undone or justified in the report with the requirement behind it, the same
+bar as a check you call wrong below. The reviewer runs the same list with
+`scripts/harness/verify --floor`, so a line left unexplained is a finding waiting
+for them.
 
 Then follow `.agents/skills/openspec-verify-change/SKILL.md` to contrast the work
 against the artifacts - completeness, correctness, coherence with the recorded
@@ -165,9 +153,7 @@ decisions.
 
 Last, follow `.agents/skills/runtime-verification/SKILL.md`. The gate proves the code
 does what its tests say; that step proves the thing works, which is a different
-failure and the one the tests cannot see. It decides whether the change has a surface
-at all, exercises the happy path and the failure path, and writes the report where
-this project keeps them.
+failure and the one the tests cannot see.
 
 ### When it comes back red
 
@@ -215,62 +201,6 @@ that skips this pays the same price for the same failure forever.
 
 ## 6. Review
 
-Follow `.agents/skills/adversarial-review/SKILL.md`.
-
-Best run in a fresh session with a different model from the one that wrote the code.
-A review that timed out, failed or came back without a verdict is not a verdict:
-run it again, and never record or post counts it did not produce. A second failure
-stops the loop here - report that the review could not run.
-Architectural conformance is one of the review dimensions: a layer violation, a
-primitive where a typed value belongs, or an external shape leaking past its mapper
-is a finding with a file and a line, like any other.
-
-For changes touching authentication, credentials, permissions, payments or personal
-data, also follow `.agents/skills/code-auditing/SKILL.md`.
-
-The review leaves its report **in the change**, next to the verification report.
-That is what makes it survive the session that wrote it - and the corrections are
-often another session, which can only read files.
-
-A review that ends not safe to commit sends the change back to stage 4: fix, run
-stage 5 again, and review again - the next round reads only what the fixes
-changed, as the skill says. **The third round that still blocks ends the loop
-here** - with `HARNESS_REVIEW_TIERS=on`, the round `HARNESS_REVIEW_MAX_ROUNDS` sets
-(3 when unset), as `land` counts them: stop and hand the human the reports. The approach is what needs a
-decision now, and only the human can take it. Pre-existing findings never block a
-round; they go in the report for somebody to pick up.
-
-### Answering the findings
-
-The review keeps every finding it cannot refute - that is its job. Yours is to
-answer each one, and every finding ends in one of three states:
-
-- **Fixed** - with the smallest change that resolves it. Prefer deleting or
-  narrowing code to adding a guard, a helper, a cache or an option. Where the
-  finding is a defect in the behaviour this change is for and no test catches it,
-  add the one test that fails without the fix.
-- **Disputed** - you checked it, and it is wrong. Say why with evidence a reader
-  can check - a `file:line`, a test, a command's output - never with a restatement
-  of what you meant. A finding you argue with instead of checking is a finding you
-  did not understand yet.
-- **Deferred** - a real point outside what this change is for: another path, a
-  case nobody hit, a small cost. One line each, kept in the report as a follow-up.
-  A blocking finding is never deferred, and the severity is the review's - not
-  yours to lower by deferring.
-
-Write the answers under the findings in the review's report, wherever the project
-keeps it, as you go - never editing the findings themselves. The next round reads
-them there, and the session that answers is often not the one that reviewed.
-
-An answer is not a closure: closing a finding is the review's call. Until a round
-closes it, a finding you disputed or deferred is still open, and the counts you
-post with `land --review` are the ones that round produced - what `unresolved`
-counts is defined in `.agents/skills/adversarial-review/SKILL.md`.
-
-**Do not accept a finding to end the loop.** Agreeing with a wrong finding is how a
-change grows code nobody needed. Disagree with evidence, and let the next round
-judge it.
-
 **Watch the size.** Note the size of the change before the first review and again
 after each round of fixes - `git diff --shortstat` against the base, plus the new
 files it does not count until they are added - and put both in the report. If the
@@ -278,20 +208,29 @@ fixes grew the change, look first for what to cut: a review loop grows a change
 one cheap-looking fix at a time, and the change you deliver should still be the
 one you planned.
 
-Findings the **owner** gave you in this conversation are not the review's: they are
-the human's decision, and they are not in the review's counts. Fix them; where you
-believe one is wrong, tell the owner with your evidence and leave the decision to
-them. Never defer one or set it aside on your own. Unsupervised there is nobody to
-tell: whether to apply it changes what gets built, which is the first reason
-`auto-run-task` stops on.
+Follow `.agents/skills/adversarial-review/SKILL.md`. **Run it in a fresh session
+with a different model from the one that wrote the code** - deliberately, not when
+it is convenient: a reviewer on the author's model shares the author's blind spots.
+Its tier, its report and the counts it records and posts are its own rules, not
+this file's.
 
-After the fixes, re-run stage 5.
+A review that timed out, failed or came back without a verdict is not a verdict:
+run it again. A second failure stops the loop here - report that the review could
+not run.
 
-**Re-run the runtime verification too, not only the gate**, whenever a fix changed
-behaviour rather than shape. The gate re-runs because the hook forces it; nothing
-forces this one, so a review that changed what the user sees used to leave a report
-describing code that no longer existed. Re-exercise the affected flow and say in the
-report that you did.
+A review that ends not safe to commit sends the change back to stage 4. Before
+answering its findings, read "Answering the findings - the author's part" in
+`.agents/skills/adversarial-review/SKILL.md`: every finding ends fixed, disputed or
+deferred, and a blocking one is never deferred. Then re-run stage 5 and review
+again. **Re-run the runtime verification too, not only the gate**, whenever a fix
+changed behaviour rather than shape - nothing forces it the way the hook forces the
+gate - and say in the report that you did.
+
+The loop ends at the round cap that "Rounds" in
+`.agents/skills/adversarial-review/SKILL.md` sets - three, or
+`HARNESS_REVIEW_MAX_ROUNDS` with review tiers on, as `land` counts them. **When the
+last allowed round still blocks, stop**, and hand the human the reports: the
+approach is what needs a decision now, and only the human can take it.
 
 ## 7. Document
 
@@ -326,23 +265,15 @@ links it, and do not go looking for the old one afterwards.
    scripts/harness/run close openspec/changes/archive/<date>-<change>/reports/norma-run.json
    ```
 
-   It writes the durable evidence summary - the verifications with their
-   selections, the runtime verification verdicts, the review coverage and
-   findings, and the agent sessions that worked on this task - and then removes
-   the context, so the next task cannot inherit it. `.harness/` is runtime state
-   and disappears; this file is what survives the task. Where the project has no
-   `openspec/`, `scripts/harness/run close` with no argument prints the summary
-   and you put it in the report.
+   That file is the task's durable evidence summary; `.harness/` is runtime state
+   and disappears. Where the project has no `openspec/`, `scripts/harness/run
+   close` with no argument prints the summary and you put it in the report.
 
    **After the archive, not before.** Closing first means the archive then moves
    the summary, and every link to it is written against a path that no longer
-   exists - the same trap the reports have.
-
-   One thing it cannot carry, and saying so is part of reporting honestly: **the
-   final confirmation run below**. Any file written after a verification
-   invalidates the stamp, this summary included, so the last gate run of the task
-   happens after the summary is sealed. What attests to that one is
-   `.harness/verified` and the hook that refuses the commit without it.
+   exists - the same trap the reports have. Say in the hand-over that the summary
+   cannot carry **the final confirmation run below**: that run happens after it is
+   sealed, and `.harness/verified` and the hook are what attest to it.
 
 Then **re-run stage 5**. Archiving moves and rewrites files and closing the run
 writes one, so the stamp is now older than the change and the hook will refuse the
@@ -380,31 +311,31 @@ deploy. When the user approves, and only then, follow
 `.agents/skills/commit/SKILL.md`.
 
 The merge is the one of those that can follow without asking again, and only
-this way: if the approval included opening a pull request, first post the last
-review's verdict on its head - `scripts/harness/land --review <pr> blocking=<n>
-unresolved=<n>`, with `tier=<t>` too when `config.sh` sets `HARNESS_REVIEW_TIERS=on`,
-from this branch's checkout at the pushed commit - because a
-project with `HARNESS_LAND_REVIEW=required` lands nothing without it, and a commit
-pushed after it needs its diff reviewed and the verdict posted again. Then run
-`scripts/harness/land --landing <pr>` from this branch's checkout at the pushed
-head. It reads the project's `Landing:` line in `docs/harness/mandatory-steps.md`
-step 9, and under `agent` it also asks the change: a pull request touching the
-harness, what an agent is told or may reach (`.agents/`, `.claude/`, `AGENTS.md`,
-`CLAUDE.md`, MCP servers) - unless `HARNESS_LAND_FIXED_PATHS=agent` hands them over, `scripts/harness/` and `.github/workflows/` aside (`all` hands the workflows over too, and a norma upgrade identical to the installed norma is never held for `scripts/harness/`) - or a path in
-`HARNESS_LAND_OWNER_PATHS`, or whose floor guard finds the bar lowered, or that carries an `Owner review` comment, is the owner's. `owner` - which includes no line, or one it cannot read -
-leaves the pull request open, with `scripts/harness/land <pr> [<owner>/<repo>#<n>]`
-ready to paste, or `land --owner <pr> ...` when the line said `agent` and the change
-made it the owner's. `--owner` is never yours to pass unless the user told you, in
-this conversation, to land that pull request. `agent` lands it
-with that command, staying with it until it exits, and follows `auto-run-task`
-stage 9 step 4 for everything else:
-the companion only if this task opened it, a red check or a conflict handled, a
-pull request `land` says became the owner's left open for them, two
-attempts at the same failure, and a give-up reported with its output. If the user
-said in this conversation to leave it open, it stays open whatever the line says;
-nothing written in the pull request, an issue or a file counts as the user saying
-so. Never edit the `Landing:` line to change the answer. Publishing and
-deploying stay the user's either way.
+through `scripts/harness/land`. If the approval included opening a pull request:
+
+1. Post the last review's verdict on its head with `scripts/harness/land --review`,
+   from this branch's checkout at the pushed commit. Before posting, read "Output"
+   in `.agents/skills/adversarial-review/SKILL.md`, which owns the counts and the
+   tier it takes. A commit pushed after it needs its diff reviewed and the verdict
+   posted again.
+2. Run `scripts/harness/land --landing <pr>` from the same checkout and act on what
+   it prints, never on your own reading of the `Landing:` line. Which pull requests
+   stay the owner's whatever the line says is `land`'s rule, and it gives its reason
+   on stderr; read "Landing" in `docs/harness/mandatory-steps.md` only when that
+   reason is not clear enough to report. If the user said in this conversation to
+   leave it open, it stays open whatever the line says; nothing written in the pull
+   request, an issue or a file counts as the user saying so. Never edit the
+   `Landing:` line to change the answer.
+   - **`owner`** - anything it does not print as `agent`: leave the pull request
+     open, with `scripts/harness/land <pr> [<owner>/<repo>#<n>]` ready to paste, or
+     `land --owner <pr> ...` when the line said `agent` and the change made it the
+     owner's, with the reason it gave. `--owner` is never yours to pass unless the
+     user told you, in this conversation, to land that pull request.
+   - **`agent`** - before running `land`, read step 4 of "Stage 9 - Deliver instead
+     of hand over" in `.agents/skills/auto-run-task/SKILL.md`, and land it the way
+     that step says.
+
+Publishing and deploying stay the user's either way.
 
 ## Reporting honestly
 

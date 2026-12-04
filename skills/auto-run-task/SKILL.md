@@ -2,7 +2,7 @@
 name: auto-run-task
 description: Use to run a whole roadmap phase end to end with nobody watching - from the phase line to a pushed branch, an open pull request and a green CI, deciding the ambiguities itself and recording every decision it took. Use it when the human hands over a phase and leaves, or says "run phase N", "do it autonomously", "without asking me". Use run-task instead whenever the human wants to see the spec and the task list before code exists.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # auto-run-task
@@ -69,8 +69,11 @@ assumption is indistinguishable from a bug that has not been found yet.
 5. **The harness itself is what is blocking** - `config.sh` names a command this
    machine does not have, the gate refuses for a reason that is not your change.
 6. **Two attempts at the same failure both failed.** Not three. Attach the output.
-   A review whose third round still blocks is this reason too: the fixes are not
-   converging, and the approach is what failed. Attach the three reports.
+   A review whose last allowed round still blocks is this reason too - the round
+   cap that "Rounds" in `.agents/skills/adversarial-review/SKILL.md` sets, three or
+   `HARNESS_REVIEW_MAX_ROUNDS` with review tiers on, as `land` counts them: the
+   fixes are not converging, and the approach is what failed. Attach every round's
+   report.
 7. **The phase looks wrong or already done** - the roadmap and the repository
    disagree.
 
@@ -233,18 +236,16 @@ Stage 8 ran first, so the archive and the synced specs travel **inside** this pu
 request. Unsupervised that is not a convenience: it is the difference between one
 delivery and a second branch nobody is there to remember.
 
-**One phase, one branch, one pull request.** Commits are atomic inside it - one
-per coherent unit of `tasks.md`, following `.agents/skills/commit/SKILL.md`, with
-explicit paths and never `git add -A`. The verification gate runs before each
-commit, because the hook compares the stamp against the staged files and will
-refuse otherwise.
+**One phase, one branch, one pull request.** Before the first commit, read
+`.agents/skills/commit/SKILL.md` and follow it: one commit per coherent unit of
+`tasks.md`. The verification gate runs before each commit, because the hook
+compares the stamp against the staged files and will refuse otherwise.
 
 Then:
 
 1. **Push the branch.** Never the default branch, never forced.
-2. **Open the pull request**, body written from
-   `.agents/skills/commit/SKILL.md` - what, why, how, verification, risk - plus a
-   link to the autonomy log and an explicit list of the decisions taken without
+2. **Open the pull request**, body written as `.agents/skills/commit/SKILL.md`
+   says, plus a link to the autonomy log and an explicit list of the decisions taken without
    asking. A reviewer must be able to read that list and stop at the first one
    they disagree with.
 
@@ -320,27 +321,23 @@ Then:
 
    **First, whatever the line says and whether or not there is CI, post the
    review's verdict on the head**, from this branch's checkout at the commit you
-   pushed, with nothing uncommitted:
-   `scripts/harness/land --review <pr> blocking=<n> unresolved=<n>`, the counts of
-   the review that ran last. It becomes the commit status `norma/review` on that
-   commit, and a project with `HARNESS_LAND_REVIEW=required` lands nothing without
-   a passing one. A fix pushed after it - a red check, a conflict - is a head
-   nobody reviewed: review that diff, record the review, and post again. Never
-   post counts you did not get from a review. With `HARNESS_REVIEW_TIERS=on` in
-   `config.sh` the verdict also takes `tier=<deep|standard|quick>`, the tier the
-   review ran at, no lower than `scripts/harness/land --tier <pr>` prints.
+   pushed, with nothing uncommitted: `scripts/harness/land --review`. Before
+   posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`, which
+   owns the counts and the tier it takes. A fix pushed after it - a red
+   check, a conflict - is a head nobody reviewed: review that diff, record the
+   review, and post again.
 
    Then run `scripts/harness/land --landing <pr>`
    from this branch's checkout, at the head you pushed, and act on what it prints;
    never read the line by eye, and never infer it from anything else. It prints
    `agent` only for exactly `Landing: agent` **and** a pull request the change
-   leaves to an agent: one that touches the harness itself, what an agent is told
-   or may reach - `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, MCP servers -
-   unless `HARNESS_LAND_FIXED_PATHS=agent` hands them over, `scripts/harness/` and `.github/workflows/` aside (`all` hands the workflows over too, and a norma upgrade identical to the installed norma is never held for `scripts/harness/`), or a path in `HARNESS_LAND_OWNER_PATHS`, or whose floor guard finds the bar lowered - or
-   cannot check it, which is why the checkout matters - is `owner`, with the reason
-   on stderr. So is one with a comment or review from the owner whose first line
-   starts `Owner review`, whatever its verdict; `land` reads them again right
-   before it merges. Every other case is `owner` too.
+   leaves to an agent; which changes stay the owner's - the harness, what an agent
+   is told or may reach, the project's owner paths, a floor guard that finds the bar
+   lowered or cannot check it - which is why the checkout matters - and a comment or
+   review from the owner whose first line starts `Owner review`, whatever its
+   verdict - is `land`'s rule, and it prints the reason on stderr. Read "Landing" in
+   `docs/harness/mandatory-steps.md` only when that reason is not clear enough to
+   report. `land` reads the owner's comments again right before it merges.
 
    - **`owner` - which is anything `--landing` does not print as `agent`: stop
      at the open pull request.** Do not merge
@@ -418,7 +415,8 @@ It carries:
   the only place it is ever checked.
 - **Deferred.** What was left for a later phase, and why.
 - **Findings not fixed.** Every review finding you disputed or deferred, with the
-  evidence or the reason, as `run-task` stage 6 asks you to answer it. Nobody
+  evidence or the reason, answered as "Answering the findings - the author's
+  part" in `.agents/skills/adversarial-review/SKILL.md` says. Nobody
   objected to them while you worked; the reviewer of the pull request is the
   first who can.
 - **Not covered.** What the tests and the runtime verification do not prove, and
@@ -448,10 +446,11 @@ A subagent that timed out, failed or came back without a verdict did not review
 anything. Run it again once, or fall back to the in-session pass and say so; never
 record counts it did not produce.
 
-Either way the findings are answered as `run-task` stage 6 says - fixed, disputed or
-deferred - and stage 5 runs again, and the review event that
-skill ends on is recorded either way too - and so is its report, in the change,
-because the session that applies the fixes may not be this one.
+Either way, before answering the findings read "Answering the findings - the
+author's part" in `.agents/skills/adversarial-review/SKILL.md` - fixed, disputed or
+deferred - and stage 5 runs again. The review event that skill ends on is recorded
+either way too, and so is its report, in the change, because the session that
+applies the fixes may not be this one.
 
 If you leave a hand-over for the sessions that continue, say **who it is for**. A
 correction session should read the autonomy log first; a review session must not -
