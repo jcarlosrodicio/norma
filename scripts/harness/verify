@@ -550,7 +550,7 @@ esac
 # it never changes the verdict: the gate verifies whatever the hook's state.
 case $1 in
   --floor|--files) ;;
-  *) check_hook >/dev/null 2>&1 || echo "harness: the pre-commit hook is not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 ;;
+  *) check_hook >/dev/null 2>&1 || { echo "harness: the pre-commit hook is not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 || :; } ;;
 esac
 
 # ------------------------------------------------- the trusted configuration ----
@@ -587,8 +587,12 @@ if [ -n "$VERIFY_AUTH" ]; then
   VERIFY_TRUST=authority
   if git cat-file -e "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null; then
     if VERIFY_AUTH_CONF=$(git show "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null) && vt_dir=$(mktemp -d 2>/dev/null); then
-      VERIFY_TRUSTED=$(printf '%s\n' "$VERIFY_AUTH_CONF" | (cd "$vt_dir" && env -i PATH=/usr/bin:/bin sh -c '
-        conf=$(cat)
+      # config.sh is handed over as an argument, not on stdin: reading it would
+      # need `cat` on the fixed PATH, and a missing one would read as an empty
+      # config.sh that got to the end.
+      VERIFY_TRUSTED=$( (cd "$vt_dir" && env -i PATH=/usr/bin:/bin sh -c '
+        conf=$1
+        shift
         eval "$conf" </dev/null >/dev/null 2>&1
         set -f
         printf "code=%s\n" "$(printf "%s " ${HARNESS_CODE_PATHS-})"
@@ -598,7 +602,7 @@ if [ -n "$VERIFY_AUTH" ]; then
           harness_select) echo selector=yes ;;
           *) echo selector=no ;;
         esac
-        echo end=ok') 2>/dev/null) || :
+        echo end=ok' sh "$VERIFY_AUTH_CONF") 2>/dev/null) || :
       rm -rf "$vt_dir"
     fi
     case $VERIFY_TRUSTED in *end=ok) ;; *) VERIFY_TRUST=error; VERIFY_TRUSTED="" ;; esac
@@ -740,13 +744,19 @@ tree_of_worktree() {
   # the tests read the file on disk: the stamp would name content nobody tested.
   # A skip-worktree entry whose file is absent is a sparse checkout doing its job,
   # and both sides then agree. Lowercase is assume-unchanged in `ls-files -v`.
-  ti_hidden=$(git ls-files -v -z | tr '\0' '\n' | awk '/^[a-z] / || /^S /') || return 1
+  # Read one entry per line, so a name git has to quote - a newline in it above
+  # all - arrives quoted: whether it is there cannot be checked safely, so it is
+  # refused whatever its flag.
+  ti_hidden=$(git -c core.quotepath=false ls-files -v | awk '/^[a-z] / || /^S /') || return 1
   VERIFY_HIDDEN=""
   if [ -n "$ti_hidden" ]; then
     while IFS= read -r ti_line; do
       ti_path=${ti_line#? }
-      case $ti_line in
-        [sS]' '*) [ -e "$ti_path" ] || [ -L "$ti_path" ] || continue ;;
+      case $ti_path in
+        '"'*) ;;
+        *) case $ti_line in
+             [sS]' '*) [ -e "$ti_path" ] || [ -L "$ti_path" ] || continue ;;
+           esac ;;
       esac
       VERIFY_HIDDEN="$VERIFY_HIDDEN
 $ti_path"

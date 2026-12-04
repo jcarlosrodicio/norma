@@ -2546,6 +2546,20 @@ assert_has "and the way out" "$OUT" "--full"
 gate --full
 assert_eq "--full verifies the fix" "$RC" 0
 done_sel
+
+# The trusted read needs nothing but sh on its fixed PATH. Here a gate whose
+# fixed PATH holds sh alone, no cat: config.sh read from stdin came out empty,
+# got to the end, and enabled nothing.
+ONLYSH=$(mktemp -d)
+ln -s "$(command -v sh)" "$ONLYSH/sh"
+only_sh_gate() { sed "s#env -i PATH=/usr/bin:/bin sh#env -i PATH=$ONLYSH sh#" "$HOME_DIR/core/verify" > scripts/harness/verify; }
+sel_repo; on_master only_sh_gate; with_ctx
+assert_has "the gate under test reads with sh alone on its PATH" "$(cat scripts/harness/verify)" "env -i PATH=$ONLYSH sh"
+echo changed >> src/a.ts
+gate --changed
+assert_eq "the trusted read finds the selector with no cat on its PATH" "$(stamp_field mode)" "changed"
+done_sel
+rm -rf "$ONLYSH"
 }
 
 VSH=sh selector_suite
@@ -2584,6 +2598,18 @@ assert_has "and the way out" "$OUT" "--no-skip-worktree"
 git update-index --no-skip-worktree src/b.ts
 gate unit
 assert_eq "once git sees them again, the run verifies" "$RC" 0
+# A name git has to quote - a newline in it - cannot be checked safely, so it is
+# refused whatever its flag: split on the newline, it read as two names, one
+# absent and one unflagged, and slipped through.
+NL='src/new
+line.ts'
+echo three > "$NL"
+git add "$NL" && git -c core.hooksPath=/dev/null commit -qm newline
+git update-index --skip-worktree "$NL"
+echo edited >> "$NL"
+gate unit
+assert_eq "a flagged file with a newline in its name is refused" "$RC" 2
+assert_has "naming it as git quotes it" "$OUT" '"src/new\nline.ts"'
 done_repo
 
 # A sparse checkout leaves files out on purpose, with skip-worktree set and the
@@ -2641,6 +2667,8 @@ assert_has "saying so" "$OUT" "does not exist"
 gate unit
 assert_eq "a run still verifies" "$RC" 0
 assert_has "with a one-line notice" "$OUT" "run 'norma doctor' for the full diagnosis"
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
+assert_eq "the notice with stderr closed leaves the exit code alone" "$RC" 0
 OTHER=$(mktemp -d)
 mkdir -p "$OTHER/.githooks" && cp .githooks/pre-commit "$OTHER/.githooks/pre-commit"
 git config core.hooksPath "$OTHER/.githooks"
