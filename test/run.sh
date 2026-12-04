@@ -2629,6 +2629,26 @@ assert_eq "an existing config.sh is never overwritten" "$(cat scripts/harness/co
 assert_eq "nor are the project's own documents" "$(cat docs/harness/mandatory-steps.md)" "# MY LOOP"
 done_repo
 
+# REVIEW.md holds the project's review decisions, so it is written once, at the
+# root, and from then on it is the project's - an install over an existing one,
+# even one with no trailing newline, must not change a byte of it.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+assert_file "install writes the review decisions at the root" REVIEW.md
+assert_has "as a template still to be filled" "$(cat REVIEW.md)" "TODO(harness)"
+done_repo
+
+new_repo
+echo '{}' > package.json
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+OUT=$("$NORMA" install --profile node)
+if cmp -s REVIEW.md "$R.review"; then ok "install leaves an existing REVIEW.md byte-identical"; else no "install leaves an existing REVIEW.md byte-identical" "$(cat REVIEW.md)"; fi
+assert_has "and says it is the project's" "$OUT" "= REVIEW.md (kept, yours)"
+rm -f "$R.review"
+done_repo
+
 new_repo
 echo '{}' > package.json
 printf '# My rules\n\nSomething mine above.\n' > AGENTS.md
@@ -2866,6 +2886,47 @@ assert_has "the review audits the decisions the change took on its own" "$adv" "
 assert_has "where green is not a verdict on a decision" "$adv" "\"It works\" is not a verdict"
 assert_has "and an empty list on real work is a finding" "$adv" "An empty list on nontrivial work"
 assert_has "it attacks a test that cannot fail for the reason it names" "$adv" "**Tests that cannot fail for their reason.**"
+# The method lives in the skill and the decisions in the project's REVIEW.md. The
+# skill reads them from the default branch, so a change cannot lower the bar it
+# is judged by, and it scales by tier without dropping the rules every tier keeps.
+assert_has "adversarial-review reads the project's REVIEW.md" "$adv" '`REVIEW.md`, at the repository root, when there is one.'
+assert_has "from the default branch, so a change cannot relax what judges it" "$adv" "git show origin/HEAD:REVIEW.md"
+assert_has "and REVIEW.md can add rules, never remove them" "$adv" "adds to these rules, never removes from them"
+assert_has "it takes the minimum tier from land when there is a pull request" "$adv" "scripts/harness/land --tier <pr>"
+assert_has "a quick review is one focused pass" "$adv" "**one focused pass**"
+assert_has "on regressions, requirements and the floor" "$adv" "**regressions**"
+assert_has "with no dimension checklist" "$adv" "No dimension checklist."
+assert_has "a deep review adds code-auditing" "$adv" "- **Deep** - standard, plus \`.agents/skills/code-auditing/SKILL.md\`"
+for rule in "**No style.**" "**No duplicate of a tool.**" '**No hypothesis without `file:line` and a scenario.**' \
+            "**Pre-existing apart.**" "**A speculative refactor never blocks.**" "**A lowered guarantee blocks**"; do
+  assert_has "every tier keeps the rule: $rule" "$adv" "$rule"
+done
+ev="$HOME_DIR/skills/adversarial-review/references/evals.md"
+assert_file "the review ships how to evaluate it" "$ev"
+assert_has "the skill points at it" "$adv" "references/evals.md"
+evt=$(cat "$ev")
+for field in '`id`' '`fix`' '`class`' '`rule`' '`severity`'; do
+  assert_has "an eval case records $field" "$evt" "| $field |"
+done
+assert_has "cases are replayed at the tree before the fix" "$evt" "fix~1"
+assert_has "by a reviewer that has not seen the case" "$evt" "**fresh reviewer**"
+assert_has "with clean pull requests as controls" "$evt" "A **control**"
+assert_has "measuring recall and false positives" "$evt" "**False positives**"
+assert_has "and wrong blockings" "$evt" "**Wrong blockings**"
+assert_has "asking first whether a machine could catch the class" "$evt" "**Can a deterministic check catch this class?**"
+# The template is decisions only: it points at the config.sh lists rather than
+# repeating them, ships the one blocking class norma depends on, and leaves the
+# rest to the interview.
+rv=$(cat "$HOME_DIR/templates/REVIEW.md")
+assert_has "the REVIEW.md template is still to be filled" "$rv" "TODO(harness)"
+assert_has "it names a lowered guarantee as blocking" "$rv" "**A lowered guarantee**"
+assert_has "and points at the tier lists in config.sh" "$rv" "HARNESS_REVIEW_DEEP_PATHS"
+assert_no "without repeating their values" "$rv" "PATHS="
+assert_eq "and stays short, decisions and no method" \
+  "$([ "$(wc -l < "$HOME_DIR/templates/REVIEW.md")" -le 60 ] && echo short)" "short"
+hs_text=$(cat "$HOME_DIR/skills/harness-setup/SKILL.md")
+assert_has "harness-setup interviews for REVIEW.md" "$hs_text" "### Round 6 - what the review decides here (\`REVIEW.md\`)"
+assert_has "and gives one to a project installed before it existed" "$hs_text" "templates/REVIEW.md"
 guide=$(cat "$HOME_DIR/skills/architecture-guidelines/SKILL.md")
 assert_has "a regression test is seen failing once" "$guide" "**See it fail once.**"
 assert_has "checking the revert actually took" "$guide" "the red counts equal the green"
@@ -3255,6 +3316,20 @@ assert_has "and never touches an AGENTS.md that carries no markers" "$(cat AGENT
 assert_no "not even to append a block to it" "$(cat AGENTS.md)" "harness:begin"
 done_repo
 
+# The review decisions are the project's: upgrade neither rewrites them, even
+# with --force, nor creates them in a project that has none.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+"$NORMA" upgrade --force >/dev/null 2>&1
+if cmp -s REVIEW.md "$R.review"; then ok "upgrade leaves REVIEW.md byte-identical, even with --force"; else no "upgrade leaves REVIEW.md byte-identical, even with --force" "$(cat REVIEW.md)"; fi
+rm -f "$R.review" REVIEW.md
+"$NORMA" upgrade >/dev/null 2>&1
+assert_nofile "and does not create one where the project has none" REVIEW.md
+done_repo
+
 # The markers say "Managed by the norma installer". Before this, only `install`
 # ever rewrote the block, so the promise was false on every upgrade: a skill
 # added upstream reached Claude Code through .claude/skills and stayed invisible
@@ -3408,6 +3483,26 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_eq "fails when the land script is missing" "$RC" 1
 assert_has "and says how to bring it back" "$OUT" "scripts/harness/land present and executable - run 'norma upgrade'"
+done_repo
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor warns while REVIEW.md is still a template" "$OUT" "REVIEW.md still has TODO(harness)"
+assert_eq "as a warning, not a blocking problem" "$RC" 0
+printf '# Our review\n\nMoney is never a float.\n' > REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "and passes it once the decisions are written" "$OUT" "ok  REVIEW.md"
+assert_no "with no warning left about it" "$OUT" "REVIEW.md still has"
+rm REVIEW.md
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "a project without one is told where it comes from" "$OUT" "no REVIEW.md"
+assert_eq "without failing, because the file is optional" "$RC" 0
 done_repo
 
 new_repo

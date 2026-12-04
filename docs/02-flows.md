@@ -57,8 +57,9 @@ use it first on a repository that already has content.
    `.claude/skills/<name>` → `../../.agents/skills/<name>` (repository-relative,
    so a worktree resolves it).
 7. Write the templates - `docs/harness/mandatory-steps.md`,
-   `docs/harness/architecture-rules.md`, `openspec/config.yaml` - **only if
-   absent**.
+   `docs/harness/architecture-rules.md`, `openspec/config.yaml`, and `REVIEW.md`
+   at the repository root - **only if absent**. An existing one is left byte for
+   byte as it is.
 8. `AGENTS.md`: create it with the harness block if missing; inject the block
    between markers if the markers are there; **leave it alone** if the file
    already documents the harness under any heading.
@@ -73,7 +74,10 @@ Installing twice changes nothing - there is a test for it.
 Re-vendors only what the harness owns: the gate, the run context, the land
 script, the hook, the skills, the version stamp, and the `AGENTS.md` block **when the markers are
 there**. It never
-touches `config.sh`, the documents or `openspec/config.yaml`.
+touches `config.sh`, the documents, `openspec/config.yaml` or `REVIEW.md` - not
+even to create a `REVIEW.md` the project does not have, `--force` included. A
+project installed before it existed gets one from `harness-setup`, which copies
+the template and interviews for it.
 
 Three details that are each there for a reason:
 
@@ -163,7 +167,9 @@ Changes nothing; exits non-zero when something is blocking. It reports:
 - the hook present and `core.hooksPath` armed;
 - `CLAUDE.md` → `AGENTS.md`, and that `AGENTS.md` points at `run-task` and the gate;
 - the templates, warning while `TODO(harness)` remains and naming
-  `harness-setup` as the way to fill them;
+  `harness-setup` as the way to fill them; `REVIEW.md` the same way, except that
+  a missing one is a note rather than a failure - the review runs on its own
+  rules without it;
 - vendored skills present, and **any symlink that escapes the repository**;
 - whether a linter or formatter config excludes `.agents` - vendored skills ship
   third-party files a linter will otherwise report as the project's own;

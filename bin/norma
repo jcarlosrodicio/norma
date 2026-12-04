@@ -16,7 +16,7 @@
 # The project OWNS everything that encodes a decision, and an upgrade never
 # touches it:
 #   scripts/harness/config.sh   docs/harness/*.md   openspec/config.yaml
-#   AGENTS.md outside the harness markers
+#   REVIEW.md   AGENTS.md outside the harness markers
 set -e
 
 resolve() {
@@ -308,6 +308,7 @@ cmd_install() {
   install_kept "$HOME_DIR/templates/mandatory-steps.md" docs/harness/mandatory-steps.md
   install_kept "$HOME_DIR/templates/architecture-rules.md" docs/harness/architecture-rules.md
   install_kept "$HOME_DIR/templates/openspec-config.yaml" openspec/config.yaml
+  install_kept "$HOME_DIR/templates/REVIEW.md" REVIEW.md
 
   inject_agents_block
 
@@ -330,11 +331,11 @@ cmd_install() {
   say "Next: an agent can finish this with you. Point it at"
   say "  .agents/skills/harness-setup/SKILL.md"
   say "(in Claude Code: /harness-setup). It detects the stack, asks you only what it"
-  say "cannot read, and fills in config.sh, mandatory-steps.md and architecture-rules.md."
+  say "cannot read, and fills in config.sh, mandatory-steps.md, architecture-rules.md and REVIEW.md."
   say ""
   say "By hand instead:"
   say "  1. scripts/harness/config.sh - make the gates and test commands real."
-  say "  2. docs/harness/mandatory-steps.md and architecture-rules.md - replace every TODO."
+  say "  2. docs/harness/mandatory-steps.md, architecture-rules.md and REVIEW.md - replace every TODO."
   say "  3. norma doctor - it will tell you what is still missing."
 }
 
@@ -391,7 +392,7 @@ cmd_upgrade() {
   # clobber every local edit without a word.
   install_owned "$HOME_DIR/VERSION" scripts/harness/VERSION 644
   say ""
-  say "config.sh, docs/harness/*.md and openspec/config.yaml were not touched."
+  say "config.sh, docs/harness/*.md, openspec/config.yaml and REVIEW.md were not touched."
 }
 
 check() { if [ "$1" = 0 ]; then step "ok  $2"; else bad "$2 - $3"; fi; }
@@ -484,6 +485,15 @@ cmd_doctor() {
       bad "$f missing" "run 'norma install'"
     fi
   done
+
+  # REVIEW.md is optional: the review runs on its own rules without it, and a
+  # harness installed before it existed never gets one from upgrade, which
+  # never writes a file the project owns.
+  if [ -f REVIEW.md ]; then
+    if grep -q 'TODO(harness)' REVIEW.md; then warn "REVIEW.md still has TODO(harness) - a template, not a decision yet: follow .agents/skills/harness-setup/SKILL.md"; else step "ok  REVIEW.md"; fi
+  else
+    step "-   no REVIEW.md - the review uses its own rules alone; .agents/skills/harness-setup/SKILL.md writes one"
+  fi
 
   n=0
   for s in $VENDORED_SKILLS; do [ -d ".agents/skills/$s" ] && n=$((n+1)); done

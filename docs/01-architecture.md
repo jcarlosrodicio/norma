@@ -49,7 +49,7 @@ project's decisions, or the consumers drift apart until the harness means nothin
 |---|---|
 | `scripts/harness/verify` | `scripts/harness/config.sh` |
 | `scripts/harness/run` | `.harness/` (runtime state, gitignored, nobody's to keep) |
-| `scripts/harness/land` | |
+| `scripts/harness/land` | `REVIEW.md` (the review's decisions; the method stays in `adversarial-review`) |
 | `.githooks/pre-commit` | `docs/harness/mandatory-steps.md` |
 | `.agents/skills/<vendored>` | `docs/harness/architecture-rules.md` |
 | `scripts/harness/VERSION` | `openspec/config.yaml` |
