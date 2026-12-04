@@ -35,6 +35,55 @@ code_pattern() {
   printf '%s\n' $cp_paths | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -
 }
 
+# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A copy of `land`'s and the gate's, byte for byte; the suite holds them to it.
+path_regex() {
+  set -f
+  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+    -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+  set +f
+}
+
+# A list from config.sh - the working tree's, and the one at the commit in $2 when
+# there is one, together: a longer list is the conservative reading. Extracted as a
+# literal one-line assignment, never sourced: this hook does not run config.sh.
+config_list() {
+  set -f
+  {
+    [ ! -r "$ROOT/scripts/harness/config.sh" ] || sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$ROOT/scripts/harness/config.sh"
+    [ -z "${2:-}" ] || git show "$2:scripts/harness/config.sh" 2>/dev/null | sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p"
+  } | tr '\n' ' '
+  set +f
+}
+
+# The paths among the names on stdin that need tests, read as the gate reads them:
+# code (HARNESS_CODE_PATHS), the harness and the hook themselves, and what
+# HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS list - matched ignoring case, as the
+# gate does. $1 is the commit whose config.sh is trusted, or nothing. Fails on a
+# pattern grep cannot read: a list that matches nothing would vouch for anything.
+relevant_paths() {
+  rp_in=$(cat)
+  rp_code=$(code_pattern)
+  rp_globs="scripts/harness/** .githooks/** $(config_list HARNESS_FULL_PATHS "${1:-}") $(config_list HARNESS_SELECT_PATHS "${1:-}")"
+  set +e
+  if [ -n "$rp_code" ]; then
+    rp_a=$(printf '%s\n' "$rp_in" | grep -E "^($rp_code)(/|\$)"); rp_rc=$?
+    [ "$rp_rc" -le 1 ] || { set -e; return 1; }
+  else
+    rp_a=""
+  fi
+  rp_b=$(printf '%s\n' "$rp_in" | grep -Ei "^($(path_regex "$rp_globs"))\$"); rp_rc=$?
+  set -e
+  [ "$rp_rc" -le 1 ] || return 1
+  printf '%s\n%s\n' "$rp_a" "$rp_b" | awk '$0 != "" && !seen[$0]++'
+}
+
+DOCS_ONLY_CODE="  A docs-only run vouches for no test at all. Name the tests instead:
+  scripts/harness/verify <test target>...
+  or, for the harness, the hook, config.sh or a HARNESS_FULL_PATHS entry:
+  scripts/harness/verify --full"
+
 # ---------------------------------------------------------------- stamp v2 ----
 # `.harness/stamp`, written by a 0.29.0 gate: it names the tree it verified. When
 # it is there it is the only stamp read - unreadable or incomplete, it refuses,
@@ -65,6 +114,7 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   # that trips a refusal below has usually lost track of what it verified.
   case $S_MODE in
     full) HINT="scripts/harness/verify --full" ;;
+    changed) HINT="scripts/harness/verify --changed" ;;
     selected)
       HINT="scripts/harness/verify$(printf '%s\n' "$STAMP_TEXT" | sed -n 's/^target=/ /p' | tr -d '\n')"
       [ "$HINT" != scripts/harness/verify ] || HINT="scripts/harness/verify <the tests that touch this task>" ;;
@@ -111,21 +161,20 @@ $(printf '%s\n' "$NOT_VERIFIED" | sed 's/^/    /')
   $HINT"
   fi
 
-  # 4. a docs-only verification vouches for no code at all, whatever the content
-  # rule says. Non-ASCII names are read as they are; a name git still quotes - a
-  # quote, a tab, a newline in it - loses its opening quote, so the path it
-  # starts with is what the pattern sees.
+  # 4. a docs-only verification vouches for no test at all, whatever the content
+  # rule says: no path that needs tests may be among the paths P→C. Non-ASCII
+  # names are read as they are; a name git still quotes - a quote, a tab, a
+  # newline in it - loses its quotes, so the path is what the pattern sees.
   if [ "$S_MODE" = docs-only ]; then
-    PATTERN=$(code_pattern)
-    if [ -n "$PATTERN" ]; then
-      COMMITTED=$(git -c core.quotepath=false diff-tree -r --no-renames --ignore-submodules=none --name-only "$P" "$C") \
-        || fail "git could not list what this commit changes, so a docs-only stamp cannot be checked against it."
-      STAGED_CODE=$(printf '%s\n' "$COMMITTED" | sed 's/^"//' | grep -E "^($PATTERN)(/|\$)" || true)
-      [ -z "$STAGED_CODE" ] || fail "The last verification was --docs-only, and you are committing code:
+    COMMITTED=$(git -c core.quotepath=false diff-tree -r --no-renames --ignore-submodules=none --name-only "$P" "$C") \
+      || fail "git could not list what this commit changes, so a docs-only stamp cannot be checked against it."
+    S_TRUSTED=""
+    [ "$S_BASE" = - ] || S_TRUSTED=$S_BASE
+    STAGED_CODE=$(printf '%s\n' "$COMMITTED" | sed 's/^"//; s/"$//' | relevant_paths "$S_TRUSTED") \
+      || fail "A list in scripts/harness/config.sh holds a pattern that cannot be read, so a docs-only stamp cannot be checked."
+    [ -z "$STAGED_CODE" ] || fail "The last verification was --docs-only, and you are committing code:
 $(printf '%s\n' "$STAGED_CODE" | sed 's/^/    /')
-  A docs-only run vouches for no test at all. Name the tests instead:
-  scripts/harness/verify <test target>..."
-    fi
+$DOCS_ONLY_CODE"
   fi
 
   printf 'harness: verified %s - %s\n' "$S_MODE" "$(printf '%s\n' "$STAMP_TEXT" | sed -n 's/^selection=//p' | head -n 1)"
@@ -175,15 +224,13 @@ fi
 # code that was edited BEFORE that run - its mtime is older than the stamp - so
 # staged code plus a docs-only stamp is refused outright.
 if [ "$LAST" = docs-only ]; then
-  PATTERN=$(code_pattern)
-  if [ -n "$PATTERN" ]; then
-    STAGED_CODE=$(git diff --cached --name-only | grep -E "^($PATTERN)(/|\$)" || true)
-    if [ -n "$STAGED_CODE" ]; then
-      fail "The last verification was --docs-only, and you are committing code:
+  STAGED_CODE=$(git -c core.quotepath=false diff --cached --name-only --no-renames --ignore-submodules=none \
+      | sed 's/^"//; s/"$//' | relevant_paths) \
+    || fail "A list in scripts/harness/config.sh holds a pattern that cannot be read, so a docs-only stamp cannot be checked."
+  if [ -n "$STAGED_CODE" ]; then
+    fail "The last verification was --docs-only, and you are committing code:
 $(printf '%s\n' "$STAGED_CODE" | sed 's/^/    /')
-  A docs-only run vouches for no test at all. Name the tests instead:
-  scripts/harness/verify <test target>..."
-    fi
+$DOCS_ONLY_CODE"
   fi
 fi
 
