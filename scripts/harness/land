@@ -476,10 +476,13 @@ deep_if() {
 # or quick - and why into WHY, a reason a line. With $2 = floor the floor guard
 # runs too, on this checkout, which the caller has made sure is that head. Every
 # doubt is deep. The lists that raise the bar are the default branch's with the
-# change's own; the one that lowers it is the default branch's alone.
+# change's own; the one that lowers it is the default branch's alone. T_UPGRADE is
+# set when scripts/harness/ was left out as a norma upgrade, which only a checkout
+# at that head, with that norma installed, can tell.
 min_tier() {
   MIN=""
   WHY=""
+  T_UPGRADE=""
   t_n=$(field "$PR" "$REPO" changedFiles 2>/dev/null || true)
   case "$t_n" in ''|*[!0-9]*) MIN=deep; because "its file count could not be read"; return 0 ;; esac
   [ "$t_n" -lt 3000 ] || { MIN=deep; because "it changes $t_n files, more than GitHub lists"; return 0; }
@@ -497,7 +500,11 @@ min_tier() {
   deep_if "$(owner_paths "$1")" "an owner path" HARNESS_LAND_OWNER_PATHS
   # The verification mechanisms: what decides whether a change passes.
   t_mech=".githooks/** .github/workflows/** $t_select"
-  vendored_upgrade "$1" || t_mech="scripts/harness/** $t_mech"
+  if vendored_upgrade "$1"; then
+    if printf '%s\n' "$T_FILES" | grep -qi '^scripts/harness/'; then T_UPGRADE=1; fi
+  else
+    t_mech="scripts/harness/** $t_mech"
+  fi
   deep_if "$t_mech" "a verification mechanism" HARNESS_SELECT_PATHS
   if [ "$2" = floor ] && [ "$MIN" != deep ]; then
     if [ -x scripts/harness/verify ]; then
@@ -525,7 +532,14 @@ min_tier() {
       set -f
       t_p=$(printf '%s\n' $t_code | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -)
       set +f
-      t_rel=$(printf '%s\n' "$T_FILES" | grep -Ei "^($t_p)(/|\$)" | sed -n 1p) ;;
+      # An entry that is only slashes leaves an empty alternative, which one grep
+      # matches everywhere and another refuses: a doubt either way.
+      case "|$t_p|" in
+        *'||'*) MIN=deep; because "HARNESS_CODE_PATHS holds an entry that is only slashes"; return 0 ;;
+      esac
+      set +e; t_hits=$(printf '%s\n' "$T_FILES" | grep -Ei "^($t_p)(/|\$)"); t_rc=$?; set -e
+      [ $t_rc -ne 2 ] || { MIN=deep; because "HARNESS_CODE_PATHS holds an entry that cannot be read"; return 0; }
+      t_rel=$(printf '%s\n' "$t_hits" | sed -n 1p) ;;
   esac
   if [ -z "$t_rel" ]; then
     set +e; t_rel=$(first_match "$t_full $t_select scripts/harness/** .githooks/**"); t_rc=$?; set -e
@@ -553,14 +567,19 @@ min_tier() {
 # F, the failing norma/review verdicts on the pull request's commits, into ROUNDS:
 # every one posted, those a later posting overwrote included - a commit's full
 # list of statuses keeps them. Empty, with the reason in UNKNOWN, when they cannot
-# be counted: a force push takes commits out of the list, GitHub lists 250 at
-# most, and a read that fails says nothing.
+# be counted: a force push takes commits out of the list, a changed base can bring
+# in another pull request's - a stacked one whose parent was squash-merged keeps
+# the parent's commits and their failing verdicts - GitHub lists 250 at most, and
+# a read that fails says nothing.
 review_rounds() {
   ROUNDS=""
   UNKNOWN=""
-  t_ev=$(gh api --paginate "repos/$REPO/issues/$PR/timeline?per_page=100" --jq '.[] | select(.event == "head_ref_force_pushed") | .event' 2>/dev/null) \
+  t_ev=$(gh api --paginate "repos/$REPO/issues/$PR/timeline?per_page=100" --jq '.[] | select(.event == "head_ref_force_pushed" or .event == "base_ref_changed") | .event' 2>/dev/null) \
     || { UNKNOWN="its timeline could not be read"; return 0; }
-  [ -z "$t_ev" ] || { UNKNOWN="it was force-pushed, which takes commits and their verdicts out of its list"; return 0; }
+  case "$t_ev" in
+    *head_ref_force_pushed*) UNKNOWN="it was force-pushed, which takes commits and their verdicts out of its list"; return 0 ;;
+    *base_ref_changed*) UNKNOWN="its base was changed, which can bring another pull request's commits and verdicts into its list"; return 0 ;;
+  esac
   t_n=$(gh api "repos/$REPO/pulls/$PR" --jq .commits 2>/dev/null || true)
   case "$t_n" in ''|*[!0-9]*) UNKNOWN="its commit count could not be read"; return 0 ;; esac
   [ "$t_n" -le 250 ] || { UNKNOWN="it has $t_n commits, more than GitHub lists"; return 0; }
@@ -578,6 +597,13 @@ review_rounds() {
   ROUNDS=$t_f
 }
 
+# A minimum that left scripts/harness/ out as a norma upgrade holds only where
+# that can be told; anywhere else the merge recomputes it as deep.
+upgrade_note() {
+  [ -n "$T_UPGRADE" ] && [ "$MIN" != deep ] || return 0
+  say "scripts/harness/ counted as a norma upgrade, identical to the norma installed here - a merge run from a checkout not at ${1%"${1#???????}"}, or without that norma, recomputes the minimum as deep and refuses this tier; tier=deep avoids that" >&2
+}
+
 if [ -n "$TIERING" ]; then
   h=$(field "$PR" "$REPO" headRefOid 2>/dev/null || true)
   case "$h" in ''|*[!0-9a-f]*) fail "could not read the head commit of $REPO#$PR" ;; esac
@@ -590,6 +616,7 @@ if [ -n "$TIERING" ]; then
   fi
   echo "$MIN"
   printf '%s\n' "$WHY" | while IFS= read -r t_r; do say "$MIN: $t_r" >&2; done
+  upgrade_note "$h"
   [ "$HARNESS_REVIEW_TIERS" = on ] \
     || say "HARNESS_REVIEW_TIERS is not on in config.sh on the default branch - land holds no verdict to this minimum" >&2
   exit 0
@@ -613,6 +640,7 @@ if [ -n "$REVIEWING" ]; then
     min_tier "$h" floor
     [ "$(tier_rank "$TIER")" -ge "$(tier_rank "$MIN")" ] \
       || fail "tier=$TIER is below the minimum for $REPO#$PR, $MIN: $(printf '%s\n' "$WHY" | paste -sd';' - | sed 's/;/; /g') - no verdict posted. Review it at $MIN or above, and post it with tier=$MIN"
+    [ "$TIER" = deep ] || upgrade_note "$h"
     # The round is counted, not declared: this posting is the one after the
     # failing ones already on the pull request's commits.
     review_rounds
@@ -903,6 +931,16 @@ while :; do
   if [ -n "$AGENT_LANDS" ]; then
     r=$(owner_review "$PR" "$REPO")
     [ -z "$r" ] || fail "$REPO#$PR is the owner's to land: $r - nothing merged. The owner lands it with scripts/harness/land --owner $PR${CO_PR:+ $CO_REPO#$CO_PR}"
+    # A failing round posted while CI ran can spend the budget: count again too.
+    if [ "$HARNESS_REVIEW_TIERS" = on ]; then
+      review_rounds
+      if [ -z "$ROUNDS" ]; then
+        r="its review rounds cannot be counted - $UNKNOWN"
+      elif [ "$ROUNDS" -ge "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
+        r="its review did not converge - $ROUNDS failing norma/review rounds, the budget is $HARNESS_REVIEW_MAX_ROUNDS"
+      fi
+      [ -z "$r" ] || fail "$REPO#$PR is the owner's to land: $r - nothing merged. The owner lands it with scripts/harness/land --owner $PR${CO_PR:+ $CO_REPO#$CO_PR}"
+    fi
   fi
   if merge_pinned "$PR" "$REPO" "$HEAD" "$HARNESS_LAND_METHOD"; then break; fi
   behind || fail "GitHub refused to merge $REPO#$PR - nothing merged"
