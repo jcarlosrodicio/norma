@@ -324,9 +324,9 @@ norma ships: the CI configuration is the project's, in whatever system it uses.
   the default branch with its history (on GitHub Actions, `fetch-depth: 0` on
   the checkout). The change set is computed against the authority commit, which
   needs the merge base to be there. Without the fetch there is no authority
-  commit and the run falls back to the full suite, `FULL no_base` - slower,
-  never weaker. A default branch named other than `main` or `master` is found
-  through `origin/HEAD`: `git remote set-head origin <name>`, or
+  commit, and `--changed` refuses (exit 2) rather than guess - a CI step that
+  cannot fetch runs `--full`. A default branch named other than `main` or
+  `master` is found through `origin/HEAD`: `git remote set-head origin <name>`, or
   `git remote set-head origin --auto`.
 - **On every push to the default branch, run `--full`**, and on a schedule - a
   nightly full run. A selection is only as good as the selector's mapping, and a
@@ -354,6 +354,8 @@ widens the set, and CI has no untracked files. Both runs record their `base` and
 | No test target named | 2 | Naming the selection is part of the step: a reviewer must be able to judge whether the subset was right. |
 | *(new in 0.29.0)* A target that is empty, starts with `-`, holds a control character or a newline, or is `FULL` | 2 | A target is a target. `--passWithNoTests` is an option that passes everything, a newline would forge a line in the stamp, and `--full` is how to ask for the full suite. An unknown `-x` option is a usage error for the same reason. |
 | `--docs-only` with a path that needs tests in the change | 2 | The mode exists for documentation. Code, `scripts/harness/**`, `.githooks/**`, `config.sh` and anything matching `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` need tests; *(new in 0.29.0)* the harness and the trigger lists used to pass. The refusal lists the paths and points at named targets or `--full`. |
+| *(new in 0.29.0)* `--changed` with no authority commit | 2 | There is no change set, and nothing is enabled: a working tree's selector cannot switch itself on. Fetch the default branch, or name the tests. |
+| *(new in 0.29.0)* `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` not one literal, double-quoted line | 2 | The hook reads them with `sed`; a value that evaluates to something else would be read two ways. In the default branch's `config.sh`, `--full` still runs, to verify the fix. |
 | *(new in 0.29.0)* `--changed` with no selector enabled | 2 | Only a `harness_select` on the default branch enables it: a change cannot switch on what narrows its own run. Name the tests meanwhile. |
 | *(new in 0.29.0)* `--changed` with nothing changed against the authority commit | 2 | Nothing to verify, so nothing to vouch for. |
 | *(new in 0.29.0)* `--files` with no authority commit | 2 | There is no change set without a base. Fetch the default branch; if it has another name, `git remote set-head origin <name>`. |
@@ -374,8 +376,16 @@ stages its documentation before `--docs-only`, or verifies with targets.
 *(New in 0.29.0)* A selection that cannot be trusted is not refused: it **falls
 back to the full suite**, printed (`harness: the selection falls back to the full
 suite: FULL <reason>`) and recorded as `mode=full` with that reason - a full
-trigger path, `no_base`, `git_error`, `selector_failed`, `selector_empty`,
-`selector_invalid`, `selector_missing`, or the selector's own `FULL <reason>`. A
+trigger path, `git_error`, `trust_error`, `selector_failed`, `selector_empty`,
+`selector_invalid`, `selector_missing`, or the selector's own `FULL <reason>`.
+
+A **trust error** - the default branch's `config.sh` could not be evaluated in
+the trusted read's empty directory - is recorded distinctly: `selection=FULL
+trust_error` in the stamp and `trust=error` in the event, never the `FULL --full`
+of a full suite somebody asked for. It is a limit, not a permission: nothing in
+norma - the hook, `land`, the review tiers - reads `mode=full` as a reason to
+land or to review less, so a full run after a trust error grants nothing a
+requested `--full` would not. A
 full suite that fails is a failed run. The rules are in "The selector", in
 [`01-architecture.md`](01-architecture.md).
 

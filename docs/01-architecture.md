@@ -346,24 +346,52 @@ answer and records it. Which tests a change needs is the selector's call; norma
 computes no dependency graph.
 
 **Trusted configuration.** A change must not be able to narrow its own run, so
-what enables the selector, and the lists that force the full suite, are read from
-the **authority commit** - the one the stamp records as `base`, found by
-`floor_base` - before the working tree's `config.sh` is sourced:
-`git show <authority>:scripts/harness/config.sh`, evaluated in
-`env -i PATH="$PATH" sh`, so it inherits nothing from the caller's environment,
-with its lists expanded under `set -f`, so `*.lock` stays a pattern and does not
-glob against the working tree.
+what enables the selector, and the lists that raise the bar, are read from the
+**authority commit** - the one the stamp records as `base`, found by
+`floor_base` - before the working tree's `config.sh` is sourced.
 
-- **Enabled** means the trusted `config.sh` defines `harness_select`. Defining it
-  in a change does nothing until that change is on the default branch; removing it
-  in a change touches `config.sh`, which runs the full suite. With no authority
-  commit, the working tree's config decides, and a selection then falls to
-  `FULL no_base` anyway.
-- **`HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` are trusted ∪ working tree.**
-  An entry removed in a change still triggers, and one added in it triggers too.
-- **The function that runs is the working tree's.** Files `config.sh` sources are
-  read from the working tree, even by the trusted read: list them in
-  `HARNESS_SELECT_PATHS`.
+- **The lists are literal.** `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` and
+  `HARNESS_SELECT_PATHS` are each one double-quoted line, `NAME="a b c"`, read with
+  `sed` - by the gate and by the hook alike, so the two cannot read one list two
+  ways - and expanded under `set -f`, so `*.lock` stays a pattern. A list whose
+  evaluated value differs from its literal one (`HARNESS_FULL_PATHS="$LOCKS"`, a
+  second assignment) is refused, exit 2, naming it. In the working tree always; in
+  the authority except under `--full`, which narrows nothing and is how the change
+  that fixes it gets verified.
+- **The lists are trusted ∪ working tree**, all three. An entry removed in a change
+  still counts, one added in it counts too; the working tree's `config.sh` is
+  sourced with them unset, so nothing the caller exported reaches them.
+- **Enabled** means the authority's `config.sh` defines `harness_select`, and only
+  an authority can say so. Finding out means evaluating it, which happens in a
+  shell of its own: `env -i` with a fixed `PATH=/usr/bin:/bin`, so nothing the
+  caller exported reaches it, in an **empty temporary directory**, so a file it
+  sources by a relative path is not there - the branch's copy of it is never read.
+  Defining `harness_select` in a change does nothing until the change is on the
+  default branch; removing it touches `config.sh`, which runs the full suite. With
+  no authority commit nothing is enabled: `--changed` refuses and a named run runs
+  what was named.
+- **Fail closed.** That shell prints what it found and a last line saying it got
+  that far. Anything short of it - an `exit`, `set -u` meeting an unset name, a
+  sourced file that is missing - is a **trust error**, recorded as `trust=error`.
+  A trust error narrows nothing: a change that needs tests runs the full suite as
+  `FULL trust_error`, named run or `--changed`; the mandatory triggers and the
+  docs-only rule are still judged, from the literal lists. So **`config.sh`'s top
+  level must be self-contained**: a function may source a file when it is called,
+  and then reads the working tree's copy - list it in `HARNESS_SELECT_PATHS` - but
+  a `config.sh` that sources a file at its top level gets the full suite from
+  `--changed`.
+- **Decided before `config.sh` is sourced.** `config.sh` runs in the gate's shell
+  and can redefine any function in it - `grep`, `git`, the gate's own. So T0, the
+  change set, the verdict on it (a trigger, nothing that needs tests, or a
+  question for the selector) and the `--docs-only` judgement are reached before
+  it is sourced, and held read-only: assigning one fails the run, with no
+  stamp - exit 1 under bash 3.2 too, `/bin/sh` on macOS, whose exit trap sees
+  a status of 0 after a fatal error and would otherwise pass it on. What it can
+  still do - when its gates run,
+  as at any time since 0.28.0 - is replace what runs after that, the T1 check
+  included: config.sh is the project's code, and CI's full run is what holds
+  against a hostile one.
+- **The selector that runs is the working tree's.**
 
 **The change set** is one function, `change_set`, and `verify --files` prints it:
 
@@ -394,8 +422,9 @@ cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
 **`verify --changed`, in order:**
 
 1. Not enabled: refused, exit 2.
-2. The change set. Empty: refused, exit 2 - nothing to verify. No authority
-   commit: `FULL no_base`; a git error: `FULL git_error`.
+2. No authority commit: refused, exit 2 - there is no change set and nothing is
+   enabled. The change set empty: refused, exit 2 - nothing to verify. A git
+   error: `FULL git_error`.
 3. **Full triggers, before anything can narrow the run.** A changed path under
    `scripts/harness/` or `.githooks/`, or matching `HARNESS_FULL_PATHS` or
    `HARNESS_SELECT_PATHS`: `FULL <that path>`.
@@ -409,7 +438,9 @@ cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
    - a line that is empty, starts with `-`, holds a control character, or a
      `FULL` that is not alone or has no reason: `FULL selector_invalid`;
    - `FULL <reason>`, alone: `FULL <reason>`;
-   - enabled by the authority and not defined here: `FULL selector_missing`.
+   - enabled by the authority and not defined here: `FULL selector_missing`;
+   - the authority's `config.sh` could not be evaluated: `FULL trust_error`,
+     before the selector is asked.
 6. The gates, then the targets - one argument per line of the answer - or the full
    suite. Every fallback is printed (`harness: the selection falls back to the
    full suite: FULL <reason>`) and recorded as `mode=full`,
@@ -428,7 +459,8 @@ named targets run alone.
 
 **Recorded.** The verify event gains `source` (`named`, `changed`, `full`,
 `docs-only`), `named` and `computed` (counts, or `FULL`), `full_reason`, `trust`
-(`authority`, or `worktree` when there is no authority commit) and
+(`authority`; `worktree` when there is no authority commit; `error` after a trust
+error) and
 `policy=same|changed`; `base` and `tree` were already there. A selection ends with
 `harness: a selection of N targets against <base>, not the full suite` - "passed"
 is never said of a check that did not run.
@@ -517,8 +549,10 @@ gate's `--docs-only` and `--changed` judge (see "The selector" above): a
 `HARNESS_CODE_PATHS` prefix, `scripts/harness/**`, `.githooks/**`, or a
 `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern. The hook never sources
 `config.sh` for this: it extracts each list's literal one-line assignment with
-`sed`, from the working tree and from the stamp's `base` commit, and expands the
-patterns under `set -f`. The content rule cannot catch this on its own - a
+`sed` - all three lists, `HARNESS_CODE_PATHS` included - from the working tree
+and from the stamp's `base` commit together, and expands the patterns under
+`set -f`. A branch that narrows its own code paths cannot then commit code under
+a docs-only stamp. The content rule cannot catch this on its own - a
 docs-only run with something staged judges only what is staged, while its tree
 holds the whole working copy, so code edited before it would otherwise match.
 

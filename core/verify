@@ -166,9 +166,9 @@ probe_clock() {
 # them is:
 #
 #   1. It cannot change what the gate decides. The status the trap fires with is
-#      the status the shell exits with - nothing below calls exit - and every
-#      command is guarded, so a broken or missing `run` costs a record, never a
-#      verification.
+#      the status the shell exits with - on_exit only ever turns a 0 the gate did
+#      not choose into a failure - and every command is guarded, so a broken or
+#      missing `run` costs a record, never a verification.
 #   2. It reaches no network. The gate has to keep working with the machine
 #      offline; evidence that needs a server is evidence the gate cannot collect.
 #   3. It is a no-op without a run context, which `scripts/harness/run event`
@@ -236,13 +236,21 @@ record_outcome() {
 VERIFY_TMP_INDEX=""
 VERIFY_TMP_MOVED=""
 VERIFY_DRAFT=""
+VERIFY_EXIT_OK=""
 on_exit() {
   rc=$?
+  # bash 3.2 - /bin/sh on macOS - fires this trap with a status of 0 when the
+  # shell dies of a fatal error: config.sh assigning a name the gate made
+  # read-only, a `${name?}` with the name unset. A 0 the gate did not choose with
+  # exit_ok is a failure, or CI would read a run that never finished as a pass.
+  [ "$rc" -ne 0 ] || [ -n "$VERIFY_EXIT_OK" ] || rc=1
   [ -z "$VERIFY_TMP_INDEX" ] || rm -f "$VERIFY_TMP_INDEX" "$VERIFY_TMP_INDEX.lock"
   [ -z "$VERIFY_TMP_MOVED" ] || rm -f "$VERIFY_TMP_MOVED"
   [ -z "$VERIFY_DRAFT" ] || rm -f "$VERIFY_DRAFT"
   record_outcome
+  exit "$rc"
 }
+exit_ok() { VERIFY_EXIT_OK=1; exit 0; }
 
 # Armed only once the gate is about to do real work, so the refusals above it -
 # no target named, no config, --docs-only over code - record nothing. Those are
@@ -442,80 +450,141 @@ path_regex() {
   set +f
 }
 
+[ $# -eq 0 ] && usage
+
+# The stamp names the tree it verified, and only git can say which tree that is.
+# Without a checkout there is nothing to name, so there is nothing to record.
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
+  echo "harness: $ROOT is not a git checkout - the stamp names the tree it verified, and only git can compute one" >&2
+  exit 2
+fi
+
 if [ ! -r "$CONFIG" ]; then
   echo "harness: missing $CONFIG - run 'norma install' or 'norma doctor'" >&2
   exit 2
 fi
+
+# Why a string is not a test target, or nothing (status 1) when it is one. A
+# target that starts with '-' is an option to the runner - `--passWithNoTests` is
+# a "target" that passes everything - a control character, a newline above all,
+# would forge lines in the stamp, and FULL is what --full is for.
+bad_target() {
+  case $1 in
+    '') echo "it is empty" ;;
+    -*) echo "it starts with '-', so a runner would read it as an option" ;;
+    FULL|'FULL '*) echo "FULL is not a target - --full runs the full suite" ;;
+    *[[:cntrl:]]*) echo "it holds a control character" ;;
+    *) return 1 ;;
+  esac
+}
+
+# The arguments, judged before anything starts: a refusal here leaves the stamp
+# as it was. There is no --base: the change set is computed against the
+# authority commit, and an argument the agent chooses could narrow it.
+case $1 in
+  --files|--changed) [ $# -eq 1 ] || usage ;;
+  --full|--docs-only|--floor) ;;
+  -*) usage ;;
+  *)
+    for vt_target in "$@"; do
+      if vt_why=$(bad_target "$vt_target"); then
+        printf "harness: '%s' is not a test target - %s.\n" "$vt_target" "$vt_why" >&2
+        exit 2
+      fi
+    done ;;
+esac
 
 # ------------------------------------------------- the trusted configuration ----
 # A setting that reduces work is read from a source the change cannot edit: the
 # config.sh of the authority commit - where this branch left the default one,
 # found as the floor guard finds it. No argument can name another.
 #
-# It is read in a shell of its own, with an empty environment, BEFORE the working
-# tree's config.sh is sourced into this one: sourced here, a variable the
-# authority leaves unset would read as whatever the working tree set. That shell
-# prints the lists asked for, flattened to one line with globbing off - `*.lock` is
-# a pattern, not the lock files in the current directory - and whether it defines
-# harness_select. Its output is all that crosses back.
+# The lists that raise the bar - HARNESS_CODE_PATHS, HARNESS_FULL_PATHS,
+# HARNESS_SELECT_PATHS - are read as the hook reads them: each one's literal,
+# double-quoted, one-line assignment, extracted with sed and never run. Whether
+# a selector is enabled needs config.sh evaluated, and that happens in a shell of
+# its own: an empty environment and a fixed PATH (nothing the caller exported
+# reaches it), in an empty temporary directory (a file the authority sources by
+# a relative path is not there, so the branch's copy of it is never read). That
+# shell evaluates config.sh, prints what it found and a last line saying it got
+# that far. Anything short of that last line - an `exit`, `set -u` meeting an
+# unset name, a sourced file that is missing - is a trust error, and a trust
+# error narrows nothing: a selection it would have decided runs the full suite.
 #
 # The authority is refs, not cryptography: locally an agent can move a ref or edit
 # this file. What holds against that is CI's full run on a checkout it does not
 # control.
+#
+# One literal list, flattened: printf-free word splitting with globbing off, so
+# `*.lock` stays a pattern.
+literal() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" | tr '\n' ' '; }
+flat() { set -f; set -- $1; set +f; printf '%s\n' "$*"; }
+
 VERIFY_AUTH=$(floor_base 2>/dev/null) || VERIFY_AUTH=""
 VERIFY_TRUST=worktree
 VERIFY_TRUSTED=""
+VERIFY_AUTH_CONF=""
 if [ -n "$VERIFY_AUTH" ]; then
   VERIFY_TRUST=authority
-  if vt_conf=$(git show "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null); then
-    VERIFY_TRUSTED=$(printf '%s\n' "$vt_conf" | env -i PATH="$PATH" sh -c '
-      conf=$(cat)
-      eval "$conf" </dev/null >/dev/null 2>&1
-      set -f
-      printf "full=%s\n" "$(printf "%s " ${HARNESS_FULL_PATHS-})"
-      printf "select=%s\n" "$(printf "%s " ${HARNESS_SELECT_PATHS-})"
-      case $(command -v harness_select 2>/dev/null || :) in
-        harness_select) echo selector=yes ;;
-        *) echo selector=no ;;
-      esac' 2>/dev/null) || :
+  if git cat-file -e "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null; then
+    if VERIFY_AUTH_CONF=$(git show "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null) && vt_dir=$(mktemp -d 2>/dev/null); then
+      VERIFY_TRUSTED=$(printf '%s\n' "$VERIFY_AUTH_CONF" | (cd "$vt_dir" && env -i PATH=/usr/bin:/bin sh -c '
+        conf=$(cat)
+        eval "$conf" </dev/null >/dev/null 2>&1
+        set -f
+        printf "code=%s\n" "$(printf "%s " ${HARNESS_CODE_PATHS-})"
+        printf "full=%s\n" "$(printf "%s " ${HARNESS_FULL_PATHS-})"
+        printf "select=%s\n" "$(printf "%s " ${HARNESS_SELECT_PATHS-})"
+        case $(command -v harness_select 2>/dev/null || :) in
+          harness_select) echo selector=yes ;;
+          *) echo selector=no ;;
+        esac
+        echo end=ok') 2>/dev/null) || :
+      rm -rf "$vt_dir"
+    fi
+    case $VERIFY_TRUSTED in *end=ok) ;; *) VERIFY_TRUST=error; VERIFY_TRUSTED="" ;; esac
   fi
 fi
 trusted() { printf '%s\n' "$VERIFY_TRUSTED" | sed -n "s/^$1=//p"; }
 
-. "$CONFIG"
-
-for required in harness_gates harness_test_selected harness_test_all; do
-  if ! command -v "$required" >/dev/null 2>&1; then
-    echo "harness: $CONFIG does not define $required()" >&2
-    exit 2
-  fi
-done
-if [ -z "${HARNESS_CODE_PATHS:-}" ]; then
-  echo "harness: $CONFIG does not set HARNESS_CODE_PATHS" >&2
-  exit 2
+# A list whose literal reading and evaluated reading differ is read one way by
+# the hook and another by whatever evaluates it, so one of them vouches for what
+# the other would refuse: `HARNESS_FULL_PATHS="$LOCKS"` is the pattern `$LOCKS`
+# to sed. Named here, refused once the run's kind is known.
+VERIFY_AUTH_NONLITERAL=""
+if [ "$VERIFY_TRUST" = authority ]; then
+  for vt_pair in code:HARNESS_CODE_PATHS full:HARNESS_FULL_PATHS select:HARNESS_SELECT_PATHS; do
+    vt_name=${vt_pair#*:}
+    if [ "$(flat "$(printf '%s\n' "$VERIFY_AUTH_CONF" | literal "$vt_name")")" != "$(flat "$(trusted "${vt_pair%%:*}")")" ]; then
+      VERIFY_AUTH_NONLITERAL="$VERIFY_AUTH_NONLITERAL $vt_name"
+    fi
+  done
 fi
 
-# The lists, combined in the conservative direction: a longer HARNESS_FULL_PATHS
-# or HARNESS_SELECT_PATHS verifies more, so the working tree may add to the
-# trusted one and never take from it. Whether a selector is enabled is the
-# authority's word alone - a change cannot switch one on to narrow its own run.
-# With no authority at all the working tree is all there is, and nothing is
-# narrowed on that reading: the selection falls back to the full suite.
-VERIFY_FULL_PATHS="$(trusted full) ${HARNESS_FULL_PATHS-}"
-VERIFY_SELECT_PATHS="$(trusted select) ${HARNESS_SELECT_PATHS-}"
-case $(command -v harness_select 2>/dev/null || :) in
-  harness_select) VERIFY_HAS_SELECTOR=yes ;;
-  *) VERIFY_HAS_SELECTOR=no ;;
+# The lists, combined in the conservative direction: the authority's literal
+# lists and the working tree's, read the same way - before the working tree's
+# config.sh is sourced, so nothing it defines can bear on them. The working tree
+# may add to a list and never take from it. Whether a selector is enabled is the
+# authority's word alone, and only an authority can give it: with none, nothing
+# is enabled, so no change can switch on what narrows its own run.
+vt_list() {
+  flat "$(printf '%s\n' "$VERIFY_AUTH_CONF" | literal "$1") $(literal "$1" < "$CONFIG")"
+}
+VERIFY_CODE_PATHS=$(vt_list HARNESS_CODE_PATHS)
+VERIFY_FULL_PATHS=$(vt_list HARNESS_FULL_PATHS)
+VERIFY_SELECT_PATHS=$(vt_list HARNESS_SELECT_PATHS)
+case $VERIFY_TRUST in
+  authority) VERIFY_ENABLED=$(trusted selector); [ "$VERIFY_ENABLED" = yes ] || VERIFY_ENABLED=no ;;
+  error) VERIFY_ENABLED=unknown ;;
+  *) VERIFY_ENABLED=no ;;
 esac
-if [ "$VERIFY_TRUST" = authority ]; then VERIFY_ENABLED=$(trusted selector); else VERIFY_ENABLED=$VERIFY_HAS_SELECTOR; fi
-[ "$VERIFY_ENABLED" = yes ] || VERIFY_ENABLED=no
 
 # HARNESS_CODE_PATHS as a regex. An entry is a directory prefix or an exact file.
 # Matching only the prefix left code at the repository root invisible - a Go
 # main.go, a compose file - so a change that could take the whole thing down
 # passed as documentation. Every regex metacharacter is escaped: these are paths,
 # not patterns, and a project can legitimately have a '+' or a '[' in one.
-VERIFY_CODE_RE=$(printf '%s\n' $HARNESS_CODE_PATHS | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -)
+VERIFY_CODE_RE=$(set -f; printf '%s\n' $VERIFY_CODE_PATHS | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -)
 
 # The verification mechanisms: a change to either changes the gate itself, so it
 # runs the full suite, whatever the project lists.
@@ -526,7 +595,10 @@ VERIFY_MECHANISMS="scripts/harness/** .githooks/**"
 # ignoring case, as `land` matches: on a case-insensitive checkout,
 # `.Githooks/pre-commit` is the hook. Both answer 1 only when grep could not read
 # the pattern; no match is not an error.
-code_names() { grep -E "^($VERIFY_CODE_RE)(/|\$)" || [ $? -eq 1 ]; }
+code_names() {
+  [ -n "$VERIFY_CODE_RE" ] || { cat >/dev/null; return 0; }
+  grep -E "^($VERIFY_CODE_RE)(/|\$)" || [ $? -eq 1 ]
+}
 full_triggers() { grep -Ei "^($(path_regex "$VERIFY_MECHANISMS $VERIFY_SELECT_PATHS $VERIFY_FULL_PATHS"))\$" || [ $? -eq 1 ]; }
 
 # The verification-relevant names on stdin: code, or a full trigger. The one
@@ -547,51 +619,6 @@ patterns_readable() {
   echo "  Fix it in config.sh - and on the default branch, if that is where it is." >&2
   exit 2
 }
-
-# Why a string is not a test target, or nothing (status 1) when it is one. A
-# target that starts with '-' is an option to the runner - `--passWithNoTests` is
-# a "target" that passes everything - a control character, a newline above all,
-# would forge lines in the stamp, and FULL is what --full is for.
-bad_target() {
-  case $1 in
-    '') echo "it is empty" ;;
-    -*) echo "it starts with '-', so a runner would read it as an option" ;;
-    FULL|'FULL '*) echo "FULL is not a target - --full runs the full suite" ;;
-    *[[:cntrl:]]*) echo "it holds a control character" ;;
-    *) return 1 ;;
-  esac
-}
-
-[ $# -eq 0 ] && usage
-
-# The stamp names the tree it verified, and only git can say which tree that is.
-# Without a checkout there is nothing to name, so there is nothing to record.
-if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
-  echo "harness: $ROOT is not a git checkout - the stamp names the tree it verified, and only git can compute one" >&2
-  exit 2
-fi
-
-# The guard on its own, for the reviewer: no tests, no stamp, no record. It
-# leaves an existing stamp alone - `land` runs it.
-if [ "$1" = "--floor" ]; then
-  floor_report && exit 0 || exit $?
-fi
-
-# The arguments, judged before anything starts: a refusal here leaves the stamp
-# as it was. There is no --base: the change set is computed against the
-# authority commit, and an argument the agent chooses could narrow it.
-case $1 in
-  --files|--changed) [ $# -eq 1 ] || usage ;;
-  --full|--docs-only) ;;
-  -*) usage ;;
-  *)
-    for vt_target in "$@"; do
-      if vt_why=$(bad_target "$vt_target"); then
-        printf "harness: '%s' is not a test target - %s.\n" "$vt_target" "$vt_why" >&2
-        exit 2
-      fi
-    done ;;
-esac
 
 # Every global from here on is prefixed: config.sh is sourced into this shell,
 # and its gates and tests run in it, so a plain BRANCH or TREE is a name a
@@ -718,6 +745,205 @@ measure_t0() {
   [ -n "$RECORD_MODE" ] || start_run "$1" "$2"
   identity_failed
 }
+# The change set, exactly: every path that differs between the authority commit
+# and the tree about to be verified - committed, staged, unstaged and untracked
+# alike, a submodule's moved pointer included - one `<status><TAB><path>` line
+# each. A rename is a delete and an add, so both names are there; a special name
+# is in git's C quoting. What `--files` prints, and what harness_select reads.
+change_set() {
+  git -c core.quotepath=true diff-tree -r --name-status --no-renames --ignore-submodules=none "$VERIFY_AUTH" "$VERIFY_T0"
+}
+
+# The names that differ between two trees, as the matchers read them: not
+# octal-escaped, and with the quotes git still puts around a name holding a quote,
+# a tab or a newline taken off, so a pattern sees the path.
+names_between() {
+  nb_names=$(git -c core.quotepath=false diff-tree -r --name-only --no-renames --ignore-submodules=none "$1" "$2") || return 1
+  [ -z "$nb_names" ] || printf '%s\n' "$nb_names" | sed 's/^"//; s/"$//'
+}
+
+# Sets VERIFY_CS and VERIFY_CS_STATE: ok, empty or git_error. Needs T0 and the
+# authority commit.
+prepare_change_set() {
+  VERIFY_CS=""
+  VERIFY_CS_STATE=ok
+  if ! VERIFY_CS=$(change_set 2>/dev/null); then VERIFY_CS_STATE=git_error; return 0; fi
+  [ -n "$VERIFY_CS" ] || VERIFY_CS_STATE=empty
+}
+
+
+# ------------------------------------------------- decided before config.sh ----
+# config.sh is sourced into this shell, so it can redefine any function and set
+# any variable. What decides how far a run may narrow is therefore decided here,
+# before it is sourced, and frozen: the tree to verify (T0), the change set, and
+# the verdict on it - a mandatory trigger, nothing that needs tests, or a
+# question for the selector.
+case $1 in
+  --floor) ;;
+  --files)
+    if [ -z "$VERIFY_AUTH" ]; then
+      echo "harness: --files - no authority commit: no default branch (origin/HEAD, origin/main," >&2
+      echo "  origin/master, main, master) shares history with HEAD. Fetch the default branch; if" >&2
+      echo "  it has another name: git remote set-head origin <name>." >&2
+      exit 2
+    fi ;;
+  --changed)
+    if [ -z "$VERIFY_AUTH" ]; then
+      echo "harness: --changed - no authority commit: no default branch (origin/HEAD, origin/main," >&2
+      echo "  origin/master, main, master) shares history with HEAD, so there is no change set and" >&2
+      echo "  no selector is enabled. Fetch the default branch (in CI: its history too); if it has" >&2
+      echo "  another name: git remote set-head origin <name>. Meanwhile name the tests:" >&2
+      echo "  scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi
+    if [ "$VERIFY_ENABLED" = no ]; then
+      echo "harness: --changed needs a selector, and none is enabled: define harness_select in" >&2
+      echo "  scripts/harness/config.sh. It takes effect once it is on the default branch - a change" >&2
+      echo "  cannot switch on what narrows its own run. Meanwhile name the tests:" >&2
+      echo "  scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi ;;
+esac
+
+# T0, for every run that may record. A failure here is a run that started and
+# failed: no stamp, and the reason recorded.
+case $1 in
+  --floor) ;;
+  --files) arm_cleanup; tree_of_worktree || identity_failed; VERIFY_T0=$VERIFY_TREE ;;
+  --full) measure_t0 full --full ;;
+  --docs-only) measure_t0 docs-only docs-only ;;
+  --changed) measure_t0 changed --changed ;;
+  *) measure_t0 selected "$*" ;;
+esac
+
+# Only the change set, for a selector in another language, for CI and for
+# `land --tier`. No gates, no tests, no record - and the stamp is left alone.
+if [ "$1" = "--files" ]; then
+  change_set || { echo "harness: --files - git could not compute the change set" >&2; exit 2; }
+  exit_ok
+fi
+
+# A change that needs no tests cannot name the tests involved in it, so the gate
+# would be unpassable for documentation. This mode runs the static gates and
+# refuses the moment it sees a path that needs tests: code, a full trigger - the
+# harness, the hook, HARNESS_FULL_PATHS, HARNESS_SELECT_PATHS.
+#
+# It judges the commit being prepared. With something staged, that IS the change
+# about to land, so an unrelated dirty tree - another session's work in progress,
+# say - does not block a documentation commit. With nothing staged there is no
+# commit yet, so it judges the whole change: the change set, from the authority to
+# the tree being verified - or from HEAD when there is no authority. A
+# submodule's moved pointer counts either way.
+if [ "$1" = "--docs-only" ]; then
+  patterns_readable
+  if git diff --cached --quiet --ignore-submodules=none; then
+    if [ -n "$VERIFY_AUTH" ]; then VT_FROM=$VERIFY_AUTH
+    else VT_FROM=$(git rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null) || VT_FROM=$(git hash-object -t tree /dev/null)
+    fi
+    VT_CHANGED=$(names_between "$VT_FROM" "$VERIFY_T0") || { echo "harness: --docs-only - git could not list the change" >&2; exit 2; }
+  else
+    VT_CHANGED=$(git -c core.quotepath=false diff --cached --name-only --no-renames --ignore-submodules=none | sed 's/^"//; s/"$//')
+  fi
+  VT_RELEVANT=$(printf '%s\n' "$VT_CHANGED" | relevant_names) || { echo "harness: --docs-only - the paths could not be matched" >&2; exit 2; }
+  if [ -n "$VT_RELEVANT" ]; then
+    printf 'harness: --docs-only refused. These files are code, or need the tests to run:\n' >&2
+    printf '%s\n' "$VT_RELEVANT" | sed 's/^/  /' >&2
+    printf '\nName the tests that touch them instead:\n  scripts/harness/verify <test target>...\n' >&2
+    printf 'The harness, the hook, config.sh and HARNESS_FULL_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
+    exit 2
+  fi
+fi
+
+# The verdict on the change, for --changed and for a named run while a selector
+# is enabled (or may be: a trust error). In this order: the mandatory full
+# triggers, before anything can narrow the run; then nothing that needs tests;
+# then a trust error, which narrows nothing; only then the selector, after
+# config.sh is sourced. VERIFY_TRIGGER is the reason the full suite runs, or
+# empty; VERIFY_NEEDS is `tests` when the selector is to be asked, `none` when
+# nothing in the change needs tests.
+VERIFY_CS=""
+VERIFY_CS_STATE=""
+VERIFY_TRIGGER=""
+VERIFY_NEEDS=""
+VERIFY_SELECTING=no
+if [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; }; then
+  VERIFY_SELECTING=yes
+  patterns_readable
+  prepare_change_set
+  if [ "$1" = "--changed" ] && [ "$VERIFY_CS_STATE" = empty ]; then
+    echo "harness: --changed - nothing differs from $(printf '%.7s' "$VERIFY_AUTH"), the default branch's: nothing to verify." >&2
+    exit 2
+  fi
+  case $VERIFY_CS_STATE in
+    git_error) VERIFY_TRIGGER=git_error ;;
+    empty) VERIFY_NEEDS=none ;;
+    *)
+      if ! vt_names=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || ! vt_hit=$(printf '%s\n' "$vt_names" | full_triggers) \
+        || ! vt_code=$(printf '%s\n' "$vt_names" | code_names); then
+        VERIFY_TRIGGER=git_error
+      elif [ -n "$vt_hit" ]; then
+        VERIFY_TRIGGER=$(printf '%s\n' "$vt_hit" | head -n 1)
+      elif [ -z "$vt_code" ]; then
+        VERIFY_NEEDS=none
+      else
+        VERIFY_NEEDS=tests
+      fi ;;
+  esac
+  # A trust error decides nothing narrower than the full suite, whatever the
+  # trigger: the stamp says so, so it is never read as a --full somebody asked for.
+  if [ "$VERIFY_TRUST" = error ] && [ "$VERIFY_NEEDS" != none ]; then VERIFY_TRIGGER=trust_error; fi
+fi
+readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
+  VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING
+
+# Sourced with the policy lists unset: a value the caller exported is not the
+# project's, and would read differently here and in the hook.
+unset HARNESS_CODE_PATHS HARNESS_FULL_PATHS HARNESS_SELECT_PATHS
+. "$CONFIG"
+
+for required in harness_gates harness_test_selected harness_test_all; do
+  if ! command -v "$required" >/dev/null 2>&1; then
+    echo "harness: $CONFIG does not define $required()" >&2
+    exit 2
+  fi
+done
+if [ -z "${HARNESS_CODE_PATHS:-}" ]; then
+  echo "harness: $CONFIG does not set HARNESS_CODE_PATHS" >&2
+  exit 2
+fi
+
+# The guard on its own, for the reviewer: no tests, no stamp, no record. It
+# leaves an existing stamp alone - `land` runs it.
+if [ "$1" = "--floor" ]; then
+  floor_report && exit_ok || exit $?
+fi
+
+# The lists the hook reads with sed must say, evaluated, what they say literally.
+# In the working tree that is refused outright: the change can fix it. In the
+# authority it is refused too, except for --full, which narrows nothing - and is
+# the one way to verify the change that fixes it.
+vt_nonliteral=""
+for vt_name in HARNESS_CODE_PATHS HARNESS_FULL_PATHS HARNESS_SELECT_PATHS; do
+  eval "vt_value=\${$vt_name-}"
+  [ "$(flat "$vt_value")" = "$(flat "$(literal "$vt_name" < "$CONFIG")")" ] || vt_nonliteral="$vt_nonliteral $vt_name"
+done
+if [ -n "$vt_nonliteral" ]; then
+  echo "harness: config.sh sets${vt_nonliteral} to something other than its literal value." >&2
+  echo "  The hook reads these lists without running config.sh, so each must be one literal," >&2
+  echo "  double-quoted line - NAME=\"a b c\" - with no variable, command or second assignment." >&2
+  exit 2
+fi
+if [ -n "$VERIFY_AUTH_NONLITERAL" ] && [ "$1" != --full ]; then
+  echo "harness: the default branch's config.sh (at $(printf '%.7s' "$VERIFY_AUTH")) sets${VERIFY_AUTH_NONLITERAL} to something" >&2
+  echo "  other than its literal value, so the hook and the gate would read it differently." >&2
+  echo "  Make each one literal, double-quoted line and verify that change with --full." >&2
+  exit 2
+fi
+
+case $(command -v harness_select 2>/dev/null || :) in
+  harness_select) VERIFY_HAS_SELECTOR=yes ;;
+  *) VERIFY_HAS_SELECTOR=no ;;
+esac
 
 # Whether the policy that runs is the authority's. A change to config.sh is
 # verified by the gates and tests that change defines - which may be weaker than
@@ -745,80 +971,40 @@ begin() {
   policy
 }
 
-# The change set, exactly: every path that differs between the authority commit
-# and the tree about to be verified - committed, staged, unstaged and untracked
-# alike, a submodule's moved pointer included - one `<status><TAB><path>` line
-# each. A rename is a delete and an add, so both names are there; a special name
-# is in git's C quoting. What `--files` prints, and what harness_select reads.
-change_set() {
-  git -c core.quotepath=true diff-tree -r --name-status --no-renames --ignore-submodules=none "$VERIFY_AUTH" "$VERIFY_T0"
-}
 
-# The names that differ between two trees, as the matchers read them: not
-# octal-escaped, and with the quotes git still puts around a name holding a quote,
-# a tab or a newline taken off, so a pattern sees the path.
-names_between() {
-  nb_names=$(git -c core.quotepath=false diff-tree -r --name-only --no-renames --ignore-submodules=none "$1" "$2") || return 1
-  [ -z "$nb_names" ] || printf '%s\n' "$nb_names" | sed 's/^"//; s/"$//'
-}
-
-# Sets VERIFY_CS and VERIFY_CS_STATE: ok, empty, no_base or git_error. Needs T0.
-prepare_change_set() {
-  VERIFY_CS=""
-  VERIFY_CS_STATE=ok
-  if [ -z "$VERIFY_AUTH" ]; then VERIFY_CS_STATE=no_base; return 0; fi
-  if ! VERIFY_CS=$(change_set 2>/dev/null); then VERIFY_CS_STATE=git_error; return 0; fi
-  [ -n "$VERIFY_CS" ] || VERIFY_CS_STATE=empty
-}
-
-# What the change requires, in this order: the mandatory full triggers, before
-# anything can narrow the run; then nothing verification-relevant at all; only
-# then the project's selector. Sets VERIFY_FULL to a reason, VERIFY_COMPUTED to
-# the targets (one per line), or VERIFY_NOTHING to yes.
-compute_selection() {
-  VERIFY_FULL=""
-  VERIFY_COMPUTED=""
-  VERIFY_NOTHING=""
-  case $VERIFY_CS_STATE in
-    no_base|git_error) VERIFY_FULL=$VERIFY_CS_STATE; return 0 ;;
-    empty) VERIFY_NOTHING=yes; return 0 ;;
-  esac
-  cs_names=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || { VERIFY_FULL=git_error; return 0; }
-  cs_hit=$(printf '%s\n' "$cs_names" | full_triggers) || { VERIFY_FULL=git_error; return 0; }
-  if [ -n "$cs_hit" ]; then
-    VERIFY_FULL=$(printf '%s\n' "$cs_hit" | head -n 1)
-    return 0
-  fi
-  cs_code=$(printf '%s\n' "$cs_names" | code_names) || { VERIFY_FULL=git_error; return 0; }
-  if [ -z "$cs_code" ]; then VERIFY_NOTHING=yes; return 0; fi
+# Asks the selector, when the verdict above left it the question. Sets
+# VERIFY_FULL to a reason, or VERIFY_COMPUTED to the targets, one per line.
+run_selector() {
   # Enabled by the authority, gone from the working tree without touching
   # config.sh: defined in a file HARNESS_SELECT_PATHS should have listed.
   if [ "$VERIFY_HAS_SELECTOR" != yes ]; then VERIFY_FULL=selector_missing; return 0; fi
-  if cs_out=$(printf '%s\n' "$VERIFY_CS" | harness_select); then :; else
+  if rs_out=$(printf '%s\n' "$VERIFY_CS" | harness_select); then :; else
     VERIFY_FULL=selector_failed
     return 0
   fi
-  if [ -z "$cs_out" ]; then VERIFY_FULL=selector_empty; return 0; fi
+  if [ -z "$rs_out" ]; then VERIFY_FULL=selector_empty; return 0; fi
   # FULL <reason> is an answer only alone, and only with a reason.
-  case $cs_out in
+  case $rs_out in
     FULL|'FULL '*)
-      cs_reason=${cs_out#FULL}
-      cs_reason=${cs_reason# }
-      case $cs_reason in
+      rs_reason=${rs_out#FULL}
+      rs_reason=${rs_reason# }
+      case $rs_reason in
         *[[:cntrl:]]*) VERIFY_FULL=selector_invalid ;;
-        *[![:space:]]*) VERIFY_FULL=$cs_reason ;;
+        *[![:space:]]*) VERIFY_FULL=$rs_reason ;;
         *) VERIFY_FULL=selector_invalid ;;
       esac
       return 0 ;;
   esac
-  cs_bad=""
-  while IFS= read -r cs_line; do
-    if bad_target "$cs_line" >/dev/null; then cs_bad=yes; fi
-  done <<CS_OUT
-$cs_out
-CS_OUT
-  if [ -n "$cs_bad" ]; then VERIFY_FULL=selector_invalid; return 0; fi
-  VERIFY_COMPUTED=$cs_out
+  rs_bad=""
+  while IFS= read -r rs_line; do
+    case $rs_line in
+      ''|-*|FULL|'FULL '*|*[[:cntrl:]]*) rs_bad=yes ;;
+    esac
+  done <<RS_OUT
+$rs_out
+RS_OUT
+  if [ -n "$rs_bad" ]; then VERIFY_FULL=selector_invalid; return 0; fi
+  VERIFY_COMPUTED=$rs_out
 }
 
 # The identity measured again (T1), after the gates, the tests and the floor
@@ -869,85 +1055,32 @@ finish() {
   esac
 }
 
-# A change that needs no tests cannot name the tests involved in it, so the gate
-# would be unpassable for documentation. This mode runs the static gates and
-# refuses the moment it sees a path that needs tests: code, a full trigger - the
-# harness, the hook, HARNESS_FULL_PATHS, HARNESS_SELECT_PATHS.
+
+# --docs-only, judged before config.sh was sourced: nothing in the change needs
+# tests, so the static gates are all there is to run.
 if [ "$1" = "--docs-only" ]; then
-  patterns_readable
-  # Judge the commit being prepared. With something staged, that IS the change
-  # about to land, so an unrelated dirty tree - another session's work in
-  # progress, say - does not block a documentation commit. With nothing staged
-  # there is no commit yet, so judge the whole change: the change set, from the
-  # authority to the tree being verified - or from HEAD when there is no
-  # authority. A submodule's moved pointer counts either way.
-  if git diff --cached --quiet --ignore-submodules=none; then
-    measure_t0 docs-only docs-only
-    if [ -n "$VERIFY_AUTH" ]; then DOCS_FROM=$VERIFY_AUTH
-    else DOCS_FROM=$(git rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null) || DOCS_FROM=$(git hash-object -t tree /dev/null)
-    fi
-    CHANGED=$(names_between "$DOCS_FROM" "$VERIFY_T0") || { echo "harness: --docs-only - git could not list the change" >&2; exit 2; }
-  else
-    CHANGED=$(git -c core.quotepath=false diff --cached --name-only --no-renames --ignore-submodules=none | sed 's/^"//; s/"$//')
-  fi
-  RELEVANT=$(printf '%s\n' "$CHANGED" | relevant_names) || { echo "harness: --docs-only - the paths could not be matched" >&2; exit 2; }
-  if [ -n "$RELEVANT" ]; then
-    printf 'harness: --docs-only refused. These files are code, or need the tests to run:\n' >&2
-    printf '%s\n' "$RELEVANT" | sed 's/^/  /' >&2
-    printf '\nName the tests that touch them instead:\n  scripts/harness/verify <test target>...\n' >&2
-    printf 'The harness, the hook, config.sh and HARNESS_FULL_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
-    exit 2
-  fi
   echo "harness: docs-only change - static gates only, no tests to select"
   begin docs-only docs-only
   RECORD_SOURCE=docs-only
   harness_gates
   finish docs-only docs-only
-  exit 0
-fi
-
-# Only the change set, for a selector in another language, for CI and for
-# `land --tier`. No gates, no tests, no record - and the stamp is left alone.
-if [ "$1" = "--files" ]; then
-  if [ -z "$VERIFY_AUTH" ]; then
-    echo "harness: --files - no authority commit: no default branch (origin/HEAD, origin/main," >&2
-    echo "  origin/master, main, master) shares history with HEAD. Fetch the default branch; if" >&2
-    echo "  it has another name: git remote set-head origin <name>." >&2
-    exit 2
-  fi
-  arm_cleanup
-  tree_of_worktree || identity_failed
-  VERIFY_T0=$VERIFY_TREE
-  change_set || { echo "harness: --files - git could not compute the change set" >&2; exit 2; }
-  exit 0
-fi
-
-if [ "$1" = "--changed" ] && [ "$VERIFY_ENABLED" != yes ]; then
-  echo "harness: --changed needs a selector, and none is enabled: define harness_select in" >&2
-  echo "  scripts/harness/config.sh. It takes effect once it is on the default branch - a change" >&2
-  echo "  cannot switch on what narrows its own run. Meanwhile name the tests:" >&2
-  echo "  scripts/harness/verify <test target>..." >&2
-  exit 2
+  exit_ok
 fi
 
 VERIFY_FULL=""
 VERIFY_COMPUTED=""
-VERIFY_NOTHING=""
 if [ "$1" = "--full" ]; then
   begin full --full
   RECORD_SOURCE=full
   VERIFY_FULL=--full
-elif [ "$1" = "--changed" ] || [ "$VERIFY_ENABLED" = yes ]; then
-  patterns_readable
+elif [ "$VERIFY_SELECTING" = yes ]; then
   if [ "$1" = "--changed" ]; then VT_MODE=changed; VT_ASKED=--changed; else VT_MODE=selected; VT_ASKED=$*; fi
-  measure_t0 "$VT_MODE" "$VT_ASKED"
-  prepare_change_set
-  if [ "$1" = "--changed" ] && [ "$VERIFY_CS_STATE" = empty ]; then
-    echo "harness: --changed - nothing differs from $(printf '%.7s' "$VERIFY_AUTH"), the default branch's: nothing to verify." >&2
-    exit 2
-  fi
   begin "$VT_MODE" "$VT_ASKED"
-  compute_selection
+  if [ -n "$VERIFY_TRIGGER" ]; then
+    VERIFY_FULL=$VERIFY_TRIGGER
+  elif [ "$VERIFY_NEEDS" = tests ]; then
+    run_selector
+  fi
   if [ "$1" = "--changed" ]; then
     RECORD_SOURCE=changed
     set --
@@ -984,7 +1117,7 @@ if [ -z "$VERIFY_FULL" ] && [ $# -eq 0 ]; then
   RECORD_SELECTION=docs-only
   harness_gates
   finish docs-only docs-only
-  exit 0
+  exit_ok
 fi
 
 if [ -n "$VERIFY_FULL" ] && [ "$VERIFY_FULL" != --full ]; then
@@ -1019,3 +1152,4 @@ elif [ "$RECORD_SOURCE" = changed ]; then
 else
   finish selected "$*" "$@"
 fi
+exit_ok

@@ -24,15 +24,18 @@ NO_STAMP="No verification on record for this change.
   Run:  scripts/harness/verify <the tests that touch this task>
   It runs the static gates plus those tests and records the result."
 
-# HARNESS_CODE_PATHS as a regex, read as the gate reads it: an entry is a
-# directory prefix or an exact file, with every regex metacharacter escaped. The
-# two must agree, or one of them vouches for a commit the other would have
-# refused. Empty when the config is missing or does not set it.
+# HARNESS_CODE_PATHS as a regex, read as the gate reads it - the working tree's
+# list and the one at the commit in $1, together: an entry is a directory prefix
+# or an exact file, with every regex metacharacter escaped. The two must agree,
+# or one of them vouches for a commit the other would have refused. Empty when
+# neither config sets it.
 code_pattern() {
-  [ -r "$ROOT/scripts/harness/config.sh" ] || return 0
-  cp_paths=$(sed -n 's/^HARNESS_CODE_PATHS="\(.*\)"$/\1/p' "$ROOT/scripts/harness/config.sh")
-  [ -n "$cp_paths" ] || return 0
-  printf '%s\n' $cp_paths | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -
+  cp_paths=$(config_list HARNESS_CODE_PATHS "${1:-}")
+  set -f
+  set -- $cp_paths
+  set +f
+  [ $# -gt 0 ] || return 0
+  printf '%s\n' "$@" | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -
 }
 
 # A list of path patterns as one extended regular expression, in GitHub's path syntax.
@@ -64,7 +67,7 @@ config_list() {
 # pattern grep cannot read: a list that matches nothing would vouch for anything.
 relevant_paths() {
   rp_in=$(cat)
-  rp_code=$(code_pattern)
+  rp_code=$(code_pattern "${1:-}")
   rp_globs="scripts/harness/** .githooks/** $(config_list HARNESS_FULL_PATHS "${1:-}") $(config_list HARNESS_SELECT_PATHS "${1:-}")"
   set +e
   if [ -n "$rp_code" ]; then
