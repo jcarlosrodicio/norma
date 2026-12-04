@@ -235,7 +235,8 @@ often another session, which can only read files.
 A review that ends not safe to commit sends the change back to stage 4: fix, run
 stage 5 again, and review again - the next round reads only what the fixes
 changed, as the skill says. **The third round that still blocks ends the loop
-here**: stop and hand the human the three reports. The approach is what needs a
+here** - with `HARNESS_REVIEW_TIERS=on`, the round `HARNESS_REVIEW_MAX_ROUNDS` sets
+(3 when unset), as `land` counts them: stop and hand the human the reports. The approach is what needs a
 decision now, and only the human can take it. Pre-existing findings never block a
 round; they go in the report for somebody to pick up.
 

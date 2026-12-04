@@ -57,8 +57,13 @@ use it first on a repository that already has content.
    `.claude/skills/<name>` → `../../.agents/skills/<name>` (repository-relative,
    so a worktree resolves it).
 7. Write the templates - `docs/harness/mandatory-steps.md`,
-   `docs/harness/architecture-rules.md`, `openspec/config.yaml` - **only if
-   absent**.
+   `docs/harness/architecture-rules.md`, `openspec/config.yaml`, and `REVIEW.md`
+   at the repository root - **only if absent**. An existing one is left byte for
+   byte as it is, and so is a symlink at that path, dangling or not: copying
+   through it would write outside the repository. A `review.md` in another case,
+   on disk or tracked, means no `REVIEW.md` is written at all - git and the review
+   read the exact name, and on a case-insensitive checkout the new file would land
+   on the old one.
 8. `AGENTS.md`: create it with the harness block if missing; inject the block
    between markers if the markers are there; **leave it alone** if the file
    already documents the harness under any heading.
@@ -68,12 +73,26 @@ use it first on a repository that already has content.
 
 Installing twice changes nothing - there is a test for it.
 
+**Neither `install` nor `upgrade` writes through a symlink that leaves the
+repository or points nowhere.** `cp`, `chmod`, `>` and `>>` all follow one, and so
+does a write into a directory reached through one, so a `scripts`, `docs/harness`,
+`.agents`, `AGENTS.md` or `.gitignore` linked elsewhere would have the harness
+create or overwrite a file somewhere else on the machine. Every write checks its
+destination first (`safe_dest`) and the run stops with `refusing to write <path>`
+and exit 2. A link that stays inside the repository, like `CLAUDE.md` ->
+`AGENTS.md`, is written through as before; the links the harness itself replaces -
+`.claude/skills/<name>`, `CLAUDE.md` when it dangles, the self-hosted
+`.agents/skills/<name>` - are replaced, never followed.
+
 ## `norma upgrade [--force]`
 
 Re-vendors only what the harness owns: the gate, the run context, the land
 script, the hook, the skills, the version stamp, and the `AGENTS.md` block **when the markers are
 there**. It never
-touches `config.sh`, the documents or `openspec/config.yaml`.
+touches `config.sh`, the documents, `openspec/config.yaml` or `REVIEW.md` - not
+even to create a `REVIEW.md` the project does not have, `--force` included. A
+project installed before it existed gets one from `harness-setup`, which copies
+the template and interviews for it.
 
 Three details that are each there for a reason:
 
@@ -163,7 +182,10 @@ Changes nothing; exits non-zero when something is blocking. It reports:
 - the hook present and `core.hooksPath` armed;
 - `CLAUDE.md` → `AGENTS.md`, and that `AGENTS.md` points at `run-task` and the gate;
 - the templates, warning while `TODO(harness)` remains and naming
-  `harness-setup` as the way to fill them;
+  `harness-setup` as the way to fill them; `REVIEW.md` the same way, except that
+  a missing one is a note rather than a failure - the review runs on its own
+  rules without it - and that a name in another case, or a `REVIEW.md` that is
+  not a regular file, is a warning of its own;
 - vendored skills present, and **any symlink that escapes the repository**;
 - whether a linter or formatter config excludes `.agents` - vendored skills ship
   third-party files a linter will otherwise report as the project's own;

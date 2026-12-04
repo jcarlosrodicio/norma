@@ -2710,6 +2710,134 @@ assert_eq "an existing config.sh is never overwritten" "$(cat scripts/harness/co
 assert_eq "nor are the project's own documents" "$(cat docs/harness/mandatory-steps.md)" "# MY LOOP"
 done_repo
 
+# REVIEW.md holds the project's review decisions, so it is written once, at the
+# root, and from then on it is the project's - an install over an existing one,
+# even one with no trailing newline, must not change a byte of it.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+assert_file "install writes the review decisions at the root" REVIEW.md
+assert_has "as a template still to be filled" "$(cat REVIEW.md)" "TODO(harness)"
+done_repo
+
+new_repo
+echo '{}' > package.json
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+OUT=$("$NORMA" install --profile node)
+if cmp -s REVIEW.md "$R.review"; then ok "install leaves an existing REVIEW.md byte-identical"; else no "install leaves an existing REVIEW.md byte-identical" "$(cat REVIEW.md)"; fi
+assert_has "and says it is the project's" "$OUT" "= REVIEW.md (kept, yours)"
+rm -f "$R.review"
+done_repo
+
+# A dangling symlink fails -e, and copying through it would write wherever it
+# points - outside the repository.
+new_repo
+echo '{}' > package.json
+ln -s "$R.outside" REVIEW.md
+"$NORMA" install --profile node >/dev/null 2>&1
+assert_nofile "install never writes through a dangling REVIEW.md link" "$R.outside"
+assert_eq "and leaves the link as it was" "$(readlink REVIEW.md)" "$R.outside"
+done_repo
+
+# Every write install and upgrade make follows a symlink - cp, chmod, `>`, `>>`,
+# and any write into a directory reached through one. A link that dangles or
+# leaves the repository must stop the run with nothing written outside, whichever
+# helper the write goes through. Each case below reaches a different one.
+refused_outside() {
+  assert_eq "$1: refused" "$RC" 2
+  assert_has "$1: saying why" "$OUT" "refusing to write $2"
+  assert_eq "$1: nothing written outside the repository" "$(ls -A "$R.out" 2>/dev/null)" ""
+}
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+mkdir -p "$R.out"
+rm scripts/harness/verify
+ln -s "$R.out/verify" scripts/harness/verify
+set +e; OUT=$("$NORMA" upgrade --force 2>&1); RC=$?; set -e
+refused_outside "an owned file that is a dangling link out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" scripts
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "an owned file under a directory linked out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" docs
+ln -s "$R.out" docs/harness
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a project template under a directory linked out" docs/harness/mandatory-steps.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" .agents
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a vendored skill under a directory linked out" .agents/skills/
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/agents.md" AGENTS.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "AGENTS.md as a dangling link out" AGENTS.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/gitignore" .gitignore
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside ".gitignore as a dangling link out" .gitignore
+rm -rf "$R.out"
+done_repo
+
+# A link that stays inside the repository is written through as before, and a
+# dangling CLAUDE.md is replaced, never followed.
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" config
+: > config/gitignore
+ln -s config/gitignore .gitignore
+ln -s "$R.out/claude.md" CLAUDE.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+assert_eq "a link that stays inside the repository is not refused" "$RC" 0
+assert_has "and is written through" "$(cat config/gitignore)" ".harness/"
+assert_eq "a dangling CLAUDE.md link is replaced by the one to AGENTS.md" "$(readlink CLAUDE.md)" "AGENTS.md"
+assert_eq "and nothing is written where it pointed" "$(ls -A "$R.out")" ""
+rm -rf "$R.out"
+done_repo
+
+# git and the review read the exact name. A review.md in another case, on disk or
+# only in the index, must not get a REVIEW.md beside it - on a case-insensitive
+# checkout that would land on top of it.
+for how in disk tracked; do
+  new_repo
+  echo '{}' > package.json
+  printf 'ours\n' > review.md
+  if [ "$how" = tracked ]; then git add review.md; git commit -qm review --no-verify; rm review.md; fi
+  OUT=$("$NORMA" install --profile node 2>&1)
+  assert_eq "install writes no REVIEW.md beside a review.md ($how)" \
+    "$(ls -a | grep -x 'REVIEW.md' || true)" ""
+  assert_has "and says why ($how)" "$OUT" "REVIEW.md in another case"
+  [ "$how" = tracked ] || assert_eq "and the project's file keeps its content" "$(cat review.md)" "ours"
+  done_repo
+done
+
 new_repo
 echo '{}' > package.json
 printf '# My rules\n\nSomething mine above.\n' > AGENTS.md
@@ -2937,7 +3065,12 @@ assert_has "and blocks a loosening nobody justified" "$adv" "loosening it always
 assert_has "later review rounds read only what changed since the last" "$adv" "**Every later round reviews only what changed since the last one**"
 assert_has "recording what each round reviewed so the next can diff it" "$adv" "git stash create"
 assert_has "naming the class of a finding, not only the instance" "$adv" "**Name the class, not only the instance.**"
-assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap.**"
+assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap**"
+# With tiers on, land counts the rounds against the project's budget, so the
+# skills that stop the loop have to name that budget rather than a fixed three.
+assert_has "or after the project's budget, with tiers on" "$adv" "the cap is
+\`HARNESS_REVIEW_MAX_ROUNDS\`"
+assert_has "and run-task stops at the same budget" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "the round \`HARNESS_REVIEW_MAX_ROUNDS\` sets"
 assert_has "a defect the change did not write is reported apart and never blocks" "$adv" "**Pre-existing**, apart from the rest"
 assert_has "and is counted on its own" "$adv" "pre_existing=<n>"
 # Working code still rests on calls nobody asked for - a data shape, a timeout
@@ -2947,6 +3080,58 @@ assert_has "the review audits the decisions the change took on its own" "$adv" "
 assert_has "where green is not a verdict on a decision" "$adv" "\"It works\" is not a verdict"
 assert_has "and an empty list on real work is a finding" "$adv" "An empty list on nontrivial work"
 assert_has "it attacks a test that cannot fail for the reason it names" "$adv" "**Tests that cannot fail for their reason.**"
+# The method lives in the skill and the decisions in the project's REVIEW.md. The
+# skill reads them from the default branch, so a change cannot lower the bar it
+# is judged by, and it scales by tier without dropping the rules every tier keeps.
+assert_has "adversarial-review reads the project's REVIEW.md" "$adv" '`REVIEW.md`, at the repository root, when there is one.'
+assert_has "from the default branch, so a change cannot relax what judges it" "$adv" "git show origin/HEAD:REVIEW.md"
+assert_has "and REVIEW.md can add rules, never remove them" "$adv" "adds to these rules, never removes from them"
+assert_has "it takes the minimum tier from land when there is a pull request" "$adv" "scripts/harness/land --tier <pr>"
+# Before a pull request exists the skill must not keep its own copy of land's
+# lists, which drifted from them once already: it reads them where land keeps them.
+assert_has "before one, it reads land's own list of the harness's paths" "$adv" "every other path in \`HARNESS_OWN_PATHS\` there"
+assert_has "and of the agents' files, which are never quick" "$adv" "anything in \`AGENT_FILES\` there"
+assert_has "a REVIEW.md it cannot read is not a missing one" "$adv" "**could not be read**"
+assert_has "with the command that fixes it" "$adv" "remote set-head origin -a"
+assert_has "a lowered guarantee blocks even when it is justified" "$adv" "**A lowered guarantee blocks**, justified or not"
+assert_has "a quick review is one focused pass" "$adv" "**one focused pass**"
+assert_has "on regressions, requirements and the floor" "$adv" "**regressions**"
+assert_has "with no dimension checklist" "$adv" "No dimension checklist."
+assert_has "a deep review adds code-auditing" "$adv" "- **Deep** - standard, plus \`.agents/skills/code-auditing/SKILL.md\`"
+for rule in "**No style.**" "**No duplicate of a tool.**" '**No hypothesis without `file:line` and a scenario.**' \
+            "**Pre-existing apart.**" "**A speculative refactor never blocks.**" "**A lowered guarantee blocks**"; do
+  assert_has "every tier keeps the rule: $rule" "$adv" "$rule"
+done
+ev="$HOME_DIR/skills/adversarial-review/references/evals.md"
+assert_file "the review ships how to evaluate it" "$ev"
+assert_has "the skill points at it" "$adv" "references/evals.md"
+evt=$(cat "$ev")
+for field in '`id`' '`fix`' '`class`' '`rule`' '`severity`'; do
+  assert_has "an eval case records $field" "$evt" "| $field |"
+done
+assert_has "cases are replayed at the tree before the fix" "$evt" "fix~1"
+assert_has "by a reviewer that has not seen the case" "$evt" "**fresh reviewer**"
+assert_has "with clean pull requests as controls" "$evt" "A **control**"
+assert_has "measuring recall and false positives" "$evt" "**False positives**"
+assert_has "and wrong blockings" "$evt" "**Wrong blockings**"
+assert_has "asking first whether a machine could catch the class" "$evt" "**Can a deterministic check catch this class?**"
+# The template is decisions only: it points at the config.sh lists rather than
+# repeating them, ships the one blocking class norma depends on, and leaves the
+# rest to the interview.
+rv=$(cat "$HOME_DIR/templates/REVIEW.md")
+assert_has "the REVIEW.md template is still to be filled" "$rv" "TODO(harness)"
+assert_has "it names a lowered guarantee as blocking" "$rv" "**A lowered guarantee**"
+assert_has "and points at config.sh for the tiers" "$rv" "reviewed deep or quick, is set in"
+assert_no "without repeating their values" "$rv" "PATHS="
+# The project owns this file and nothing ever updates it, so norma's behaviour
+# written into it would go stale in every consumer.
+assert_no "the template states no norma behaviour" "$rv" "norma upgrade"
+assert_no "nor how the review reads it" "$rv" "default branch"
+assert_eq "and stays short, decisions and no method" \
+  "$([ "$(wc -l < "$HOME_DIR/templates/REVIEW.md")" -le 60 ] && echo short)" "short"
+hs_text=$(cat "$HOME_DIR/skills/harness-setup/SKILL.md")
+assert_has "harness-setup interviews for REVIEW.md" "$hs_text" "### Round 6 - what the review decides here (\`REVIEW.md\`)"
+assert_has "and gives one to a project installed before it existed" "$hs_text" "templates/REVIEW.md"
 guide=$(cat "$HOME_DIR/skills/architecture-guidelines/SKILL.md")
 assert_has "a regression test is seen failing once" "$guide" "**See it fail once.**"
 assert_has "checking the revert actually took" "$guide" "the red counts equal the green"
@@ -3336,6 +3521,20 @@ assert_has "and never touches an AGENTS.md that carries no markers" "$(cat AGENT
 assert_no "not even to append a block to it" "$(cat AGENTS.md)" "harness:begin"
 done_repo
 
+# The review decisions are the project's: upgrade neither rewrites them, even
+# with --force, nor creates them in a project that has none.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+printf '# Our review\n\nMoney is never a float.' > REVIEW.md
+cp REVIEW.md "$R.review"
+"$NORMA" upgrade --force >/dev/null 2>&1
+if cmp -s REVIEW.md "$R.review"; then ok "upgrade leaves REVIEW.md byte-identical, even with --force"; else no "upgrade leaves REVIEW.md byte-identical, even with --force" "$(cat REVIEW.md)"; fi
+rm -f "$R.review" REVIEW.md
+"$NORMA" upgrade >/dev/null 2>&1
+assert_nofile "and does not create one where the project has none" REVIEW.md
+done_repo
+
 # The markers say "Managed by the norma installer". Before this, only `install`
 # ever rewrote the block, so the promise was false on every upgrade: a skill
 # added upstream reached Claude Code through .claude/skills and stayed invisible
@@ -3489,6 +3688,40 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_eq "fails when the land script is missing" "$RC" 1
 assert_has "and says how to bring it back" "$OUT" "scripts/harness/land present and executable - run 'norma upgrade'"
+done_repo
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor warns while REVIEW.md is still a template" "$OUT" "REVIEW.md still has TODO(harness)"
+assert_eq "as a warning, not a blocking problem" "$RC" 0
+printf '# Our review\n\nMoney is never a float.\n' > REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "and passes it once the decisions are written" "$OUT" "ok  REVIEW.md"
+assert_no "with no warning left about it" "$OUT" "REVIEW.md still has"
+rm REVIEW.md
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "a project without one is told where it comes from" "$OUT" "no REVIEW.md"
+assert_eq "without failing, because the file is optional" "$RC" 0
+printf 'ours\n' > review.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about REVIEW.md in another case" "$OUT" "review.md is not REVIEW.md"
+assert_no "and does not call it missing" "$OUT" "no REVIEW.md"
+rm review.md
+mkdir REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about a REVIEW.md that is not a regular file" "$OUT" "REVIEW.md is not a regular file"
+rmdir REVIEW.md
+printf '# Ours\n' > "$R.elsewhere"
+ln -s "$R.elsewhere" REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "a symlink included" "$OUT" "REVIEW.md is not a regular file"
+rm -f REVIEW.md "$R.elsewhere"
 done_repo
 
 new_repo

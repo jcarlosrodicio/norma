@@ -263,8 +263,8 @@ worse than one that admits what it is.
 decisions it cannot infer. The `harness-setup` skill fills them **by interviewing
 you**: it reads the repository first (scripts, CI, whatever already enforces your
 architecture, the branch and roadmap conventions), comes back with proposals rather
-than a blank form, asks in five rounds, and then writes `config.sh`,
-`mandatory-steps.md` and `architecture-rules.md` from your answers. It also installs
+than a blank form, asks in six rounds, and then writes `config.sh`,
+`mandatory-steps.md`, `architecture-rules.md` and `REVIEW.md` from your answers. It also installs
 the harness first if it is not there yet.
 
 It is vendored into every project as `.agents/skills/harness-setup/SKILL.md`, so any
