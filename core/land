@@ -421,8 +421,10 @@ owner_reason() {
 
 tier_rank() { case "$1" in quick) echo 1 ;; standard) echo 2 ;; deep) echo 3 ;; *) echo 0 ;; esac; }
 
-# What changes what an agent does. A review of it is never quick.
-AGENT_FILES="**/AGENTS.md **/CLAUDE.md **/REVIEW.md **/.agents/** **/.claude/** docs/harness/**"
+# What changes what an agent does - its instructions, its settings, its MCP
+# servers, the loop, REVIEW.md - and the harness itself. A review of it is never
+# quick: every path the harness keeps for the owner, whoever lands it.
+AGENT_FILES="$HARNESS_OWN_PATHS **/REVIEW.md"
 
 # The pull request's scripts/harness/config.sh at head $1, as text: from the commit
 # when git has it, from GitHub otherwise. None there is an empty one; a read that
@@ -527,15 +529,23 @@ min_tier() {
   esac
   if [ -z "$t_rel" ]; then
     set +e; t_rel=$(first_match "$t_full $t_select scripts/harness/** .githooks/**"); t_rc=$?; set -e
-    [ $t_rc -ne 2 ] || t_rel="a file HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS may hold - a pattern there cannot be read"
+    if [ $t_rc -eq 2 ]; then
+      MIN=deep; because "HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS holds a pattern that cannot be read"; return 0
+    fi
   fi
   if [ -z "$t_rel" ]; then
     MIN=quick; because "none of its files is code, a full-run or selector path, or the harness"; return 0
   fi
+  # The one list that lowers the bar matches in the case it is written in: on a
+  # case-sensitive checkout src/Generated/ is not src/generated/.
   case "$HARNESS_REVIEW_QUICK_PATHS" in
     *[![:space:]]*)
-      set +e; printf '%s\n' "$T_FILES" | grep -Eviq "^($(path_regex "$HARNESS_REVIEW_QUICK_PATHS"))\$"; t_rc=$?; set -e
-      if [ $t_rc -eq 1 ]; then MIN=quick; because "every file matches HARNESS_REVIEW_QUICK_PATHS"; return 0; fi ;;
+      set +e; printf '%s\n' "$T_FILES" | grep -Evq "^($(path_regex "$HARNESS_REVIEW_QUICK_PATHS"))\$"; t_rc=$?; set -e
+      case $t_rc in
+        0) ;;
+        1) MIN=quick; because "every file matches HARNESS_REVIEW_QUICK_PATHS"; return 0 ;;
+        *) MIN=deep; because "HARNESS_REVIEW_QUICK_PATHS holds a pattern that cannot be read"; return 0 ;;
+      esac ;;
   esac
   MIN=standard; because "it touches $t_rel, which needs tests"
 }
@@ -621,6 +631,8 @@ if [ -n "$REVIEWING" ]; then
       say "the review rounds of $REPO#$PR cannot be counted - $UNKNOWN - so it is the owner's to land"
     elif [ "$state" = failure ] && [ "$round" -ge "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
       say "round $round of $HARNESS_REVIEW_MAX_ROUNDS ended with blocking or unresolved findings - the review did not converge, and $REPO#$PR is now the owner's to land"
+    elif [ "$round" -gt "$HARNESS_REVIEW_MAX_ROUNDS" ]; then
+      say "the budget of $HARNESS_REVIEW_MAX_ROUNDS rounds was already spent with blocking findings - $REPO#$PR stays the owner's to land, whatever this verdict says"
     fi
   fi
   exit 0

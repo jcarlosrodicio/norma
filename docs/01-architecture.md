@@ -693,8 +693,10 @@ quick rule - are read from its `config.sh` at the head as literal assignments,
 with `sed`, from the commit when git has it and from GitHub otherwise. **The pull
 request's `config.sh` is never run in `land`'s shell**: a list it builds any other
 way is not seen, which can only leave the bar where the default branch sets it.
-Every list is matched with globbing off, in GitHub's syntax, in any case; a
-pattern that cannot be read is a doubt, and every doubt is deep.
+Every list is matched with globbing off and in GitHub's syntax; the lists that
+raise the bar in any case, as the owner paths are, and `HARNESS_REVIEW_QUICK_PATHS`,
+the one that lowers it, only in the case it is written in. A pattern that cannot
+be read is a doubt, and every doubt is deep.
 
 **The minimum tier** of a pull request, from its files by name and by previous
 name:
@@ -712,8 +714,13 @@ name:
 - **quick** if no file is in the verification-relevant set - `HARNESS_CODE_PATHS`,
   `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`, `scripts/harness/`, `.githooks/` -
   or every file matches `HARNESS_REVIEW_QUICK_PATHS`; and no file is an agent
-  instruction (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.agents/**`, `.claude/**`,
-  in any directory, and `docs/harness/**`), which changes what agents do.
+  instruction, which changes what agents do. That is every path the harness keeps
+  for the owner (the table under "The change sets the bar, not its author":
+  `AGENTS.md`, `CLAUDE.md`, `.agents/**`, `.claude/**`, MCP servers and the other
+  agents' files, in any directory, and `docs/harness/**`) plus `REVIEW.md`,
+  whatever `HARNESS_LAND_FIXED_PATHS` hands to the agent to land. The design
+  record lists six of them; the harness's own list of agents' files is the longer
+  one, and an MCP server changes what an agent may reach as much as `CLAUDE.md`.
 - **standard** otherwise. The agent may review at a higher tier, never a lower one.
 
 `land --tier <pr>` prints the minimum on stdout and the reasons on stderr. From a

@@ -2226,6 +2226,11 @@ assert_eq "an agent instruction handed to the agent is never quick" "$RC" 1
 assert_has "saying why" "$OUT" "it touches AGENTS.md, which changes what agents do: never quick"
 landing --review 7 tier=standard blocking=0 unresolved=0
 assert_eq "and takes a standard verdict" "$RC" 0
+for f in .mcp.json GEMINI.md packages/app/.codex/config.toml .github/copilot-instructions.md REVIEW.md; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  tiering 7
+  assert_eq "every agent file the harness keeps is never quick: $f" "$OUT" "standard"
+done
 sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d' scripts/harness/config.sh
 trusted
 LAND_ENV="HEAD_SHA=local FLOOR_RC=1"
@@ -2239,11 +2244,17 @@ LAND_ENV="HEAD_SHA=local FLOOR_RC=2"
 landing --review 7 tier=standard blocking=0 unresolved=0
 assert_eq "so does a floor guard that could not check" "$RC" 1
 assert_has "said apart" "$OUT" "the floor guard could not check it"
-for doubt in FILES_FAIL=1 FILES= CHANGED_FILES=3000 CHANGED_FILES=x; do
-  LAND_ENV="HEAD_SHA=local $doubt"
+for doubt in "FILES_FAIL=1:its files could not be listed" "FILES=:its file list came back empty" \
+  "CHANGED_FILES=3000:it changes 3000 files, more than GitHub lists" "CHANGED_FILES=x:its file count could not be read"; do
+  LAND_ENV="HEAD_SHA=local ${doubt%%:*}"
   landing --review 7 tier=standard blocking=0 unresolved=0
-  assert_eq "a doubt about its files is deep: $doubt" "$RC" 1
+  assert_eq "a doubt about its files refuses a standard verdict: ${doubt%%:*}" "$RC" 1
+  assert_has "as deep, for that reason: ${doubt%%:*}" "$OUT" "below the minimum for me/app#7, deep: ${doubt#*:}"
 done
+LAND_ENV="HEAD_SHA=local FILES=src/moved.ts PREV=db/old.sql"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a file renamed out of a Deep path is deep" "$RC" 1
+assert_has "by its old name" "$OUT" "it touches db/old.sql, a Deep path"
 
 # The lists: quick, and the paths that need tests.
 echo 'HARNESS_FULL_PATHS="package.json"' >> scripts/harness/config.sh
@@ -2263,6 +2274,50 @@ assert_eq "but not with one file outside it" "$OUT" "standard"
 LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,db/x.sql"
 tiering 7
 assert_eq "and a Deep path wins over it" "$OUT" "deep"
+LAND_ENV="HEAD_SHA=local FILES=src/Generated/api.ts"
+tiering 7
+assert_eq "the list that lowers the bar matches only in its own case" "$OUT" "standard"
+echo 'HARNESS_LAND_FIXED_PATHS=agent' >> scripts/harness/config.sh
+echo 'HARNESS_REVIEW_QUICK_PATHS="src/generated/** AGENTS.md"' >> scripts/harness/config.sh
+trusted
+LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,AGENTS.md"
+tiering 7
+assert_eq "and cannot make an agent instruction quick" "$OUT" "standard"
+sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d; /AGENTS.md"/d' scripts/harness/config.sh
+for bad in "HARNESS_REVIEW_QUICK_PATHS='[':src/generated/api.ts" "HARNESS_FULL_PATHS='[':docs/a.md"; do
+  cp scripts/harness/config.sh "$R/config.keep"
+  echo "${bad%:*}" >> scripts/harness/config.sh
+  trusted
+  LAND_ENV="HEAD_SHA=local FILES=${bad##*:}"
+  tiering 7
+  assert_eq "a pattern that cannot be read is deep: $bad" "$OUT" "deep"
+  assert_has "saying which list: $bad" "$ERR" "holds a pattern that cannot be read"
+  cp "$R/config.keep" scripts/harness/config.sh
+done
+trusted
+# A norma upgrade identical to the norma installed here is no verification
+# mechanism of its own: standard, from a checkout at its head. From anywhere else
+# that cannot be told, and it is deep.
+NH=$(mktemp -d)
+mkdir -p "$NH/core"
+cp scripts/harness/verify "$NH/core/verify"
+cp scripts/harness/land "$NH/core/land"
+printf '#!/bin/sh\n' > "$NH/core/run"
+printf '9.9.9\n' > "$NH/VERSION"
+cp "$NH/core/run" scripts/harness/run
+cp "$NH/VERSION" scripts/harness/VERSION
+git add scripts/harness/run scripts/harness/land scripts/harness/VERSION
+trusted
+LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "a norma upgrade identical to the norma installed here is standard" "$OUT" "standard"
+LAND_ENV="HEAD_SHA=local FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "with no norma here to compare it with, deep" "$OUT" "deep"
+LAND_ENV="NORMA_HOME_FAKE=$NH FILES=scripts/harness/verify,scripts/harness/VERSION"
+tiering 7
+assert_eq "and from a checkout that is not its head, deep" "$OUT" "deep"
+rm -rf "$NH"
 # globbing off: *.lock is a pattern, not the lock files of the current directory
 sed -i.bak '/HARNESS_REVIEW_DEEP_PATHS/d' scripts/harness/config.sh
 echo 'HARNESS_REVIEW_DEEP_PATHS="db/** *.lock"' >> scripts/harness/config.sh
@@ -2290,7 +2345,7 @@ assert_eq "and takes one pull request" "$RC" 2
 
 # The change's own lists, read as text: a Deep path it adds counts, one it removes
 # still counts, a quick path it adds does not - and nothing in it runs.
-printf 'touch %s/ran-plain\nHARNESS_REVIEW_DEEP_PATHS="$(touch %s/ran-subst) api/**"\nHARNESS_REVIEW_QUICK_PATHS="src/**"\n' "$R" "$R" \
+printf 'touch %s/ran-plain\nHARNESS_REVIEW_DEEP_PATHS="$(touch %s/ran-subst) api/**"\nHARNESS_REVIEW_QUICK_PATHS="src/**"\nHARNESS_CODE_PATHS='"'lib'"'\n' "$R" "$R" \
   >> scripts/harness/config.sh
 sed -i.bak '/^HARNESS_REVIEW_DEEP_PATHS="db/d' scripts/harness/config.sh
 git add scripts/harness/config.sh && git commit -qm "the change's own lists" --no-verify
@@ -2304,6 +2359,9 @@ assert_eq "one it removes still counts" "$OUT" "deep"
 LAND_ENV="HEAD_SHA=local FILES=src/a.ts"
 tiering 7
 assert_eq "a quick path it adds does not" "$OUT" "standard"
+LAND_ENV="HEAD_SHA=local FILES=lib/x.rb"
+tiering 7
+assert_eq "code it declares, in single quotes, is not quick" "$OUT" "standard"
 assert_nofile "the change's config.sh is never run" "$R/ran-plain"
 assert_nofile "nor a substitution in a list of it" "$R/ran-subst"
 cp scripts/harness/config.sh "$R/pr-config"
@@ -2343,6 +2401,10 @@ assert_has "escalates to the owner" "$OUT" "the review did not converge, and me/
 LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$H FAILED=$C1,$C1"
 landing --review 7 tier=standard blocking=0 unresolved=0
 assert_has "overwritten verdicts on one commit are each counted" "$LOG" "round=3/3"
+LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2,$H"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "a verdict after the budget is posted" "$LOG" "-f state=success -f context=norma/review -f description=tier=standard min=standard round=4/3"
+assert_has "saying the pull request stays the owner's" "$OUT" "stays the owner's to land, whatever this verdict says"
 for unknown in FORCE_PUSHED=1 PR_COMMIT_COUNT=251 TIMELINE_FAIL=1 COMMITS_FAIL=1 STATUSES_FAIL=1; do
   LAND_ENV="HEAD_SHA=local $unknown"
   landing --review 7 tier=standard blocking=0 unresolved=0
