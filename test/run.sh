@@ -1132,16 +1132,22 @@ case "$1 $2" in
       # review rounds: PR_COMMITS are the pull request's commits; FAILED lists one
       # sha per failing norma/review posted on it - twice for one overwritten -
       # among a passing one, a pending one and another context's failure, all run
-      # through land's own --jq. FORCE_PUSHED puts a force push in the timeline.
+      # through land's own --jq. FORCE_PUSHED puts a force push in the timeline,
+      # BASE_CHANGED a change of base. FAILED_LATE adds failing verdicts from the
+      # second reading of the timeline on: posted while CI ran.
       */pulls/*/commits*) [ -z "${COMMITS_FAIL:-}" ] || exit 1; echo "${PR_COMMITS:-abcdef0123456789}" | tr , '\n'; exit 0 ;;
       */issues/*/timeline*)
         [ -z "${TIMELINE_FAIL:-}" ] || exit 1
+        n=$(cat "$FAKE_LOG.timeline" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_LOG.timeline"
         ev=commented; [ -z "${FORCE_PUSHED:-}" ] || ev=head_ref_force_pushed
+        [ -z "${BASE_CHANGED:-}" ] || ev=base_ref_changed
         printf '[{"event": "committed"}, {"event": "%s"}]\n' "$ev" | jq -r "$5"; exit 0 ;;
       */commits/*/statuses*)
         [ -z "${STATUSES_FAIL:-}" ] || exit 1
         s=${3#*/commits/}; s=${s%%/*}
-        printf '%s\n' "${FAILED:-}" | tr , '\n' | jq -Rn --arg s "$s" '[inputs | select(. == $s) | {context: "norma/review", state: "failure"}]
+        f=${FAILED:-}
+        [ -z "${FAILED_LATE:-}" ] || [ "$(cat "$FAKE_LOG.timeline" 2>/dev/null || echo 0)" -lt 2 ] || f="$f,$FAILED_LATE"
+        printf '%s\n' "$f" | tr , '\n' | jq -Rn --arg s "$s" '[inputs | select(. == $s) | {context: "norma/review", state: "failure"}]
           + [{context: "norma/review", state: "success"}, {context: "norma/review", state: "pending"}, {context: "ci", state: "failure"}]' \
           | jq -r "$5"; exit 0 ;;
     esac
@@ -1288,7 +1294,7 @@ landing() {
     git update-ref refs/remotes/origin/master HEAD
     git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
   fi
-  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments"
+  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline"
   set +e
   OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
     sh scripts/harness/land "$@" 2>&1)
@@ -2311,6 +2317,16 @@ trusted
 LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=scripts/harness/verify,scripts/harness/VERSION"
 tiering 7
 assert_eq "a norma upgrade identical to the norma installed here is standard" "$OUT" "standard"
+assert_has "saying a merge from elsewhere recomputes it as deep" "$ERR" "a merge run from a checkout not at"
+assert_has "and that tier=deep avoids the refusal" "$ERR" "tier=deep avoids that"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_eq "a standard verdict on the upgrade is posted" "$RC" 0
+assert_has "saying so too" "$OUT" "recomputes the minimum as deep and refuses this tier; tier=deep avoids that"
+landing --review 7 tier=deep blocking=0 unresolved=0
+assert_no "a deep one has nothing to be warned of" "$OUT" "tier=deep avoids that"
+LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=src/a.ts"
+tiering 7
+assert_no "nor does a change that leaves scripts/harness/ alone" "$ERR" "norma upgrade"
 LAND_ENV="HEAD_SHA=local FILES=scripts/harness/verify,scripts/harness/VERSION"
 tiering 7
 assert_eq "with no norma here to compare it with, deep" "$OUT" "deep"
@@ -2332,6 +2348,19 @@ tiering 7
 assert_eq "--tier prints the minimum" "$OUT" "standard"
 assert_has "and why, on stderr" "$ERR" "land: standard: it touches src/a.ts, which needs tests"
 assert_has "having judged the floor at the head" "$ERR" "floor stub --floor"
+# An entry of only slashes leaves an empty alternative, which BSD grep refuses and
+# GNU grep matches everywhere: a doubt, so deep on both.
+cp scripts/harness/config.sh "$R/config.keep"
+echo 'HARNESS_CODE_PATHS="src /"' >> scripts/harness/config.sh
+trusted
+for f in src/a.ts docs/a.md; do
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  tiering 7
+  assert_eq "a code entry of only slashes is deep: $f" "$OUT" "deep"
+  assert_has "saying why: $f" "$ERR" "HARNESS_CODE_PATHS holds an entry that is only slashes"
+done
+cp "$R/config.keep" scripts/harness/config.sh
+trusted
 LAND_ENV="FILES=src/a.ts"
 tiering 7
 assert_eq "--tier from another checkout prints the minimum of the paths" "$OUT" "standard"
@@ -2405,7 +2434,7 @@ LAND_ENV="HEAD_SHA=local PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2,$H"
 landing --review 7 tier=standard blocking=0 unresolved=0
 assert_has "a verdict after the budget is posted" "$LOG" "-f state=success -f context=norma/review -f description=tier=standard min=standard round=4/3"
 assert_has "saying the pull request stays the owner's" "$OUT" "stays the owner's to land, whatever this verdict says"
-for unknown in FORCE_PUSHED=1 PR_COMMIT_COUNT=251 TIMELINE_FAIL=1 COMMITS_FAIL=1 STATUSES_FAIL=1; do
+for unknown in FORCE_PUSHED=1 BASE_CHANGED=1 PR_COMMIT_COUNT=251 TIMELINE_FAIL=1 COMMITS_FAIL=1 STATUSES_FAIL=1; do
   LAND_ENV="HEAD_SHA=local $unknown"
   landing --review 7 tier=standard blocking=0 unresolved=0
   assert_has "rounds that cannot be counted are unknown: $unknown" "$LOG" "round=unknown/3"
@@ -2460,6 +2489,12 @@ LAND_ENV="REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unr
 landing 7
 assert_eq "a deep verdict recorded with the floor lands" "$RC" 0
 assert_no "without judging the floor again" "$OUT" "floor stub"
+# Even from a checkout at the head, with a guard that would find the bar lowered:
+# judged again, the floor would make this deep and refuse it.
+LAND_ENV="HEAD_SHA=local FLOOR_RC=1 REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=1/3,blocking=0,unresolved=0"
+landing 7
+assert_eq "a standard verdict recorded with the floor lands from the head" "$RC" 0
+assert_no "the merge never runs the floor guard" "$OUT" "floor stub"
 LAND_ENV="REVIEW=success REVIEW_DESC=tier=standard,min=standard,round=2/3,blocking=0,unresolved=0"
 landing 7
 assert_eq "a standard verdict on code lands" "$RC" 0
@@ -2487,7 +2522,7 @@ assert_has "saying it did not converge" "$OUT" "me/app#7 is the owner's to land:
 assert_no "merging nothing" "$LOG" "pr merge"
 landing --owner 7
 assert_eq "which the owner lands" "$RC" 0
-for unknown in FORCE_PUSHED=1 PR_COMMIT_COUNT=251 STATUSES_FAIL=1; do
+for unknown in FORCE_PUSHED=1 BASE_CHANGED=1 PR_COMMIT_COUNT=251 STATUSES_FAIL=1; do
   LAND_ENV="HEAD_SHA=local $OK_DESC $unknown"
   landing 7
   assert_eq "rounds that cannot be counted are the owner's: $unknown" "$RC" 1
@@ -2497,6 +2532,25 @@ LAND_ENV="HEAD_SHA=local FORCE_PUSHED=1"
 asking 7
 assert_eq "--landing <pr> agrees" "$OUT" "owner"
 assert_has "and says why" "$ERR" "it was force-pushed"
+# A stacked pull request whose parent was squash-merged keeps the parent's commits
+# and their failing verdicts once its base changes: its rounds are not its own.
+LAND_ENV="HEAD_SHA=local BASE_CHANGED=1"
+asking 7
+assert_eq "a pull request whose base changed is the owner's" "$OUT" "owner"
+assert_has "saying why" "$ERR" "its base was changed"
+LAND_ENV="HEAD_SHA=local BASE_CHANGED=1"
+landing --review 7 tier=standard blocking=0 unresolved=0
+assert_has "and its verdict's round is unknown" "$LOG" "round=unknown/3"
+# A failing round posted while CI ran is counted before the merge too.
+LAND_ENV="HEAD_SHA=local $OK_DESC PR_COMMITS=$C1,$C2,$H FAILED=$C1,$C2 FAILED_LATE=$H"
+landing 7
+assert_eq "a round that spends the budget while CI runs stops the merge" "$RC" 1
+assert_eq "found on the second count" "$(cat "$R/gh.log.timeline")" "2"
+assert_has "saying it did not converge" "$OUT" "its review did not converge - 3 failing norma/review rounds, the budget is 3 - nothing merged. The owner lands it with scripts/harness/land --owner 7"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local $OK_DESC BASE_CHANGED=1"
+landing --owner 7
+assert_eq "the owner lands it whatever its rounds" "$RC" 0
 LAND_ENV="HEAD_SHA=local FILES=db/x.sql REVIEW=success REVIEW_DESC=tier=deep,min=deep,round=1/3,blocking=0,unresolved=0"
 landing 7
 assert_eq "a deep review of a path that is not the owner's is the agent's to land" "$RC" 0
