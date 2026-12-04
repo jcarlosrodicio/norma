@@ -23,6 +23,7 @@ harness: name the tests that touch this task.
   scripts/harness/verify --changed         # the selection config.sh's harness_select computes
   scripts/harness/verify --full            # only for cross-cutting changes
   scripts/harness/verify --docs-only       # the change touches nothing that needs tests
+  scripts/harness/verify --reuse           # only inert paths changed since the last verification
   scripts/harness/verify --floor           # only report what may lower the bar
   scripts/harness/verify --files           # only print the change set a selector reads
 
@@ -183,6 +184,8 @@ RECORD_NAMED=""
 RECORD_FULL_REASON=""
 RECORD_POLICY=""
 RECORD_TRUST=""
+RECORD_EVIDENCE=""
+RECORD_DELTA=""
 record_outcome() {
   [ -n "$RECORD_MODE" ] || return 0
   [ -x "$ROOT/scripts/harness/run" ] || return 0
@@ -223,6 +226,9 @@ record_outcome() {
   [ -z "$RECORD_FULL_REASON" ] || set -- "$@" full_reason="$RECORD_FULL_REASON"
   [ -z "$RECORD_POLICY" ] || set -- "$@" policy="$RECORD_POLICY"
   [ -z "$RECORD_TRUST" ] || set -- "$@" trust="$RECORD_TRUST"
+  # A reuse names the tree whose tests it stands on, and how many paths differ.
+  [ -z "$RECORD_EVIDENCE" ] || set -- "$@" evidence="$RECORD_EVIDENCE"
+  [ -z "$RECORD_DELTA" ] || set -- "$@" delta="$RECORD_DELTA"
   # Unquoted on purpose: `duration` carries nought, one or two whole fields.
   "$ROOT/scripts/harness/run" event verify "$@" $duration >/dev/null 2>&1
   set -e
@@ -230,12 +236,13 @@ record_outcome() {
 }
 
 # The temporaries of this run: the index the identity is computed in, the list
-# of submodules it corrects, and the stamp before it is published. All are
-# removed however the run ends - a `kill -9` is the one exit no trap sees, and
-# the next run cleans what it leaves.
+# of submodules it corrects, the stamp before it is published, and - for --reuse -
+# the evidence it holds while it runs. All are removed however the run ends - a
+# `kill -9` is the one exit no trap sees, and the next run cleans what it leaves.
 VERIFY_TMP_INDEX=""
 VERIFY_TMP_MOVED=""
 VERIFY_DRAFT=""
+VERIFY_HELD=""
 VERIFY_EXIT_OK=""
 on_exit() {
   rc=$?
@@ -247,6 +254,7 @@ on_exit() {
   [ -z "$VERIFY_TMP_INDEX" ] || rm -f "$VERIFY_TMP_INDEX" "$VERIFY_TMP_INDEX.lock"
   [ -z "$VERIFY_TMP_MOVED" ] || rm -f "$VERIFY_TMP_MOVED"
   [ -z "$VERIFY_DRAFT" ] || rm -f "$VERIFY_DRAFT"
+  [ -z "$VERIFY_HELD" ] || rm -f "$VERIFY_HELD"
   record_outcome
   exit "$rc"
 }
@@ -439,9 +447,9 @@ floor_report() {
 # A list of path patterns as one extended regular expression, in GitHub's path syntax.
 #
 # A copy of `land`'s, byte for byte, and the suite holds the copies to that: every
-# list that is not HARNESS_CODE_PATHS - HARNESS_FULL_PATHS, HARNESS_SELECT_PATHS -
-# is matched this way, and two readings of one pattern would let one place vouch
-# for what the other refuses.
+# list that is not HARNESS_CODE_PATHS - HARNESS_FULL_PATHS, HARNESS_SELECT_PATHS,
+# HARNESS_REUSE_INERT_PATHS - is matched this way, and two readings of one
+# pattern would let one place vouch for what the other refuses.
 path_regex() {
   set -f
   printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
@@ -534,7 +542,7 @@ bad_target() {
 # as it was. There is no --base: the change set is computed against the
 # authority commit, and an argument the agent chooses could narrow it.
 case $1 in
-  --files|--changed) [ $# -eq 1 ] || usage ;;
+  --files|--changed|--reuse) [ $# -eq 1 ] || usage ;;
   --full|--docs-only|--floor) ;;
   -*) usage ;;
   *)
@@ -598,6 +606,7 @@ if [ -n "$VERIFY_AUTH" ]; then
         printf "code=%s\n" "$(printf "%s " ${HARNESS_CODE_PATHS-})"
         printf "full=%s\n" "$(printf "%s " ${HARNESS_FULL_PATHS-})"
         printf "select=%s\n" "$(printf "%s " ${HARNESS_SELECT_PATHS-})"
+        printf "inert=%s\n" "$(printf "%s " ${HARNESS_REUSE_INERT_PATHS-})"
         case $(command -v harness_select 2>/dev/null || :) in
           harness_select) echo selector=yes ;;
           *) echo selector=no ;;
@@ -641,6 +650,12 @@ case $VERIFY_TRUST in
   error) VERIFY_ENABLED=unknown ;;
   *) VERIFY_ENABLED=no ;;
 esac
+
+# The paths whose change leaves a verification standing (--reuse). A longer list
+# lowers the bar, so it is the authority's alone: never the working tree's, and
+# with no authority, or after a trust error, there is none.
+VERIFY_INERT=""
+[ "$VERIFY_TRUST" != authority ] || VERIFY_INERT=$(flat "$(trusted inert)")
 
 # HARNESS_CODE_PATHS as a regex. An entry is a directory prefix or an exact file.
 # Matching only the prefix left code at the repository root invisible - a Go
@@ -822,9 +837,26 @@ identity_failed() {
 # A verification that starts removes the stamp, before anything runs: a failed,
 # refused or interrupted run then leaves none, rather than an older one that
 # predates the failure. The 0.28.0 stamp goes too - a v2 run supersedes it.
+#
+# A reuse takes the stamp instead - one rename, so of two runs only one can - and
+# holds it under a name of its own while it runs. Every start removes what other
+# runs hold, live or not, and then the stamp once more: a reuse publishes only
+# while what it holds is still there (finish), so evidence that a run started
+# after it was read is never published again. With no lock, the order is what
+# makes that hold: a reuse that took the stamp before this start loses what it
+# holds to the second step, and a stamp it published before that step goes with
+# the first or the third.
 start_run() {
   mkdir -p "$ROOT/.harness"
+  if [ "$1" = reused ]; then
+    VERIFY_HELD=$(mktemp "$ROOT/.harness/stamp.held.$$.XXXXXX") || VERIFY_HELD=""
+    if [ -n "$VERIFY_HELD" ] && ! mv "$VERIFY_STAMP" "$VERIFY_HELD" 2>/dev/null; then rm -f "$VERIFY_HELD"; fi
+  fi
   rm -f "$VERIFY_STAMP" "$ROOT/.harness/verified"
+  for sr_held in "$ROOT"/.harness/stamp.held.*; do
+    [ "$sr_held" = "$VERIFY_HELD" ] || rm -f "$sr_held"
+  done
+  rm -f "$VERIFY_STAMP"
   sweep "$ROOT"/.harness/stamp.draft.*
   record_from "$1" "$2"
   RECORD_TRUST=$VERIFY_TRUST
@@ -867,6 +899,23 @@ prepare_change_set() {
   [ -n "$VERIFY_CS" ] || VERIFY_CS_STATE=empty
 }
 
+# --reuse: the evidence it would stand on - the stamp on record, as it was read -
+# and what it found in it. A refusal is decided before the run starts, so it
+# leaves that stamp as it was: a true claim about the tree it names.
+VERIFY_EV_TEXT=""
+VERIFY_EV_OF=""
+VERIFY_EV_EVIDENCE=""
+VERIFY_EV_SELECTION=""
+VERIFY_EV_TARGETS=""
+VERIFY_EV_DELTA=""
+VERIFY_EV_HINT="scripts/harness/verify <test target>..."
+reuse_refused() {
+  echo "harness: --reuse refused - $1" >&2
+  [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/    /' >&2
+  echo "  Nothing is reused. Verify instead: $VERIFY_EV_HINT" >&2
+  exit 2
+}
+
 
 # ------------------------------------------------- decided before config.sh ----
 # config.sh is sourced into this shell, so it can redefine any function and set
@@ -899,6 +948,45 @@ case $1 in
       echo "  scripts/harness/verify <test target>..." >&2
       exit 2
     fi ;;
+  --reuse)
+    if [ -z "$VERIFY_AUTH" ]; then
+      echo "harness: --reuse - no authority commit: no default branch (origin/HEAD, origin/main," >&2
+      echo "  origin/master, main, master) shares history with HEAD, so nothing says which paths" >&2
+      echo "  are inert. Verify instead: scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi
+    if [ "$VERIFY_TRUST" = error ]; then
+      echo "harness: --reuse - the default branch's config.sh (at $(printf '%.7s' "$VERIFY_AUTH")) could not be evaluated" >&2
+      echo "  (a trust error), so nothing trusted says which paths are inert, and reuse is off." >&2
+      echo "  Verify instead: scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi
+    if [ -z "$VERIFY_INERT" ]; then
+      echo "harness: --reuse is off: the default branch's config.sh declares no HARNESS_REUSE_INERT_PATHS." >&2
+      if [ -n "$(literal HARNESS_REUSE_INERT_PATHS < "$CONFIG" | tr -d ' ')" ]; then
+        echo "  This change's config.sh declares some, and a change cannot declare its own inert" >&2
+        echo "  paths: they count once they are on the default branch." >&2
+      fi
+      echo "  Verify instead: scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi
+    # Read once: a concurrent run may publish or remove a stamp at any moment, and
+    # everything below judges this copy.
+    if [ -f "$VERIFY_STAMP" ] && [ ! -L "$VERIFY_STAMP" ]; then
+      VERIFY_EV_TEXT=$(cat "$VERIFY_STAMP" 2>/dev/null) || VERIFY_EV_TEXT=""
+    elif [ -e "$VERIFY_STAMP" ] || [ -L "$VERIFY_STAMP" ]; then
+      VERIFY_EV_TEXT=""
+    else
+      if [ -e "$ROOT/.harness/verified" ]; then
+        echo "harness: --reuse - the only stamp on record is a 0.28.0 one, which names no tree: there is" >&2
+        echo "  no evidence to reuse." >&2
+      else
+        echo "harness: --reuse - no verification on record to reuse. A run that starts removes the" >&2
+        echo "  stamp, and one that fails leaves none." >&2
+      fi
+      echo "  Verify instead: scripts/harness/verify <test target>..." >&2
+      exit 2
+    fi ;;
 esac
 
 # T0, for every run that may record. A failure here is a run that started and
@@ -909,6 +997,7 @@ case $1 in
   --full) measure_t0 full --full ;;
   --docs-only) measure_t0 docs-only docs-only ;;
   --changed) measure_t0 changed --changed ;;
+  --reuse) measure_t0 reused --reuse ;;
   *) measure_t0 selected "$*" ;;
 esac
 
@@ -917,6 +1006,97 @@ esac
 if [ "$1" = "--files" ]; then
   change_set || { echo "harness: --files - git could not compute the change set" >&2; exit 2; }
   exit_ok
+fi
+
+# --reuse vouches for this tree with tests that ran on an earlier one: the
+# evidence the stamp on record names. Every condition is judged here, on the copy
+# read above, before config.sh is sourced - and any one that fails refuses:
+#
+#   - the stamp is v2 evidence of tests: full, selected or changed, its evidence
+#     its own tree - or a reuse, which names the evidence it stood on and the mode
+#     that ran, so a reuse of a reuse still points at the tree the tests ran on;
+#   - made on this branch, against a base HEAD still contains and that is the
+#     authority commit now: the same base is the same trusted policy;
+#   - every path that differs between the evidence's tree and this one is inert:
+#     listed by the authority's HARNESS_REUSE_INERT_PATHS, and neither code, a
+#     full trigger, the harness, the hook, nor named like a test, whatever that
+#     list says;
+#   - what this change requires is what the evidence ran: the full suite did, or
+#     the selector, asked about this change now, answers a subset of its targets
+#     (that last part runs after config.sh, which defines the selector).
+if [ "$1" = "--reuse" ]; then
+  ev_field() {
+    [ "$(printf '%s\n' "$VERIFY_EV_TEXT" | grep -c "^$1=")" = 1 ] || return 1
+    printf '%s\n' "$VERIFY_EV_TEXT" | sed -n "s/^$1=//p"
+  }
+  rj_bad="the stamp on record is not one a 0.29.0 gate wrote: unreadable, a key missing or repeated, or trees that do not agree."
+  [ "$(printf '%s\n' "$VERIFY_EV_TEXT" | head -n 1)" = norma.stamp/2 ] || reuse_refused "$rj_bad"
+  { rj_mode=$(ev_field mode) && rj_branch=$(ev_field branch) && rj_base=$(ev_field base) \
+    && rj_tree=$(ev_field tree) && rj_ev=$(ev_field evidence) && rj_sel=$(ev_field selection); } \
+    || reuse_refused "$rj_bad"
+  case $rj_mode in
+    full|selected|changed)
+      VERIFY_EV_OF=$rj_mode
+      [ "$rj_ev" = "$rj_tree" ] || reuse_refused "$rj_bad" ;;
+    reused)
+      VERIFY_EV_OF=$(ev_field evidence_mode) || reuse_refused "$rj_bad"
+      case $VERIFY_EV_OF in full|selected|changed) ;; *) reuse_refused "$rj_bad" ;; esac ;;
+    *) reuse_refused "the verification on record is $rj_mode: it ran no test, so there is nothing to reuse." ;;
+  esac
+  for rj_t in "$rj_tree" "$rj_ev"; do
+    case $rj_t in ''|*[!0-9a-f]*) reuse_refused "$rj_bad" ;; esac
+  done
+  VERIFY_EV_TARGETS=$(printf '%s\n' "$VERIFY_EV_TEXT" | sed -n 's/^target=//p')
+  [ "$VERIFY_EV_OF" = full ] || [ -n "$VERIFY_EV_TARGETS" ] || reuse_refused "$rj_bad"
+  case $VERIFY_EV_OF in
+    full) VERIFY_EV_HINT="scripts/harness/verify --full" ;;
+    changed) VERIFY_EV_HINT="scripts/harness/verify --changed" ;;
+    *) VERIFY_EV_HINT="scripts/harness/verify $(printf '%s\n' "$VERIFY_EV_TARGETS" | tr '\n' ' ' | sed 's/ $//')" ;;
+  esac
+  [ "$rj_branch" = "$(current_branch)" ] \
+    || reuse_refused "the verification on record was made on '$rj_branch', and this is '$(current_branch)'."
+  [ "$rj_base" != - ] \
+    || reuse_refused "the verification on record has no base: it was made with no authority commit, so no trusted policy covers it."
+  git merge-base --is-ancestor "$rj_base" HEAD 2>/dev/null \
+    || reuse_refused "the verification on record was made against $rj_base, which this branch does not contain (or git could not tell)."
+  [ "$rj_base" = "$VERIFY_AUTH" ] \
+    || reuse_refused "the base moved: the verification on record was made against $(printf '%.7s' "$rj_base"), and the authority commit is now $(printf '%.7s' "$VERIFY_AUTH") - the default branch came in, and its policy with it."
+  [ "$rj_tree" != "$VERIFY_T0" ] \
+    || reuse_refused "the stamp on record already names this tree, and it is still in place: there is nothing to reuse it for."
+  [ "$(git cat-file -t "$rj_ev" 2>/dev/null)" = tree ] \
+    || reuse_refused "the tree the tests ran on, $rj_ev, is not in this repository (git gc removes trees nothing reaches)."
+  VERIFY_EV_DELTA=$(names_between "$rj_ev" "$VERIFY_T0") \
+    || reuse_refused "git could not compare this tree with the one the tests ran on."
+  [ -n "$VERIFY_EV_DELTA" ] \
+    || reuse_refused "this is the very tree the tests ran on: verify it, rather than reuse it."
+  # What is not inert, each for its own reason. A pattern grep cannot read
+  # refuses: a list that matches nothing would call everything inert.
+  rj_rel=$(printf '%s\n' "$VERIFY_EV_DELTA" | relevant_names) \
+    || reuse_refused "a HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS pattern cannot be read."
+  rj_test=$(printf '%s\n' "$VERIFY_EV_DELTA" | grep -E "$FLOOR_TEST") || [ $? -eq 1 ] \
+    || reuse_refused "the test-name pattern cannot be read."
+  rj_out=$(printf '%s\n' "$VERIFY_EV_DELTA" | grep -Ev "^($(path_regex "$VERIFY_INERT"))\$") || [ $? -eq 1 ] \
+    || reuse_refused "a HARNESS_REUSE_INERT_PATHS pattern cannot be read."
+  if [ -n "$rj_rel$rj_test$rj_out" ]; then
+    reuse_refused "these paths changed since the tests ran, and are not inert:" "$( {
+      printf '%s\n' "$rj_rel" | sed 's/^/R /'
+      printf '%s\n' "$rj_test" | sed 's/^/T /'
+      printf '%s\n' "$rj_out" | sed 's/^/O /'
+      printf '%s\n' "$VERIFY_EV_DELTA" | sed 's/^/D /'
+    } | awk '{ t = substr($0, 1, 1); p = substr($0, 3) }
+      p == "" { next }
+      t == "R" { rel[p] = 1; next }
+      t == "T" { tst[p] = 1; next }
+      t == "O" { out[p] = 1; next }
+      p in rel { print p "  - needs tests: code, a full trigger, the harness or the hook"; next }
+      p in tst { print p "  - named like a test"; next }
+      p in out { print p "  - not in the default branch'"'"'s HARNESS_REUSE_INERT_PATHS" }')"
+  fi
+  if [ "$VERIFY_EV_OF" != full ] && [ "$VERIFY_ENABLED" != yes ]; then
+    reuse_refused "the tests on record were a named selection, and no selector is enabled to say what this change requires: only a full verification can be reused here."
+  fi
+  VERIFY_EV_EVIDENCE=$rj_ev
+  VERIFY_EV_SELECTION=$rj_sel
 fi
 
 # A change that needs no tests cannot name the tests involved in it, so the gate
@@ -950,8 +1130,9 @@ if [ "$1" = "--docs-only" ]; then
   fi
 fi
 
-# The verdict on the change, for --changed and for a named run while a selector
-# is enabled (or may be: a trust error). In this order: the mandatory full
+# The verdict on the change, for --changed, for a named run while a selector is
+# enabled (or may be: a trust error), and for a reuse of a selection - which must
+# cover what the change requires now. In this order: the mandatory full
 # triggers, before anything can narrow the run; then nothing that needs tests;
 # then a trust error, which narrows nothing; only then the selector, after
 # config.sh is sourced. VERIFY_TRIGGER is the reason the full suite runs, or
@@ -962,7 +1143,8 @@ VERIFY_CS_STATE=""
 VERIFY_TRIGGER=""
 VERIFY_NEEDS=""
 VERIFY_SELECTING=no
-if [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; }; then
+if [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; } \
+  || { [ "$1" = "--reuse" ] && [ "$VERIFY_EV_OF" != full ]; }; then
   VERIFY_SELECTING=yes
   patterns_readable
   prepare_change_set
@@ -990,7 +1172,9 @@ if [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH
   if [ "$VERIFY_TRUST" = error ] && [ "$VERIFY_NEEDS" != none ]; then VERIFY_TRIGGER=trust_error; fi
 fi
 readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
-  VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING
+  VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING \
+  VERIFY_INERT VERIFY_EV_TEXT VERIFY_EV_OF VERIFY_EV_EVIDENCE VERIFY_EV_SELECTION VERIFY_EV_TARGETS VERIFY_EV_DELTA \
+  VERIFY_EV_HINT
 
 # Sourced with the policy lists unset: a value the caller exported is not the
 # project's, and would read differently here and in the hook.
@@ -1109,6 +1293,10 @@ RS_OUT
 # Otherwise the stamp is drafted beside its final name and published by a
 # rename, so a reader sees the old stamp, the new one or none - never half.
 #
+# A reuse publishes only while it still holds the evidence it took, and looks
+# again once it has: if another run started meanwhile, what it holds is gone, and
+# so is anything it published (start_run).
+#
 #   finish <mode> <selection summary> [<target>...]
 finish() {
   tree_of_worktree || identity_failed
@@ -1137,11 +1325,19 @@ finish() {
     for fin_target in "$@"; do printf 'target=%s\n' "$fin_target"; done
     printf '%s\n' "base=$VERIFY_BASE" \
       "tree=$VERIFY_T0" \
-      "evidence=$VERIFY_T0" \
-      "run_id=${fin_run:--}"
+      "evidence=${VERIFY_EV_EVIDENCE:-$VERIFY_T0}"
+    [ -z "$VERIFY_EV_OF" ] || printf 'evidence_mode=%s\n' "$VERIFY_EV_OF"
+    printf '%s\n' "run_id=${fin_run:--}"
   } > "$VERIFY_DRAFT"
-  mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
-  VERIFY_DRAFT=""
+  if [ -n "$VERIFY_HELD" ]; then
+    [ -e "$VERIFY_HELD" ] || reuse_withdrawn
+    mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
+    VERIFY_DRAFT=""
+    [ -e "$VERIFY_HELD" ] || { rm -f "$VERIFY_STAMP"; reuse_withdrawn; }
+  else
+    mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
+    VERIFY_DRAFT=""
+  fi
   echo "harness: recorded in .harness/stamp - tree $VERIFY_T0"
   echo "  It names the content and mode of every non-ignored file. Not: ignored files, the"
   echo "  toolchain, the machine, dirty submodule contents, LFS objects (only pointers),"
@@ -1153,6 +1349,60 @@ finish() {
       echo "harness: a selection of $# targets against $fin_against, not the full suite" ;;
   esac
 }
+reuse_withdrawn() {
+  RECORD_REASON=withdrawn
+  echo "harness: --reuse - another verification started while this one ran, so the evidence it" >&2
+  echo "  stood on is no longer on record, and nothing is published. Verify instead: $VERIFY_EV_HINT" >&2
+  exit 1
+}
+
+# --reuse, judged before config.sh was sourced - all but the selector's answer,
+# asked here, before the run starts: a refusal still leaves the stamp as it was.
+# Then the run starts by taking the stamp, which must be the one that was judged,
+# and runs the static gates - where documentation validators live - and no test.
+if [ "$1" = "--reuse" ]; then
+  if [ "$VERIFY_EV_OF" != full ]; then
+    if [ -n "$VERIFY_TRIGGER" ]; then
+      reuse_refused "this change requires the full suite (FULL $VERIFY_TRIGGER), and the tests on record were a selection."
+    elif [ "$VERIFY_NEEDS" = tests ]; then
+      VERIFY_FULL=""
+      VERIFY_COMPUTED=""
+      run_selector
+      [ -z "$VERIFY_FULL" ] \
+        || reuse_refused "the selector requires the full suite for this change (FULL $VERIFY_FULL), and the tests on record were a selection."
+      ru_missing=$( { printf '%s\n' "$VERIFY_EV_TARGETS" | sed 's/^/E /'; printf '%s\n' "$VERIFY_COMPUTED" | sed 's/^/C /'; } \
+        | awk '{ t = substr($0, 1, 1); p = substr($0, 3) } t == "E" { ran[p] = 1; next } p != "" && !(p in ran) && !seen[p]++ { print p }')
+      [ -z "$ru_missing" ] \
+        || reuse_refused "the selector requires targets for this change that the tests on record did not run:" "$ru_missing"
+    fi
+  fi
+  begin reused --reuse
+  if [ ! -f "$VERIFY_HELD" ] || [ "$(cat "$VERIFY_HELD" 2>/dev/null)" != "$VERIFY_EV_TEXT" ]; then
+    RECORD_REASON=evidence_changed
+    echo "harness: --reuse - the stamp on record changed or went while this run started: another run" >&2
+    echo "  started or published at the same moment. Nothing is reused. Verify instead: $VERIFY_EV_HINT" >&2
+    exit 1
+  fi
+  RECORD_SELECTION=$VERIFY_EV_SELECTION
+  RECORD_SOURCE=reused
+  RECORD_EVIDENCE=$VERIFY_EV_EVIDENCE
+  RECORD_DELTA=$(printf '%s\n' "$VERIFY_EV_DELTA" | wc -l | tr -d ' ')
+  echo "harness: reuse - $RECORD_DELTA path(s) changed since the tests ran on tree $VERIFY_EV_EVIDENCE, every one inert:"
+  echo "  static gates only, no tests"
+  harness_gates
+  set --
+  if [ -n "$VERIFY_EV_TARGETS" ]; then
+    while IFS= read -r ru_target; do set -- "$@" "$ru_target"; done <<RU_TARGETS
+$VERIFY_EV_TARGETS
+RU_TARGETS
+  fi
+  finish reused "$VERIFY_EV_SELECTION" "$@"
+  if [ "$VERIFY_EV_OF" = full ]; then ru_ran="the full suite"; else ru_ran="a selection of $# targets"; fi
+  echo "harness: reused - the tests ($ru_ran) ran on tree $VERIFY_EV_EVIDENCE, not on this one. The"
+  echo "  $RECORD_DELTA path(s) in between are the default branch's declared inert paths; nothing shows that"
+  echo "  no test reads them."
+  exit_ok
+fi
 
 
 # --docs-only, judged before config.sh was sourced: nothing in the change needs

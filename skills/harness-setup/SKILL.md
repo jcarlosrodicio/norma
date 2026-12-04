@@ -85,6 +85,13 @@ depend only on domain and ports?" gets a decision.
 3. The command that runs **one** named test target, and the one that runs
    everything.
 4. The top-level directories that count as code, for `HARNESS_CODE_PATHS`.
+5. Only if the owner asks for it: `HARNESS_REUSE_INERT_PATHS`, the paths whose
+   change lets `verify --reuse` keep the last verification - the gates run, the
+   tests do not. Empty is the default and leaves reuse off. Declare only outputs
+   nothing reads - reports, run summaries, archived change folders - never a file
+   a test opens. Check the list once before writing it: in a scratch worktree,
+   alter or delete those paths and run `verify --full`; the result must not
+   change. It counts once it is on the default branch.
 
 ### Round 2 - the loop (`docs/harness/mandatory-steps.md`)
 

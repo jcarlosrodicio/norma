@@ -152,7 +152,11 @@ and you justify it in the report - and for a change to the harness itself
 and refuses the moment it sees a path that needs tests, so it is not a way around
 them. Where `config.sh` defines `harness_select` on the default branch,
 `scripts/harness/verify --changed` lets the project's selector pick the targets, and
-a named run adds what the selector requires to what you named.
+a named run adds what the selector requires to what you named. Where the default
+branch's `config.sh` declares `HARNESS_REUSE_INERT_PATHS`, a change that only
+touched those paths since the last verification - a report, a summary -
+re-stamps with `scripts/harness/verify --reuse`: the gates run, the tests do not.
+Anything else it refuses, naming what to run instead; run that.
 
 Once the tests are green the gate also prints the **floor guard**: what in this
 change may lower the bar - a skip or focus marker, a suppression comment, a stub,
