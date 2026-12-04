@@ -207,10 +207,22 @@ HARNESS_SELECT_PATHS=""
 # From the default branch, for the reason --landing reads from there: read from the
 # working tree, a branch could set HARNESS_LAND_NO_CI="**" and skip its own CI.
 # config.sh only defines settings and functions; nothing in it runs when sourced.
+# What the default branch says, unread, is a doubt: the defaults require no review
+# and leave nothing to the owner, so with them only the owner lands (CONF_DOUBT).
+# It is tried in a subshell first, at the checkout's root like the real one: a
+# line that fails would end land halfway, or leave half the settings.
+CONF_DOUBT=""
 base=$(default_branch)
 if [ -n "$base" ] && conf=$(git show "$base:scripts/harness/config.sh" 2>/dev/null); then
-  eval "$conf"
+  set +e; (set -e; eval "$conf") >/dev/null 2>&1; rc=$?; set -e
+  if [ $rc -eq 0 ]; then
+    eval "$conf"
+  else
+    CONF_DOUBT="scripts/harness/config.sh on $base fails when evaluated, so its settings are not known"
+    echo "land: $CONF_DOUBT - landing with the defaults, and only the owner may land: wait for CI, $HARNESS_LAND_METHOD" >&2
+  fi
 else
+  CONF_DOUBT="the settings in scripts/harness/config.sh on the default branch could not be read"
   if [ -n "$base" ]; then
     echo "land: no scripts/harness/config.sh on $base - landing with the defaults: wait for CI, $HARNESS_LAND_METHOD" >&2
   else
@@ -394,6 +406,7 @@ owner_paths() {
 # nothing when it is not: an Owner review, its paths, its review rounds when tiers
 # are on, then its floor.
 owner_reason() {
+  [ -z "$CONF_DOUBT" ] || { echo "$CONF_DOUBT"; return; }
   case "$1" in ''|*[!0-9a-f]*) echo "its head commit could not be read"; return ;; esac
   r=$(owner_review "$PR" "$REPO")
   [ -z "$r" ] || { echo "$r"; return; }
