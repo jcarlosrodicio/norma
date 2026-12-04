@@ -2713,6 +2713,88 @@ assert_nofile "install never writes through a dangling REVIEW.md link" "$R.outsi
 assert_eq "and leaves the link as it was" "$(readlink REVIEW.md)" "$R.outside"
 done_repo
 
+# Every write install and upgrade make follows a symlink - cp, chmod, `>`, `>>`,
+# and any write into a directory reached through one. A link that dangles or
+# leaves the repository must stop the run with nothing written outside, whichever
+# helper the write goes through. Each case below reaches a different one.
+refused_outside() {
+  assert_eq "$1: refused" "$RC" 2
+  assert_has "$1: saying why" "$OUT" "refusing to write $2"
+  assert_eq "$1: nothing written outside the repository" "$(ls -A "$R.out" 2>/dev/null)" ""
+}
+
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+mkdir -p "$R.out"
+rm scripts/harness/verify
+ln -s "$R.out/verify" scripts/harness/verify
+set +e; OUT=$("$NORMA" upgrade --force 2>&1); RC=$?; set -e
+refused_outside "an owned file that is a dangling link out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" scripts
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "an owned file under a directory linked out" scripts/harness/verify
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" docs
+ln -s "$R.out" docs/harness
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a project template under a directory linked out" docs/harness/mandatory-steps.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out" .agents
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "a vendored skill under a directory linked out" .agents/skills/
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/agents.md" AGENTS.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside "AGENTS.md as a dangling link out" AGENTS.md
+rm -rf "$R.out"
+done_repo
+
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out"
+ln -s "$R.out/gitignore" .gitignore
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+refused_outside ".gitignore as a dangling link out" .gitignore
+rm -rf "$R.out"
+done_repo
+
+# A link that stays inside the repository is written through as before, and a
+# dangling CLAUDE.md is replaced, never followed.
+new_repo
+echo '{}' > package.json
+mkdir -p "$R.out" config
+: > config/gitignore
+ln -s config/gitignore .gitignore
+ln -s "$R.out/claude.md" CLAUDE.md
+set +e; OUT=$("$NORMA" install --profile node 2>&1); RC=$?; set -e
+assert_eq "a link that stays inside the repository is not refused" "$RC" 0
+assert_has "and is written through" "$(cat config/gitignore)" ".harness/"
+assert_eq "a dangling CLAUDE.md link is replaced by the one to AGENTS.md" "$(readlink CLAUDE.md)" "AGENTS.md"
+assert_eq "and nothing is written where it pointed" "$(ls -A "$R.out")" ""
+rm -rf "$R.out"
+done_repo
+
 # git and the review read the exact name. A review.md in another case, on disk or
 # only in the index, must not get a REVIEW.md beside it - on a case-insensitive
 # checkout that would land on top of it.

@@ -73,6 +73,17 @@ use it first on a repository that already has content.
 
 Installing twice changes nothing - there is a test for it.
 
+**Neither `install` nor `upgrade` writes through a symlink that leaves the
+repository or points nowhere.** `cp`, `chmod`, `>` and `>>` all follow one, and so
+does a write into a directory reached through one, so a `scripts`, `docs/harness`,
+`.agents`, `AGENTS.md` or `.gitignore` linked elsewhere would have the harness
+create or overwrite a file somewhere else on the machine. Every write checks its
+destination first (`safe_dest`) and the run stops with `refusing to write <path>`
+and exit 2. A link that stays inside the repository, like `CLAUDE.md` ->
+`AGENTS.md`, is written through as before; the links the harness itself replaces -
+`.claude/skills/<name>`, `CLAUDE.md` when it dangles, the self-hosted
+`.agents/skills/<name>` - are replaced, never followed.
+
 ## `norma upgrade [--force]`
 
 Re-vendors only what the harness owns: the gate, the run context, the land
