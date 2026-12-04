@@ -2,7 +2,7 @@
 name: adversarial-review
 description: Use after an implementation passes its own tests and verification, before committing or archiving a change - an independent red-team pass that assumes the work is wrong and tries to break it. Also use when the user asks for a devil's advocate, red-team or independent review.
 metadata:
-  version: "1.7.0"
+  version: "1.8.0"
 ---
 
 # adversarial-review
@@ -80,7 +80,9 @@ rules here apply alone.
   `docs/harness/mandatory-steps.md` names the change's area as one that also
   requires `code-auditing`.
 
-A higher tier than the minimum is always allowed; a lower one never is.
+Whatever the rules above give, a change touching authentication, credentials,
+permissions, payments or personal data is reviewed at **deep**. A higher tier than
+the minimum is always allowed; a lower one never is.
 
 What each tier runs:
 
@@ -430,8 +432,58 @@ commit it found it in, which is the only thing a merge can check. A project with
 tier the review ran at, no lower than the minimum `scripts/harness/land --tier
 <pr>` prints; `land` counts the round itself.
 
+**Never record or post counts a review did not produce.** A review that timed
+out, failed or came back without a verdict produced none, and nothing stands in
+for them - not an estimate, not the author's tally, not the previous round's.
+
 Whether this method catches what it should is measured, not assumed:
 [`references/evals.md`](references/evals.md) says how, for anyone changing it.
+
+## Answering the findings - the author's part
+
+Read this section before answering a round's findings. The review keeps every
+finding it cannot refute - that is its job. The author's is to answer each one,
+and every finding ends in one of three states:
+
+- **Fixed** - with the smallest change that resolves it. Prefer deleting or
+  narrowing code to adding a guard, a helper, a cache or an option. Where the
+  finding is a defect in the behaviour this change is for and no test catches it,
+  add the one test that fails without the fix.
+- **Disputed** - you checked it, and it is wrong. Say why with evidence a reader
+  can check - a `file:line`, a test, a command's output - never with a restatement
+  of what you meant. A finding you argue with instead of checking is a finding you
+  did not understand yet.
+- **Deferred** - a real point outside what this change is for: another path, a
+  case nobody hit, a small cost. One line each, kept in the report as a follow-up.
+  A blocking finding is never deferred, and the severity is the review's - not
+  yours to lower by deferring.
+
+Write the answers under the findings in the review's report as you go - never
+editing the findings themselves. The next round reads them there, and the session
+that answers is often not the one that reviewed.
+
+An answer is not a closure: closing a finding is the review's call. Until a round
+closes it, a finding you disputed or deferred is still open, and the counts posted
+with `land --review` are the ones that round produced - `unresolved` as defined
+above.
+
+**Do not accept a finding to end the loop.** Agreeing with a wrong finding is how a
+change grows code nobody needed. Disagree with evidence, and let the next round
+judge it.
+
+**Watch the size.** Note the size of the change before the first review and again
+after each round of fixes - `git diff --shortstat` against the base, plus the new
+files it does not count until they are added - and put both in the report. If the
+fixes grew the change, look first for what to cut: a review loop grows a change
+one cheap-looking fix at a time, and the change you deliver should still be the
+one you planned.
+
+Findings the **owner** gave you in the conversation are not the review's: they are
+the human's decision, and they are not in the review's counts. Fix them; where you
+believe one is wrong, tell the owner with your evidence and leave the decision to
+them. Never defer one or set it aside on your own. Unsupervised there is nobody to
+tell: whether to apply it changes what gets built, which is the first reason
+`.agents/skills/auto-run-task/SKILL.md` stops on.
 
 ---
 

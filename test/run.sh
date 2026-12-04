@@ -2882,7 +2882,6 @@ assert_has "the loop's last stage is still the human's" "$rt" "## 9. Hand over"
 # with, and closes AFTER the archive. Both ends are load-bearing and both are
 # prose, so they are asserted rather than trusted.
 assert_has "run-task opens the run context on the branch stage" "$rt" "scripts/harness/run start"
-assert_has "saying why a task run is not an agent session" "$rt" "not an agent session"
 assert_has "and closes it at stage 8" "$rt" "scripts/harness/run close"
 # Closing before the archive means the archive moves the summary and every link
 # to it is written against a path that stops existing.
@@ -2961,7 +2960,6 @@ assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap**
 # skills that stop the loop have to name that budget rather than a fixed three.
 assert_has "or after the project's budget, with tiers on" "$adv" "the cap is
 \`HARNESS_REVIEW_MAX_ROUNDS\`"
-assert_has "and run-task stops at the same budget" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "the round \`HARNESS_REVIEW_MAX_ROUNDS\` sets"
 assert_has "a defect the change did not write is reported apart and never blocks" "$adv" "**Pre-existing**, apart from the rest"
 assert_has "and is counted on its own" "$adv" "pre_existing=<n>"
 # Working code still rests on calls nobody asked for - a data shape, a timeout
@@ -3051,20 +3049,18 @@ assert_has "and the drop travels after the code that stopped using it" "$backend
 assert_has "the key ideas say it too" "$backend" "expands, then contracts."
 assert_has "run-task hands over the decisions it took, least sure first" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "least confident first"
 assert_has "auto-run-task logs the decisions nobody asked about" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "**Decisions nobody asked about.**"
-assert_has "run-task ends the loop on a third blocking round" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "**The third round that still blocks ends the loop"
-assert_has "auto-run-task escalates it" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "A review whose third round still blocks is this reason too"
 # The reviewer keeps every finding it cannot refute, by design; an author who then
 # fixes everything grows the change one cheap-looking fix at a time. Each finding
 # ends in a state the next round judges, and the size of the change is watched.
 rt_rev=$(sed -n '/^## 6. Review/,/^## 7. Document/p' "$HOME_DIR/skills/run-task/SKILL.md")
-assert_has "run-task answers every finding: fixed" "$rt_rev" "- **Fixed**"
-assert_has "disputed, with evidence" "$rt_rev" "- **Disputed**"
-assert_has "or deferred, never a blocking one" "$rt_rev" "A blocking finding is never deferred"
-assert_has "and an answer is not a closure" "$rt_rev" "a finding you disputed or deferred is still open"
-assert_has "agreeing to end the loop is refused" "$rt_rev" "**Do not accept a finding to end the loop.**"
-assert_has "the size of the change is measured before and after" "$rt_rev" "git diff --shortstat"
-assert_has "and a change the fixes grew is cut first" "$rt_rev" "for what to cut"
-assert_has "the owner's findings are not the author's to defer" "$rt_rev" "Never defer one or set it aside on your own"
+answers=$(sed -n "/^## Answering the findings - the author's part/,\$p" "$HOME_DIR/skills/adversarial-review/SKILL.md")
+assert_has "the author answers every finding: fixed" "$answers" "- **Fixed**"
+assert_has "disputed, with evidence" "$answers" "- **Disputed**"
+assert_has "or deferred" "$answers" "- **Deferred**"
+assert_has "and an answer is not a closure" "$answers" "a finding you disputed or deferred is still open"
+assert_has "agreeing to end the loop is refused" "$answers" "**Do not accept a finding to end the loop.**"
+assert_has "the size of the change is measured before and after" "$answers" "git diff --shortstat"
+assert_has "and a change the fixes grew is cut first" "$answers" "for what to cut"
 assert_has "a review that did not run is no verdict" "$rt_rev" "is not a verdict"
 assert_has "adversarial-review says what unresolved counts" "$adv" "\`unresolved\` is what the round"
 assert_has "including what the author disputed or deferred" "$adv" "disputed or deferred, until a round"
@@ -3078,8 +3074,6 @@ assert_has "and logs the findings it did not fix" "$(cat "$HOME_DIR/skills/auto-
 auto_land=$(sed -n '/^4\. \*\*Land it or stop at it/,/^If there is no remote/p' "$HOME_DIR/skills/auto-run-task/SKILL.md")
 assert_has "auto-run-task stays with land until it exits" "$auto_land" "the run ends when \`land\` does"
 assert_has "in the background only where the agent is woken" "$auto_land" "background command ends"
-assert_has "run-task's hand-over says the same" \
-  "$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")" "until it exits"
 assert_has "and so does the loop template" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "stays with it until"
 assert_has "only where the agent is woken" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "agent is woken"
 assert_has "and a second failed review stops the loop" "$rt_rev" "A second failure"
@@ -3095,8 +3089,6 @@ assert_has "and a pull request opens with the problem" "$commit_md" "one to thre
 assert_has "auto-run-task holds the agent to the same" "$(cat "$HOME_DIR/skills/auto-run-task/SKILL.md")" "Never begin a comment with \`Owner review\`"
 assert_has "and names it among the owner's reasons" "$auto_land" "starts \`Owner review\`"
 assert_has "and stops at the pull request when land finds one" "$auto_land" "is not a failure to fix"
-assert_has "as run-task does" "$(sed -n '/^## 9. Hand over/,/^## Reporting honestly/p' "$HOME_DIR/skills/run-task/SKILL.md")" "left open for them"
-assert_has "as run-task does" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "carries an \`Owner review\` comment"
 assert_has "and the loop template" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "with a first line that starts \`Owner review\`"
 assert_no "which no longer just sends it to the background" "$(cat "$HOME_DIR/templates/mandatory-steps.md")" "in the background, once it is open"
 # Unsupervised, the archive has to travel inside the pull request: there is no
@@ -3131,6 +3123,144 @@ for r in $refs; do
     no "the '$r' a skill points at is a skill install ships" "not in VENDORED_SKILLS"
   fi
 done
+
+# Every pointer resolves. A skill or a template that names another file, or a
+# section of one, sends the agent there at the stage that needs it - and since
+# 0.29.0 most rules live in one owner with pointers elsewhere, so a dead pointer
+# is a rule the agent never reads. Paths are mapped from where an installed
+# project has them to where this repository keeps them. A section is named as
+# "Heading" in `path` - the form docs/03-skills.md asks for.
+pointer_target() {
+  case $1 in
+    ../../*) pointer_target "${1#../../}" ;;
+    .agents/skills/openspec-*) ;;
+    .agents/skills/*) printf '%s/skills/%s' "$HOME_DIR" "${1#.agents/skills/}" ;;
+    docs/harness/*) printf '%s/templates/%s' "$HOME_DIR" "${1#docs/harness/}" ;;
+    scripts/harness/verify|scripts/harness/run|scripts/harness/land)
+      printf '%s/core/%s' "$HOME_DIR" "${1#scripts/harness/}" ;;
+  esac
+}
+heading_in() {
+  awk -v t="$2" '/^#+ / { h = $0; sub(/^#+ +/, "", h); sub(/^[0-9]+\. /, "", h); if (h == t) f = 1 } END { exit !f }' "$1"
+}
+for doc in "$HOME_DIR"/skills/*/SKILL.md "$HOME_DIR"/skills/*/references/*.md "$HOME_DIR"/templates/*.md; do
+  name=${doc#"$HOME_DIR"/}
+  for p in $(grep -oE '\.agents/skills/[a-z0-9-]+/[A-Za-z0-9_./-]*|docs/harness/[a-z0-9-]+\.md|scripts/harness/[a-z]+' "$doc" | sed 's/\.*$//' | sort -u); do
+    target=$(pointer_target "$p")
+    [ -n "$target" ] || continue
+    assert_file "$name points at $p, which exists" "$target"
+  done
+  case $doc in */references/*) continue ;; esac
+  # Relative links: only the ones a reader of the vendored copy can follow.
+  for p in $(grep -oE '\]\([^)#: <]+\)' "$doc" | sed 's/^](//; s/)$//' | sort -u); do
+    target=$(pointer_target "$p")
+    [ -n "$target" ] || target=$(dirname "$doc")/$p
+    assert_file "$name links $p, which exists" "$target"
+  done
+  flat_doc=$(tr -s '[:space:]' ' ' < "$doc")
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    title=$(printf '%s' "$ref" | sed 's/^"\(.*\)" in `.*`$/\1/')
+    p=$(printf '%s' "$ref" | sed 's/^".*" in `\(.*\)`$/\1/')
+    target=$(pointer_target "$p")
+    if [ -n "$target" ] && heading_in "$target" "$title"; then
+      ok "$name points at \"$title\" in $p, which is a heading there"
+    else
+      no "$name points at \"$title\" in $p, which is a heading there" "no such heading in ${target:-an unmapped path}"
+    fi
+  done <<SECTIONS
+$(printf '%s\n' "$flat_doc" | grep -o '"[^"]*" in `[^`]*`' | sort -u)
+SECTIONS
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    if grep -q "^## Step $n - " "$HOME_DIR/templates/mandatory-steps.md"; then
+      ok "$name points at step $n of the loop template, which exists"
+    else
+      no "$name points at step $n of the loop template, which exists" "no '## Step $n' heading"
+    fi
+  done <<STEPS
+$(printf '%s\n' "$flat_doc" | grep -oE 'step [0-9]+ of `docs/harness/mandatory-steps.md`|`docs/harness/mandatory-steps.md` step [0-9]+' |
+  sed 's/[^0-9]*\([0-9]*\)[^0-9]*$/\1/' | sort -u)
+STEPS
+done
+
+# The normative inventory. 0.29.0 gave each rule of the loop one owner, and the
+# other files point at it instead of repeating it - so a rule deleted from its
+# owner is deleted everywhere. These are the rules whose loss would let an agent
+# through something the harness exists to stop. Whitespace is folded, so
+# rewrapping a paragraph passes; rewording a rule fails, on purpose.
+while IFS='|' read -r owner rule; do
+  [ -n "$owner" ] || continue
+  assert_has "$owner keeps: $rule" "$(tr -s '[:space:]' ' ' < "$HOME_DIR/$owner")" "$rule"
+done <<'INVENTORY'
+skills/auto-run-task/SKILL.md|Never `git commit --no-verify`, and never edit `scripts/harness/verify`, `.githooks/pre-commit` or `scripts/harness/config.sh` to make a run pass.
+skills/auto-run-task/SKILL.md|Never delete, skip, `xfail`, `@Ignore` or loosen an assertion in a test that fails because of your change.
+skills/auto-run-task/SKILL.md|**Never write an evidence event by hand**
+skills/adversarial-review/SKILL.md|**Never record or post counts a review did not produce.**
+skills/adversarial-review/SKILL.md|**Three rounds is the cap** - with `HARNESS_REVIEW_TIERS=on`, the cap is `HARNESS_REVIEW_MAX_ROUNDS` in `config.sh` (3 when unset), and `land` counts the rounds from the verdicts posted.
+core/land|HARNESS_REVIEW_MAX_ROUNDS the round budget, 3 when unset.
+skills/adversarial-review/SKILL.md|A blocking finding is never deferred
+skills/adversarial-review/SKILL.md|An answer is not a closure: closing a finding is the review's call.
+skills/adversarial-review/SKILL.md|Never defer one or set it aside on your own.
+skills/adversarial-review/SKILL.md|Whatever the rules above give, a change touching authentication, credentials, permissions, payments or personal data is reviewed at **deep**.
+skills/run-task/SKILL.md|**STOP.** Put those questions to the user and wait.
+skills/run-task/SKILL.md|**STOP.** Show the user the task list before writing code.
+skills/run-task/SKILL.md|**STOP HERE.** Report to the user:
+skills/run-task/SKILL.md|Do not commit, push, open a pull request, publish, merge (but see below) or deploy. When the user approves, and only then, follow
+skills/run-task/SKILL.md|A review that timed out, failed or came back without a verdict is not a verdict: run it again. A second failure stops the loop here
+skills/run-task/SKILL.md|**When the last allowed round still blocks, stop**
+skills/run-task/SKILL.md|`--owner` is never yours to pass unless the user told you, in this conversation, to land that pull request.
+skills/run-task/SKILL.md|Never edit the `Landing:` line to change the answer.
+skills/run-task/SKILL.md|Never write the real `.env`
+skills/auto-run-task/SKILL.md|### Stop and ask - the only reasons
+skills/auto-run-task/SKILL.md|1. **The answer changes what gets built, not how.**
+skills/auto-run-task/SKILL.md|2. **The phase cannot be done without changing something outside it**
+skills/auto-run-task/SKILL.md|3. **It needs something only the human has**
+skills/auto-run-task/SKILL.md|4. **It is destructive or irreversible**
+skills/auto-run-task/SKILL.md|5. **The harness itself is what is blocking**
+skills/auto-run-task/SKILL.md|6. **Two attempts at the same failure both failed.** Not three.
+skills/auto-run-task/SKILL.md|A review whose last allowed round still blocks is this reason too
+skills/auto-run-task/SKILL.md|7. **The phase looks wrong or already done**
+skills/auto-run-task/SKILL.md|Nothing else qualifies.
+skills/auto-run-task/SKILL.md|3. **Do not open the pull request.**
+skills/auto-run-task/SKILL.md|**`owner` - which is anything `--landing` does not print as `agent`: stop at the open pull request.**
+skills/auto-run-task/SKILL.md|Never pass `land --owner`
+skills/auto-run-task/SKILL.md|never merge the pull request by any other route than the one stage 9 allows
+templates/mandatory-steps.md|exactly `Landing: agent` is `agent`; anything else - another word or case, a comment after it - is `owner`.
+templates/mandatory-steps.md|Never ask the human to run the tests.
+templates/mandatory-steps.md|It **refuses to run without a test target**
+templates/mandatory-steps.md|**refuses the moment it sees a code file**
+core/land|Everything else prints `owner`, saying why on stderr.
+core/run|A task run is not an agent session.
+core/run|Close it first:
+core/verify|Not a refusal: justify each
+skills/commit/SKILL.md|Never `git add -A` or `git add .`
+skills/commit/SKILL.md|**Never begin a comment with `Owner review`**
+INVENTORY
+
+# And every file that gave a rule away keeps a pointer to the owner, saying when
+# to read it - "Every pointer resolves" above proves the target exists.
+rt_flat=$(tr -s '[:space:]' ' ' < "$HOME_DIR/skills/run-task/SKILL.md")
+auto_flat=$(tr -s '[:space:]' ' ' < "$HOME_DIR/skills/auto-run-task/SKILL.md")
+assert_has "run-task sends the author to the review's answers before answering" "$rt_flat" \
+  'Before answering its findings, read "Answering the findings - the author'"'"'s part" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the review's output before posting a verdict" "$rt_flat" \
+  'Before posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the round cap the review owns" "$rt_flat" '"Rounds" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to auto-run-task's landing step before running land" "$rt_flat" \
+  'before running `land`, read step 4 of "Stage 9 - Deliver instead of hand over" in `.agents/skills/auto-run-task/SKILL.md`'
+assert_has "and to the gate's contract before choosing targets" "$rt_flat" \
+  'step 4 of `docs/harness/mandatory-steps.md` and the usage `scripts/harness/verify` prints. Read that step before choosing the targets'
+assert_has "and to the run context's owner when start refuses" "$rt_flat" \
+  'is owned by the header of `scripts/harness/run`; read it if `start` refuses'
+assert_has "auto-run-task sends the author to the review's answers too" "$auto_flat" \
+  'before answering the findings read "Answering the findings - the author'"'"'s part" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the review's output before posting" "$auto_flat" \
+  'Before posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and to the round cap the review owns" "$auto_flat" '"Rounds" in `.agents/skills/adversarial-review/SKILL.md`'
+# Agent- and machine-specific shortcuts are not portable instructions.
+assert_no "run-task names no agent's shortcut" "$rt_flat" "/opsx:"
+assert_no "nor a tool only some machines have" "$rt_flat" "tgrep"
 
 # Starting a task on a dirty or stale branch costs the whole loop: the diff the
 # review reads is not the change, and the gate vouches for somebody else's work.
@@ -3243,7 +3373,6 @@ assert_has "never writing agent without the owner's explicit word" "$hs_r2" "nev
 assert_has "asking for the permission as a separate question" "$hs_r2" "ask a **separate** question"
 assert_has "and the paths CI ignores, for land" "$hs_r2" "HARNESS_LAND_NO_CI"
 assert_has "and recommends cancelling superseded CI runs" "$hs_r2" "concurrency"
-assert_has "auto-run-task refuses to bypass the hook" "$auto" "--no-verify"
 assert_has "auto-run-task records what it decided instead of asking" \
   "$auto" "reports/autonomy.md"
 
