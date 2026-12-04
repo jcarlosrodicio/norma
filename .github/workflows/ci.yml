@@ -1,8 +1,8 @@
 name: CI
 
 # The suite takes about two minutes on this runner and about nine on a Mac, and it
-# used to run only when somebody remembered - and
-# what this repository publishes is the gate that stops everybody else forgetting.
+# used to run only when somebody remembered - and what this repository publishes
+# is the gate that stops everybody else forgetting.
 
 # No paths filter: `gate` is a required check on master, and a check that never
 # runs on a docs-only pull request never reports, so it would block the merge.

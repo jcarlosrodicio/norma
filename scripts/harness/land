@@ -171,8 +171,7 @@ case "${1:-}" in
     case "$BLOCKING" in ''|*[!0-9]*) usage ;; esac
     case "$UNRESOLVED" in ''|*[!0-9]*) usage ;; esac
     REVIEWING=1; set -- "$review_pr" ;;
-  # Without a pull request it would read the change from verify --files, which
-  # this version does not have.
+  # Without a pull request it would read the change from verify --files; that form is not implemented yet.
   --tier)
     [ $# -eq 2 ] || usage
     TIERING=1; shift ;;

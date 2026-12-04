@@ -35,7 +35,7 @@ harness_gates() {
 
 harness_test_selected() {
   # The suite is one file and indivisible, so there is nothing to select. It
-  # takes about five minutes locally (313 s measured).
+  # takes about nine minutes on a Mac and about two in CI.
   # Name what you were verifying anyway: the stamp records it and a reviewer
   # reads it.
   if [ $# -gt 0 ]; then

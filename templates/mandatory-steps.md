@@ -78,11 +78,12 @@ part of the step - a reviewer must be able to tell whether you picked the right 
 `--docs-only` exists because a change that touches no code cannot name the tests
 involved in it, which would leave documentation unable to pass the gate at all. It
 runs the static gates and **refuses the moment it sees a path that needs tests** -
-code, or the harness, the hook, `config.sh` and what `HARNESS_FULL_PATHS` lists,
-which need `--full` - so it cannot be used to skip tests. It judges the *staged*
-change when something is staged - so a documentation commit is still possible in a
-tree that carries unrelated work in progress - and the pre-commit hook refuses code
-committed against a docs-only stamp, so the narrower scope is not a way in.
+code, or the harness, the hook, `config.sh` and what `HARNESS_FULL_PATHS` and
+`HARNESS_SELECT_PATHS` list, which need `--full` - so it cannot be used to skip
+tests. It judges the *staged* change when something is staged - so a documentation
+commit is still possible in a tree that carries unrelated work in progress - and the
+pre-commit hook refuses code committed against a docs-only stamp, so the narrower
+scope is not a way in.
 
 `--changed` and `--reuse` are switched on only by the default branch's `config.sh`,
 never by the change being verified. Where it defines `harness_select`,

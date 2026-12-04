@@ -1130,7 +1130,7 @@ if [ "$1" = "--docs-only" ]; then
     printf 'harness: --docs-only refused. These files are code, or need the tests to run:\n' >&2
     printf '%s\n' "$VT_RELEVANT" | sed 's/^/  /' >&2
     printf '\nName the tests that touch them instead:\n  scripts/harness/verify <test target>...\n' >&2
-    printf 'The harness, the hook, config.sh and HARNESS_FULL_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
+    printf 'The harness, the hook, config.sh, HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
     exit 2
   fi
 fi

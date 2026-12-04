@@ -2128,6 +2128,8 @@ for trig in sub/deps.lock tools/select/map.txt; do
   gate --docs-only
   assert_eq "C2: --docs-only refuses it" "$RC" 2
   assert_has "  naming it" "$OUT" "  $trig"
+  assert_has "  and saying both trigger lists need the full suite" "$OUT" \
+    "HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS need the full suite"
   echo '# d' > docs/note.md
   git add docs/note.md
   gate --docs-only

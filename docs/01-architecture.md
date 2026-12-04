@@ -1236,7 +1236,8 @@ name:
 `land --tier <pr>` prints the minimum on stdout and the reasons on stderr. From a
 checkout at the head it judges the floor too; from anywhere else it says the floor
 was not judged, which can only raise the minimum, to deep, at `--review`. The form
-without a pull request reads `verify --files` and comes after that option exists.
+without a pull request, which would read the change from `verify --files`, is not
+implemented yet.
 
 **`land --review <pr> tier=<t> blocking=<n> unresolved=<n>`**, with tiers on:
 
