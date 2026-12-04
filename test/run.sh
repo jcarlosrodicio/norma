@@ -97,7 +97,7 @@ new_repo; with_gate
 gate
 assert_eq "refuses to run without a test target" "$RC" 2
 assert_has "explains what to name" "$OUT" "name the tests that touch this task"
-assert_nofile "a refused run leaves no stamp" .harness/verified
+assert_nofile "a refused run leaves no stamp" .harness/stamp
 done_repo
 
 new_repo; with_gate
@@ -105,7 +105,7 @@ mkdir -p src && echo 'x' > src/probe.ts
 gate --docs-only
 assert_eq "--docs-only refuses an untracked code file" "$RC" 2
 assert_has "names the offending file" "$OUT" "src/probe.ts"
-assert_nofile "and leaves no stamp" .harness/verified
+assert_nofile "and leaves no stamp" .harness/stamp
 done_repo
 
 new_repo; with_gate
@@ -180,22 +180,22 @@ gate --docs-only
 assert_eq "--docs-only passes when no code is involved" "$RC" 0
 assert_has "runs the static gates" "$OUT" "STUB gates"
 assert_no "and selects no tests" "$OUT" "STUB selected"
-assert_file "stamping the run" .harness/verified
-assert_has "the stamp says docs-only" "$(cat .harness/verified)" "docs-only"
+assert_file "stamping the run" .harness/stamp
+assert_has "the stamp says docs-only" "$(cat .harness/stamp)" "docs-only"
 done_repo
 
 new_repo; with_gate
 git switch -q -c phase-42-example
 echo '# log' > CHANGELOG.md
 gate --docs-only
-assert_has "the stamp records the branch" "$(cat .harness/verified)" "phase-42-example"
+assert_has "the stamp records the branch" "$(cat .harness/stamp)" "phase-42-example"
 done_repo
 
 new_repo; with_gate
 gate spec/thing.test.ts another/target
 assert_eq "a named target runs" "$RC" 0
 assert_has "the selection reaches the runner verbatim" "$OUT" "STUB selected: spec/thing.test.ts another/target"
-assert_has "the stamp records the selection" "$(cat .harness/verified)" "spec/thing.test.ts another/target"
+assert_has "the stamp records the selection" "$(cat .harness/stamp)" "spec/thing.test.ts another/target"
 done_repo
 
 new_repo; with_gate
@@ -247,7 +247,355 @@ PATH="$R/fake-bin:$PATH"
 gate src
 PATH=$OLD_PATH
 assert_eq "a failing gate command fails the run although the wrapper reports success" "$RC" 1
-assert_nofile "and a failed gate leaves no stamp" .harness/verified
+assert_nofile "and a failed gate leaves no stamp" .harness/stamp
+done_repo
+
+# ---------------------------------------------- the stamp names a tree (P1) ----
+echo ""
+echo "the stamp names the tree it verified"
+
+# A field of the v2 stamp, or nothing.
+stamp_field() { sed -n "s/^$1=//p" .harness/stamp; }
+
+# A git that fails one subcommand and passes every other through, put first on
+# PATH. It lives under .git so it is never part of the tree being identified.
+fake_git() {
+  mkdir -p "$R/.git/fakebin"
+  REAL_GIT=$(command -v git)
+  cat > "$R/.git/fakebin/git" <<FAKE
+#!/bin/sh
+$1
+exec "$REAL_GIT" "\$@"
+FAKE
+  chmod +x "$R/.git/fakebin/git"
+}
+faked_gate() {
+  set +e
+  OUT=$(PATH="$R/.git/fakebin:$PATH" sh scripts/harness/verify "$@" 2>&1)
+  RC=$?
+  set -e
+}
+
+# Waits up to ten seconds for a file to appear, so a test that races a background
+# run fails instead of hanging the suite.
+wait_for() {
+  wait_n=0
+  while [ ! -e "$1" ] && [ "$wait_n" -lt 100 ]; do sleep 0.1; wait_n=$((wait_n + 1)); done
+}
+
+# A config whose `slow` target holds the run inside its tests until it is told
+# to go, so a test can act while a verification is in progress. The signals
+# live outside the repository: a file written there would change the tree.
+slow_config() {
+  SIG=$(mktemp -d); export SIG
+  cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() {
+  case $1 in
+    slow)
+      : > "$SIG/started.$$"
+      n=0
+      while [ ! -f "$SIG/go" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done ;;
+    bad) return 1 ;;
+  esac
+  echo "STUB selected: $*"
+}
+harness_test_all() { echo "STUB all"; }
+CFG
+}
+
+new_repo; with_gate; with_run
+printf '.harness/\n' > .gitignore
+git switch -qc p1-demo
+sh scripts/harness/run start p1-demo >/dev/null
+mkdir -p src && echo 'export const a = 1;' > src/a.ts
+printf '2026-01-01 10:00:00 | p1-demo | old\n' > .harness/verified
+gate unit other/target
+assert_eq "a verification passes and stamps" "$RC" 0
+assert_eq "the stamp is v2" "$(head -n 1 .harness/stamp)" "norma.stamp/2"
+TREE=$(stamp_field tree)
+assert_eq "it names the tree of every non-ignored file, untracked included" \
+  "$TREE" "$(git add -A && git write-tree)"
+assert_eq "the evidence of a run that ran its tests is that same tree" "$(stamp_field evidence)" "$TREE"
+assert_eq "the branch is recorded" "$(stamp_field branch)" "p1-demo"
+assert_eq "so is the mode" "$(stamp_field mode)" "selected"
+assert_eq "one target per line" "$(stamp_field target | paste -sd, -)" "unit,other/target"
+assert_eq "and the selection on one" "$(stamp_field selection)" "unit other/target"
+assert_eq "the base is where this branch left the default one" \
+  "$(stamp_field base)" "$(git merge-base master HEAD)"
+assert_has "the run it belongs to" "$(stamp_field run_id)" "nr_"
+assert_has "the time, in UTC" "$(stamp_field at)" "Z"
+assert_has "the event carries the same tree" "$(cat .harness/run-events.jsonl)" "\"tree\": \"$TREE\""
+assert_has "and the same base" "$(cat .harness/run-events.jsonl)" "\"base\": \"$(stamp_field base)\""
+assert_nofile "a v2 run removes the 0.28.0 stamp" .harness/verified
+assert_has "it says what the identity does not cover" "$OUT" "Not: ignored files"
+assert_has "down to the cases a tree cannot see" "$OUT" "nested repository"
+done_repo
+
+# config.sh runs in the gate's shell, so a test that changes directory without a
+# subshell - common in a monorepo - must not move where the identity is computed.
+new_repo; with_gate
+mkdir -p src
+cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() { cd src; }
+harness_test_all() { :; }
+CFG
+gate unit
+assert_eq "a test that leaves the cwd elsewhere does not break the identity" "$RC" 0
+assert_file "and the run stamps" .harness/stamp
+done_repo
+
+new_repo; with_gate
+gate --full
+assert_eq "--full is recorded as full" "$(stamp_field mode)" "full"
+assert_eq "with its reason" "$(stamp_field selection)" "FULL --full"
+assert_eq "and no target line" "$(grep -c '^target=' .harness/stamp)" "0"
+assert_eq "with no run context, run_id is a dash" "$(stamp_field run_id)" "-"
+gate --docs-only
+assert_eq "--docs-only is recorded as docs-only" "$(stamp_field mode)" "docs-only"
+assert_eq "and no target line either" "$(grep -c '^target=' .harness/stamp)" "0"
+done_repo
+
+new_repo; with_gate
+git branch -qm master trunk
+gate unit
+assert_eq "with no default branch to compare with, the base is a dash" "$(stamp_field base)" "-"
+done_repo
+
+new_repo; with_gate
+git switch -q --detach
+gate unit
+assert_eq "a detached head is recorded as HEAD" "$(stamp_field branch)" "HEAD"
+done_repo
+
+new_repo; with_gate; with_run
+git switch -qc p1-demo
+sh scripts/harness/run start p1-demo >/dev/null
+cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() { echo 'changed by a test' >> README.md; }
+harness_test_all() { echo "STUB all"; }
+CFG
+gate unit
+assert_eq "a test that writes a tracked file fails the verification" "$RC" 1
+assert_has "saying the tree changed" "$OUT" "the tree changed while it was being verified"
+assert_has "naming what was written" "$OUT" "  README.md"
+assert_nofile "and nothing is stamped" .harness/stamp
+assert_has "the event says why" "$(cat .harness/run-events.jsonl)" '"reason": "tree_changed"'
+assert_has "as a failure" "$(cat .harness/run-events.jsonl)" '"outcome": "fail"'
+done_repo
+
+new_repo; with_gate
+cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { mkdir -p out; echo report > out/junit.xml; }
+harness_test_selected() { :; }
+harness_test_all() { :; }
+CFG
+gate --docs-only
+assert_eq "a gate that leaves a non-ignored file fails a docs-only run too" "$RC" 1
+assert_has "naming it" "$OUT" "out/junit.xml"
+assert_nofile "with no stamp" .harness/stamp
+printf 'out/\n' > .gitignore
+gate --docs-only
+assert_eq "the same file, ignored, is not part of the tree" "$RC" 0
+assert_file "and the run stamps" .harness/stamp
+done_repo
+
+new_repo; with_gate; with_run
+git switch -qc p1-demo
+sh scripts/harness/run start p1-demo >/dev/null
+gate unit
+fake_git 'case " $* " in *" write-tree "*) echo "fatal: simulated" >&2; exit 128 ;; esac'
+faked_gate unit
+assert_eq "an identity that cannot be computed is exit 2" "$RC" 2
+assert_has "saying so" "$OUT" "could not compute the identity"
+assert_nofile "no stamp - the one before it is gone too" .harness/stamp
+assert_nofile "and no fallback to file times" .harness/verified
+assert_has "the event says why" "$(tail -n 1 .harness/run-events.jsonl)" '"reason": "identity"'
+assert_no "and the tests never ran" "$OUT" "STUB selected"
+done_repo
+
+new_repo; with_gate
+fake_git 'case " $* " in *" write-tree "*)
+  if [ -f "$0.once" ]; then echo "fatal: simulated" >&2; exit 128; fi
+  : > "$0.once" ;;
+esac'
+faked_gate unit
+assert_eq "an identity that fails after the tests is exit 2 as well" "$RC" 2
+assert_has "after they ran" "$OUT" "STUB selected"
+assert_nofile "with no stamp" .harness/stamp
+done_repo
+
+D=$(mktemp -d)
+mkdir -p "$D/scripts/harness"
+cp "$HOME_DIR/core/verify" "$D/scripts/harness/verify"
+cp "$HOME_DIR/test/fixtures/config.sh" "$D/scripts/harness/config.sh"
+set +e
+OUT=$(sh "$D/scripts/harness/verify" unit 2>&1); RC=$?
+set -e
+assert_eq "outside a git checkout the gate refuses" "$RC" 2
+assert_has "saying why" "$OUT" "not a git checkout"
+assert_nofile "and stamps nothing" "$D/.harness/stamp"
+rm -rf "$D"
+
+R=$(mktemp -d)
+cd "$R"
+git init -q -b master
+git config user.email t@example.com
+git config user.name Test
+with_gate
+printf '.harness/\n' > .gitignore
+mkdir -p src && echo 'x' > src/a.ts
+gate unit
+assert_eq "a fresh repository with no index and no commit verifies" "$RC" 0
+assert_eq "and its identity is the tree of what is there" "$(stamp_field tree)" "$(git add -A && git write-tree)"
+assert_eq "with no base" "$(stamp_field base)" "-"
+done_repo
+
+# Two worktrees: each has its own .harness/ and computes its identity in a
+# temporary index beside its own index, under its own git dir.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+git add . && git commit -qm harness
+git switch -qc main-side
+fake_git 'case " $* " in *" add -A "*) printf "%s\n" "$GIT_INDEX_FILE" >> "$0.log" ;; esac'
+WT="$R.wt"
+git worktree add -q "$WT" -b wt-side
+faked_gate unit
+(cd "$WT" && echo 'only here' > extra.txt && PATH="$R/.git/fakebin:$PATH" sh scripts/harness/verify unit >/dev/null 2>&1)
+assert_eq "the worktree has its own stamp" "$(sed -n 's/^branch=//p' "$WT/.harness/stamp")" "wt-side"
+assert_eq "and the main checkout keeps its own" "$(stamp_field branch)" "main-side"
+assert_no "naming different trees" "$(stamp_field tree)" "$(sed -n 's/^tree=//p' "$WT/.harness/stamp")"
+assert_has "the worktree's temporary index lives under its own git dir" \
+  "$(tail -n 1 "$R/.git/fakebin/git.log")" "/.git/worktrees/"
+assert_no "and the main one's does not" "$(head -n 1 "$R/.git/fakebin/git.log")" "/worktrees/"
+assert_has "it sits beside the real index" "$(head -n 1 "$R/.git/fakebin/git.log")" "/.git/norma-index."
+git worktree remove --force "$WT"
+rm -rf "$WT"
+done_repo
+
+# ------------------------------------------- the stamp's lifecycle (P1, C4) ----
+echo ""
+echo "the stamp's lifecycle"
+
+new_repo; with_gate; slow_config
+gate good
+assert_file "a passing run stamps" .harness/stamp
+gate bad
+assert_eq "a failing run after it fails" "$RC" 1
+assert_nofile "and leaves no stamp - not even the older one" .harness/stamp
+rm -rf "$SIG"
+done_repo
+
+new_repo; with_gate
+gate unit
+BEFORE=$(cat .harness/stamp)
+gate
+assert_eq "a run refused for its arguments" "$RC" 2
+assert_eq "leaves the existing stamp untouched" "$(cat .harness/stamp)" "$BEFORE"
+mkdir -p src && echo 'x' > src/code.ts
+gate --docs-only
+assert_eq "so does a --docs-only refused for code" "$RC" 2
+assert_eq "byte for byte" "$(cat .harness/stamp)" "$BEFORE"
+gate --floor
+assert_eq "--floor leaves it in place as well" "$(cat .harness/stamp)" "$BEFORE"
+done_repo
+
+# Interrupted while its tests run: the stamp was removed when it started, and
+# nothing replaces it.
+new_repo; with_gate; slow_config
+gate unit
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/started.$PID"
+kill -TERM "$PID"
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a run killed during its tests fails" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
+assert_nofile "and leaves no stamp" .harness/stamp
+assert_eq "no draft" "$(ls .harness | grep -c 'stamp.draft' || :)" "0"
+rm -rf "$SIG"
+done_repo
+
+# Interrupted while the identity is being computed: the temporary index is the
+# trap's to remove.
+new_repo; with_gate
+SIG=$(mktemp -d); export SIG
+fake_git 'case " $* " in *" add -A "*)
+  : > "$SIG/in-add"
+  n=0; while [ ! -f "$SIG/go" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done ;;
+esac'
+PATH="$R/.git/fakebin:$PATH" sh scripts/harness/verify unit >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/in-add"
+assert_eq "while the identity is computed there is a temporary index" \
+  "$(ls .git | grep -c '^norma-index\.' || :)" "1"
+kill -TERM "$PID"
+: > "$SIG/go"
+set +e; wait "$PID"; set -e
+assert_eq "an interrupted run leaves no temporary index" "$(ls .git | grep -c '^norma-index\.' || :)" "0"
+assert_nofile "and no stamp" .harness/stamp
+rm -rf "$SIG"
+done_repo
+
+new_repo; with_gate
+mkdir -p .harness
+sh -c 'exit 0' &
+DEAD=$!
+wait "$DEAD"
+: > ".harness/stamp.draft.$DEAD.abcdef"
+: > ".git/norma-index.$DEAD.abcdef"
+: > ".harness/stamp.draft.$$.ghijkl"
+# pid 1 is alive and not ours: kill -0 fails with "not permitted", not "no such
+# process", and the file must survive that too.
+: > ".harness/stamp.draft.1.mnopqr"
+gate unit
+assert_nofile "a draft left by a dead run is cleaned by the next one" ".harness/stamp.draft.$DEAD.abcdef"
+assert_nofile "so is its temporary index" ".git/norma-index.$DEAD.abcdef"
+assert_file "a draft of a live process is left alone" ".harness/stamp.draft.$$.ghijkl"
+assert_file "nor one whose process kill -0 is not permitted to signal" ".harness/stamp.draft.1.mnopqr"
+done_repo
+
+new_repo; with_gate; with_run; slow_config
+printf '.harness/\n' > .gitignore
+git switch -qc p1-demo
+sh scripts/harness/run start p1-demo >/dev/null
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+P1=$!
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+P2=$!
+wait_for "$SIG/started.$P1"
+wait_for "$SIG/started.$P2"
+: > "$SIG/go"
+set +e; wait "$P1"; RC1=$?; wait "$P2"; RC2=$?; set -e
+assert_eq "two runs at once on the same tree both pass" "$RC1$RC2" "00"
+assert_eq "leaving one stamp, naming that tree" "$(stamp_field tree)" "$(git add -A && git write-tree)"
+assert_eq "and both events are recorded" "$(grep -c '"outcome": "pass"' .harness/run-events.jsonl)" "2"
+rm -rf "$SIG"
+done_repo
+
+# The tree changes under a slow run while a fast one verifies the new tree: the
+# fast run's stamp is the true one, and the slow run must not touch it.
+new_repo; with_gate; slow_config
+printf '.harness/\n' > .gitignore
+mkdir -p src && echo 'one' > src/a.ts
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/started.$PID"
+echo 'two' > src/a.ts
+gate fast
+FAST=$(stamp_field tree)
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "the slow run, whose tree changed under it, fails" "$RC" 1
+assert_eq "and the fast run's stamp holds" "$(stamp_field tree)" "$FAST"
+assert_eq "naming the tree as it is now" "$FAST" "$(git add -A && git write-tree)"
+rm -rf "$SIG"
 done_repo
 
 # ------------------------------------------------------- the gate contract ----
@@ -408,7 +756,7 @@ echo "the gate and the run context"
 new_repo; with_gate
 gate unit
 assert_eq "the gate passes with no run context at all" "$RC" 0
-assert_file "and still writes its stamp" "$R/.harness/verified"
+assert_file "and still writes its stamp" "$R/.harness/stamp"
 done_repo
 
 new_repo; with_gate; with_run
@@ -449,7 +797,7 @@ assert_eq "a failing suite still fails the gate with its own code" "$RC" 3
 assert_has "and the failure is recorded as a failure" \
   "$(cat .harness/run-events.jsonl)" '"outcome": "fail"'
 assert_has "with the code that caused it" "$(cat .harness/run-events.jsonl)" '"exit_code": 3'
-assert_nofile "and no stamp is written" "$R/.harness/verified"
+assert_nofile "and no stamp is written" "$R/.harness/stamp"
 done_repo
 
 new_repo; with_gate; with_run
@@ -458,7 +806,7 @@ sh scripts/harness/run start phase-16-demo >/dev/null
 printf '#!/bin/sh\nexit 9\n' > scripts/harness/run
 gate unit
 assert_eq "a broken 'run' costs a record, never a verification" "$RC" 0
-assert_file "the stamp is written regardless" "$R/.harness/verified"
+assert_file "the stamp is written regardless" "$R/.harness/stamp"
 done_repo
 
 # ------------------------------------------------- the gate's own clock -------
@@ -707,7 +1055,7 @@ stub_clock perl_dies
 sh scripts/harness/run start clock-demo >/dev/null
 staged_gate unit
 assert_eq "a clock that breaks after the probe costs a measurement, not the gate" "$RC" 0
-assert_file "and the stamp is written" "$R/.harness/verified"
+assert_file "and the stamp is written" "$R/.harness/stamp"
 assert_has "the verification is still recorded" \
   "$(cat .harness/run-events.jsonl)" '"outcome": "pass"'
 assert_no "without a precise duration nobody measured" \
@@ -743,7 +1091,7 @@ stub_clock date_dies
 sh scripts/harness/run start clock-demo >/dev/null
 staged_gate unit
 assert_eq "a date that fails after the probe costs a measurement, not the gate" "$RC" 0
-assert_file "and the stamp is written" "$R/.harness/verified"
+assert_file "and the stamp is written" "$R/.harness/stamp"
 assert_has "the verification is still recorded" \
   "$(cat .harness/run-events.jsonl)" '"outcome": "pass"'
 assert_no "without a precise duration nobody measured" \
@@ -758,7 +1106,7 @@ sh scripts/harness/run start clock-demo >/dev/null
 printf '#!/bin/sh\nexit 9\n' > scripts/harness/run
 staged_gate unit
 assert_eq "measuring the duration still cannot cost a verification" "$RC" 0
-assert_file "and the stamp is written regardless" "$R/.harness/verified"
+assert_file "and the stamp is written regardless" "$R/.harness/stamp"
 done_repo
 
 # ------------------------------------------------- the floor guard ------------
@@ -795,7 +1143,7 @@ floor_repo
 printf 'it.%s("adds", () => {});\n' "$SK" >> spec/a.test.ts
 gate unit
 assert_eq "a skipped test does not fail the gate - the guard only warns" "$RC" 0
-assert_file "and the stamp is written" "$R/.harness/verified"
+assert_file "and the stamp is written" "$R/.harness/stamp"
 assert_has "it names the file and the line" "$OUT" "spec/a.test.ts:5"
 assert_has "and what the move was" "$OUT" "skip or focus marker"
 assert_has "it records the move against the run" "$(cat .harness/run-events.jsonl)" '"outcome": "weakened"'
@@ -934,7 +1282,7 @@ gate --floor
 assert_eq "--floor alone exits 1 when the bar was lowered" "$RC" 1
 assert_has "printing the same report" "$OUT" "spec/a.test.ts:5"
 assert_no "it runs no test" "$OUT" "STUB"
-assert_nofile "it writes no stamp" "$R/.harness/verified"
+assert_nofile "it writes no stamp" "$R/.harness/stamp"
 assert_eq "and records nothing - the reviewer reads it, the author's run does not" \
   "$(wc -l < .harness/run-events.jsonl | tr -d ' ')" "0"
 done_repo
@@ -1013,6 +1361,9 @@ done_repo
 echo ""
 echo "the pre-commit hook"
 
+# The four tests below write a stamp of the 0.28.0 shape by hand, so since 0.29.0
+# they pin the compatibility path: a stamp a 0.28.0 gate wrote is still judged on
+# the rules it was written for. The v2 stamp's own tests follow them.
 new_repo
 mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
 chmod +x .githooks/pre-commit
@@ -1094,6 +1445,266 @@ OUT=$(.githooks/pre-commit 2>&1); RC=$?
 set -e
 assert_eq "refuses on the default branch" "$RC" 1
 assert_has "naming the branch it refused" "$OUT" "master"
+done_repo
+
+# A repository whose harness and two source files are committed on master, the
+# hook armed, on a feature branch: commits below go through the real hook, so
+# `commit -a` and `commit <paths>` are judged the way git hands them over.
+hook_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs && echo 'one' > src/a.ts && echo 'two' > src/b.ts
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  git switch -qc feature
+}
+
+# commit through the hook, capturing its output and git's exit code
+commit() {
+  set +e
+  OUT=$(git commit -q "$@" 2>&1)
+  RC=$?
+  set -e
+}
+
+hook_repo
+echo 'one more' >> src/a.ts
+gate unit
+echo 'and another' >> src/a.ts
+git add src/a.ts
+commit -m late
+assert_eq "v2: content edited after verifying is refused" "$RC" 1
+assert_has "naming the file" "$OUT" "src/a.ts"
+assert_has "saying it was not verified" "$OUT" "content that was not verified"
+assert_has "and handing back the command, ready to paste" "$OUT" "scripts/harness/verify unit"
+done_repo
+
+hook_repo
+echo 'one more' >> src/a.ts
+gate unit
+touch -t 203001010000 src/a.ts
+git add src/a.ts
+commit -m touched
+assert_eq "v2: a file touched but unchanged is accepted - content, not mtime" "$RC" 0
+done_repo
+
+hook_repo
+printf 'first\nsecond\n' > src/a.ts
+gate unit
+# What `git add -p` leaves: a staged blob that is neither the old file nor the
+# verified one.
+BLOB=$(printf 'first\none\n' | git hash-object -w --stdin)
+git update-index --cacheinfo "100644,$BLOB,src/a.ts"
+commit -m hunks
+assert_eq "v2: hunks staged into a version nobody verified are refused" "$RC" 1
+assert_has "naming the file" "$OUT" "src/a.ts"
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+echo 'b2' >> src/b.ts
+gate unit
+git add src/a.ts
+commit -m first-half
+assert_eq "v2: an atomic commit of some of the verified files is accepted" "$RC" 0
+assert_has "and the hook says the combination was not verified as a whole" "$OUT" "not verified as a whole"
+assert_has "nor its CI" "$OUT" "CI verifies the final head"
+git add src/b.ts
+commit -m second-half
+assert_eq "the rest of the series is accepted too" "$RC" 0
+assert_no "and once the commit is the verified tree, there is nothing to warn about" "$OUT" "as a whole"
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+echo 'b2, never verified' >> src/b.ts
+commit -m paths src/a.ts
+assert_eq "v2: 'commit <paths>' is judged on what it commits, not the dirty tree" "$RC" 0
+commit -a -m everything
+assert_eq "and 'commit -a' on the unverified file is refused" "$RC" 1
+assert_has "naming it" "$OUT" "src/b.ts"
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+commit -a -m all
+assert_eq "v2: 'commit -a' of exactly what was verified is accepted" "$RC" 0
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+echo 'new' > src/new.ts
+gate unit
+git add src/a.ts
+commit -m without-the-new-file
+assert_eq "v2: an untracked file verified and not committed does not block" "$RC" 0
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+git switch -qc another
+git add src/a.ts
+commit -m elsewhere
+assert_eq "v2: a stamp made on another branch is refused" "$RC" 1
+assert_has "naming both" "$OUT" "made on 'feature', and this is 'another'"
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+ELSEWHERE=$(echo elsewhere | git commit-tree "$(git hash-object -t tree /dev/null)")
+sed "s/^base=.*/base=$ELSEWHERE/" .harness/stamp > .harness/stamp.new && mv .harness/stamp.new .harness/stamp
+git add src/a.ts
+commit -m rebased
+assert_eq "v2: a stamp whose base this branch no longer contains is refused" "$RC" 1
+assert_has "saying so" "$OUT" "no longer contains"
+done_repo
+
+hook_repo
+mkdir -p docs && echo '# d' > docs/note.md
+echo 'code edited before the docs run' >> src/a.ts
+git add docs/note.md
+gate --docs-only
+assert_eq "--docs-only passes on the staged documentation" "$RC" 0
+git add src/a.ts
+commit -m smuggled
+assert_eq "v2: code in the commit against a docs-only stamp is refused" "$RC" 1
+assert_has "although the content is the verified tree" "$OUT" "vouches for no test"
+assert_has "naming the code" "$OUT" "src/a.ts"
+done_repo
+
+hook_repo
+echo '# d' > docs/note.md
+gate --docs-only
+git add docs/note.md
+commit -m docs
+assert_eq "v2: documentation against a docs-only stamp is accepted" "$RC" 0
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+git add src/a.ts
+commit -m verified
+commit --amend -m 'a better message'
+assert_eq "v2: an amend that brings no content is accepted" "$RC" 0
+echo 'a3' >> src/a.ts
+git add src/a.ts
+commit --amend -m 'with something new'
+assert_eq "an amend that brings new content is refused" "$RC" 1
+done_repo
+
+# The root commit has no HEAD to compare with: P is the empty tree.
+R=$(mktemp -d)
+cd "$R"
+git init -q -b feature
+git config user.email t@example.com
+git config user.name Test
+git config commit.gpgsign false
+with_gate
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+git config core.hooksPath .githooks
+printf '.harness/\n' > .gitignore
+echo seed > README.md
+gate unit
+git add .
+commit -m root
+assert_eq "v2: a root commit of the verified tree is accepted" "$RC" 0
+done_repo
+
+hook_repo
+NL="src/new
+line.ts"
+for f in "src/with space.ts" 'src/q"uote.ts' "$NL" "src/$(printf '\303\251').ts"; do
+  echo 'x' > "$f"
+done
+gate unit
+git add src
+commit -m awkward-names
+assert_eq "v2: names with a space, a quote, a newline and an accent commit" "$RC" 0
+echo 'y' >> "$NL"
+echo 'y' >> "src/with space.ts"
+gate unit
+echo 'z' >> "$NL"
+git add src
+commit -m one-edited
+assert_eq "and an edit after verifying is caught in a name with a newline" "$RC" 1
+assert_has "naming it, quoted" "$OUT" 'src/new\nline.ts'
+assert_no "and not the one that was verified" "$OUT" "with space"
+done_repo
+
+# Strict, never a fallback: a v2 stamp that says nothing usable refuses, even
+# with a perfectly good 0.28.0 stamp beside it.
+hook_repo
+echo 'a2' >> src/a.ts
+gate unit
+git add src/a.ts
+printf '2027-01-01 10:00:00 | feature | unit\n' > .harness/verified
+touch -t 203001010000 .harness/verified
+GOOD=$(cat .harness/stamp)
+sed 's/^tree=.*/tree=not-a-tree/' .harness/stamp > .harness/s && mv .harness/s .harness/stamp
+commit -m malformed
+assert_eq "v2: a stamp with a malformed tree is refused" "$RC" 1
+assert_has "as unreadable" "$OUT" "cannot be read"
+grep -v '^tree=' .harness/stamp > .harness/s && mv .harness/s .harness/stamp
+commit -m no-tree
+assert_eq "a stamp with no tree is refused, a valid legacy stamp notwithstanding" "$RC" 1
+printf '%s\n' "$GOOD" "tree=$(git hash-object -t tree /dev/null)" > .harness/stamp
+commit -m two-trees
+assert_eq "a stamp that names two trees is refused" "$RC" 1
+printf 'garbage\n' > .harness/stamp
+commit -m garbage
+assert_eq "so is one that is not a v2 stamp at all" "$RC" 1
+printf '%s\n' "$GOOD" > .harness/stamp
+commit -m good
+assert_eq "and the stamp as the gate wrote it is accepted" "$RC" 0
+done_repo
+
+# 0.28.0 compatibility: a stamp a 0.28.0 gate wrote still commits, on the rules
+# it was written for, until the next minor version.
+hook_repo
+echo 'a2' >> src/a.ts
+git add src/a.ts
+mkdir -p .harness
+touch -t 202601011000 src/a.ts
+printf '2026-01-01 10:00:00 | feature | unit\n' > .harness/verified
+commit -m legacy
+assert_eq "a 0.28.0 stamp newer than the staged files still commits" "$RC" 0
+assert_has "saying it is not bound to content" "$OUT" "not bound to content"
+done_repo
+
+hook_repo
+echo 'a2' >> src/a.ts
+git add src/a.ts
+mkdir -p .harness
+: > .harness/verified
+commit -m empty
+assert_eq "an empty .harness/verified is refused" "$RC" 1
+assert_has "as no stamp a gate wrote" "$OUT" "not one a gate wrote"
+printf '2026-01-01 10:00:00 | feature | unit\nsecond line\n' > .harness/verified
+commit -m two-lines
+assert_eq "so is one of more than one line" "$RC" 1
+printf 'norma.stamp/2\ntree=abc\n' > .harness/verified
+commit -m other-shape
+assert_eq "and one of any other shape" "$RC" 1
+done_repo
+
+# The v2 stamp has a new name so that a hook still on 0.28.0 finds no stamp and
+# refuses, rather than reading a v2 stamp as a selection that is never docs-only.
+hook_repo
+cp "$HOME_DIR/test/fixtures/pre-commit-0.28.0" .githooks/pre-commit
+echo 'a2' >> src/a.ts
+gate unit
+git add src/a.ts
+commit -m old-hook
+assert_eq "a 0.28.0 hook with only a v2 stamp refuses" "$RC" 1
+assert_has "finding no stamp" "$OUT" "No verification on record"
 done_repo
 
 # --------------------------------------------------------- the land script ----

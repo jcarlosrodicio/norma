@@ -171,8 +171,10 @@ probe_clock() {
 #   3. It is a no-op without a run context, which `scripts/harness/run event`
 #      already guarantees. A project that never starts a run sees no change.
 RECORD_MODE=""
+RECORD_TREE=""
+RECORD_BASE=""
+RECORD_REASON=""
 record_outcome() {
-  rc=$?
   [ -n "$RECORD_MODE" ] || return 0
   [ -x "$ROOT/scripts/harness/run" ] || return 0
   if [ "$rc" -eq 0 ]; then outcome=pass; else outcome=fail; fi
@@ -196,12 +198,30 @@ record_outcome() {
     elapsed_s=$(( $(date '+%s') - RECORD_STARTED ))
     [ "$elapsed_s" -ge 0 ] && duration="duration_s=$elapsed_s"
   fi
+  # The tree and the base are what associate this event with the stamp; the
+  # reason says why a run that never reached its tests failed. Each is emitted
+  # only when it is known - an empty field would read as a measured nothing.
+  set -- mode="$RECORD_MODE" selection="$RECORD_SELECTION" outcome="$outcome" \
+    exit_code="$rc" duration_clock="$CLOCK_SOURCE"
+  [ -z "$RECORD_TREE" ] || set -- "$@" tree="$RECORD_TREE"
+  [ -z "$RECORD_BASE" ] || set -- "$@" base="$RECORD_BASE"
+  [ -z "$RECORD_REASON" ] || set -- "$@" reason="$RECORD_REASON"
   # Unquoted on purpose: `duration` carries nought, one or two whole fields.
-  "$ROOT/scripts/harness/run" event verify \
-    mode="$RECORD_MODE" selection="$RECORD_SELECTION" outcome="$outcome" \
-    exit_code="$rc" duration_clock="$CLOCK_SOURCE" $duration >/dev/null 2>&1
+  "$ROOT/scripts/harness/run" event verify "$@" $duration >/dev/null 2>&1
   set -e
   return 0
+}
+
+# The temporaries of this run: the index the identity is computed in, and the
+# stamp before it is published. Both are removed however the run ends - a `kill
+# -9` is the one exit no trap sees, and the next run cleans what it leaves.
+VERIFY_TMP_INDEX=""
+VERIFY_DRAFT=""
+on_exit() {
+  rc=$?
+  [ -z "$VERIFY_TMP_INDEX" ] || rm -f "$VERIFY_TMP_INDEX" "$VERIFY_TMP_INDEX.lock"
+  [ -z "$VERIFY_DRAFT" ] || rm -f "$VERIFY_DRAFT"
+  record_outcome
 }
 
 # Armed only once the gate is about to do real work, so the refusals above it -
@@ -213,7 +233,10 @@ record_from() {
   probe_clock
   RECORD_STARTED_MS=$(clock_ms)
   RECORD_STARTED=$(date '+%s' 2>/dev/null || echo 0)
-  trap record_outcome EXIT
+  trap on_exit EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 # The floor guard: the moves that turn a red check green without making the code
@@ -397,15 +420,154 @@ fi
 
 [ $# -eq 0 ] && usage
 
-# The guard on its own, for the reviewer: no tests, no stamp, no record.
+# The stamp names the tree it verified, and only git can say which tree that is.
+# Without a checkout there is nothing to name, so there is nothing to record.
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
+  echo "harness: $ROOT is not a git checkout - the stamp names the tree it verified, and only git can compute one" >&2
+  exit 2
+fi
+
+# The guard on its own, for the reviewer: no tests, no stamp, no record. It
+# leaves an existing stamp alone - `land` runs it.
 if [ "$1" = "--floor" ]; then
   floor_report && exit 0 || exit $?
 fi
 
-stamp() {
+# Every global from here on is prefixed: config.sh is sourced into this shell,
+# and its gates and tests run in it, so a plain BRANCH or TREE is a name a
+# project could already be using.
+VERIFY_STAMP=$ROOT/.harness/stamp
+
+# One reader for the branch, and the hook uses the same one, so the two cannot
+# disagree: the short name, or HEAD when detached.
+current_branch() { git symbolic-ref -q --short HEAD || echo HEAD; }
+
+# Removes the temporaries of runs that are gone. The pid is in each name, so a
+# live run's file is never taken from under it; only `kill -9` leaves one. Only
+# "no such process" counts as gone: `kill -0` also fails on a process of another
+# user or in another pid namespace, and that run may well be alive.
+sweep() {
+  for sweep_f in "$@"; do
+    [ -e "$sweep_f" ] || continue
+    sweep_pid=${sweep_f##*/}
+    sweep_pid=${sweep_pid%.lock}
+    sweep_pid=${sweep_pid%.*}
+    sweep_pid=${sweep_pid##*.}
+    digits "$sweep_pid" || continue
+    sweep_why=$(LC_ALL=C kill -0 "$sweep_pid" 2>&1) && continue
+    case $sweep_why in
+      *"No such process"*) rm -f "$sweep_f" ;;
+    esac
+  done
+}
+
+# The identity of what is being verified: the tree git would commit if every
+# non-ignored file were added - index, unstaged and untracked alike. It is
+# computed in a copy of the index, made beside the real one (so it is per
+# worktree, and a split index still finds its shared part); the real index is
+# never touched. The copy keeps the stat cache, so this is one pass over the
+# tree, not a rehash of it. Untracked files leave loose objects behind, which
+# `git gc` removes once nothing reaches them.
+#
+# `.harness/` is left out: it is this gate's own runtime state, written while
+# the run is in progress - the run's events - and never code.
+#
+# Sets VERIFY_TREE. Any failure answers 1 and leaves it empty: an identity that
+# cannot be computed is never replaced by file times.
+tree_of_worktree() {
+  VERIFY_TREE=""
+  # From the top, whatever the gates or the tests left the cwd at: config.sh runs
+  # in this shell, and a `cd mobile` in a test would make every path below
+  # relative to the wrong directory.
+  cd "$ROOT" || return 1
+  ti_real=$(git rev-parse --git-path index) || return 1
+  case $ti_real in /*) ;; *) ti_real=$ROOT/$ti_real ;; esac
+  ti_dir=$(dirname "$ti_real")
+  sweep "$ti_dir"/norma-index.*
+  VERIFY_TMP_INDEX=$(mktemp "$ti_dir/norma-index.$$.XXXXXX") || return 1
+  if [ -f "$ti_real" ]; then
+    cp "$ti_real" "$VERIFY_TMP_INDEX" || return 1
+  else
+    GIT_INDEX_FILE=$VERIFY_TMP_INDEX git read-tree --empty || return 1
+  fi
+  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git -c advice.addEmbeddedRepo=false add -A >/dev/null || return 1
+  # Taken out afterwards rather than excluded by a pathspec: `add` exits 1 on a
+  # pathspec that names an ignored path, which is what `.harness/` usually is.
+  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch -- .harness >/dev/null || return 1
+  ti_tree=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX git write-tree) || return 1
+  rm -f "$VERIFY_TMP_INDEX"
+  VERIFY_TMP_INDEX=""
+  case $ti_tree in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ ${#ti_tree} -eq 40 ] || [ ${#ti_tree} -eq 64 ] || return 1
+  VERIFY_TREE=$ti_tree
+}
+
+identity_failed() {
+  RECORD_REASON=identity
+  echo "harness: could not compute the identity of this tree, so nothing is recorded." >&2
+  echo "  There is no fallback to file times: a stamp that names no tree vouches for nothing." >&2
+  exit 2
+}
+
+# A verification that starts removes the stamp, before anything runs: a failed,
+# refused or interrupted run then leaves none, rather than an older one that
+# predates the failure. The 0.28.0 stamp goes too - a v2 run supersedes it. Then
+# the identity is measured for the first time (T0), before any gate can write.
+begin() {
   mkdir -p "$ROOT/.harness"
-  printf '%s | %s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(git rev-parse --abbrev-ref HEAD)" "$1" > "$ROOT/.harness/verified"
-  echo "harness: recorded in .harness/verified"
+  rm -f "$VERIFY_STAMP" "$ROOT/.harness/verified"
+  sweep "$ROOT"/.harness/stamp.draft.*
+  record_from "$1" "$2"
+  tree_of_worktree || identity_failed
+  VERIFY_T0=$VERIFY_TREE
+  RECORD_TREE=$VERIFY_T0
+  VERIFY_BRANCH=$(current_branch)
+  # The authority commit: where this branch left the default one, found as the
+  # floor guard finds it. No argument can set it.
+  VERIFY_BASE=$(floor_base) || VERIFY_BASE=-
+  RECORD_BASE=$VERIFY_BASE
+}
+
+# The identity measured again (T1), after the gates, the tests and the floor
+# guard. A different tree means something in the run wrote a non-ignored file,
+# and the tests ran on a tree nobody is going to commit: nothing is recorded.
+# Otherwise the stamp is drafted beside its final name and published by a
+# rename, so a reader sees the old stamp, the new one or none - never half.
+#
+#   finish <mode> <selection summary> [<target>...]
+finish() {
+  tree_of_worktree || identity_failed
+  if [ "$VERIFY_TREE" != "$VERIFY_T0" ]; then
+    RECORD_REASON=tree_changed
+    echo "harness: the tree changed while it was being verified. These non-ignored files were written by a gate or a test:" >&2
+    git diff-tree -r --no-renames --name-only "$VERIFY_T0" "$VERIFY_TREE" | sed 's/^/  /' >&2 || :
+    echo "  The evidence would describe a tree nobody tested, so nothing is recorded. Make the" >&2
+    echo "  gate or the test write somewhere ignored, or keep what it wrote, and verify again." >&2
+    exit 1
+  fi
+  fin_mode=$1
+  fin_selection=$2
+  shift 2
+  fin_run=$(sed -n 's/^  "run_id": "\(.*\)",$/\1/p' "$ROOT/.harness/run.json" 2>/dev/null | head -n 1) || fin_run=""
+  VERIFY_DRAFT=$(mktemp "$ROOT/.harness/stamp.draft.$$.XXXXXX")
+  {
+    printf '%s\n' "norma.stamp/2" \
+      "at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+      "branch=$VERIFY_BRANCH" \
+      "mode=$fin_mode" \
+      "selection=$fin_selection"
+    for fin_target in "$@"; do printf 'target=%s\n' "$fin_target"; done
+    printf '%s\n' "base=$VERIFY_BASE" \
+      "tree=$VERIFY_T0" \
+      "evidence=$VERIFY_T0" \
+      "run_id=${fin_run:--}"
+  } > "$VERIFY_DRAFT"
+  mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
+  VERIFY_DRAFT=""
+  echo "harness: recorded in .harness/stamp - tree $VERIFY_T0"
+  echo "  It names the content and mode of every non-ignored file. Not: ignored files, the"
+  echo "  toolchain, the machine, dirty submodule contents, LFS objects (only pointers),"
+  echo "  assume-unchanged or skip-worktree files, or what is inside a nested repository."
 }
 
 # A change that touches no code cannot name the tests involved in it, so the gate
@@ -435,13 +597,13 @@ if [ "$1" = "--docs-only" ]; then
     exit 2
   fi
   echo "harness: docs-only change - static gates only, no tests to select"
-  record_from docs-only docs-only
+  begin docs-only docs-only
   harness_gates
-  stamp "docs-only"
+  finish docs-only docs-only
   exit 0
 fi
 
-if [ "$1" = "--full" ]; then record_from full --full; else record_from selected "$*"; fi
+if [ "$1" = "--full" ]; then begin full --full; else begin selected "$*"; fi
 
 harness_gates
 
@@ -457,4 +619,4 @@ fi
 # warning printed above a failure scrolls away unread. It can never fail this.
 floor_report record || :
 
-stamp "$*"
+if [ "$1" = "--full" ]; then finish full "FULL --full"; else finish selected "$*" "$@"; fi

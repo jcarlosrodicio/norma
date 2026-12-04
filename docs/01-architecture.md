@@ -93,9 +93,127 @@ wrapper exiting 0 where the command exited 1, so a verification passed with a
 broken typecheck. A project may still filter output inside its own `config.sh`;
 what it may not do is return a status that is not the command's.
 
-A successful run writes `.harness/verified` - the **stamp** - containing the
-timestamp, the branch and the exact selection. The stamp is runtime state: it is
-gitignored, and it is the only channel between the gate and the hook.
+A successful run writes `.harness/stamp` - the **stamp**. The stamp is runtime
+state: it is gitignored, and it is the only channel between the gate and the hook.
+Since 0.29.0 it says **which tree was verified**, not only when:
+
+```
+norma.stamp/2
+at=2026-12-04T17:00:00Z          # UTC
+branch=<branch>                  # git symbolic-ref -q --short HEAD, or HEAD when detached
+mode=selected|full|docs-only
+selection=<the targets on one line, docs-only, or FULL --full>
+target=<one line per target run; none for full and docs-only>
+base=<the authority commit, or ->
+tree=<the tree verified>
+evidence=<the tree whose tests vouch for this stamp: the tree itself>
+run_id=<the run's id, or ->
+```
+
+`base` is the commit this branch left the default branch at, found exactly as the
+floor guard's `floor_base` finds it (`origin/HEAD`, `origin/main`,
+`origin/master`, `main`, `master`, first that exists), or `-` when there is none.
+No argument can set it. The verify event of the run carries the same `tree` and
+`base` - that, and `mode`, is what associates the event with the stamp.
+
+The name changed from `.harness/verified` on purpose. The 0.28.0 hook reads that
+file with `cut -d'|'`, and a multi-line stamp under that name would read as a
+selection that is never `docs-only`, silently switching its docs-only rule off -
+and `.harness/` is per worktree, not per branch, so a branch still on 0.28.0 would
+meet it. Under a new name the old hook finds no stamp and refuses, which is the
+safe answer. A v2 run removes `.harness/verified`.
+
+#### The identity, and what it does not cover
+
+The tree is computed by copying the real index (`git rev-parse --git-path index`)
+to a temporary index beside it - made with `mktemp`, so it is per run and per
+worktree, and a split index still finds its shared part; an empty index when the
+repository has none yet - then `git add -A` into the copy and `git write-tree`. It
+is the tree git would commit if every non-ignored file were added: index, unstaged
+and untracked alike. The real index is never touched. The copy keeps the stat
+cache, so it costs one pass over the tree rather than a rehash. Untracked files
+leave loose objects behind, which `git gc` removes once nothing reaches them.
+
+`.harness/` itself is taken out of the copy after the `add`. It is the gate's own
+runtime state, written while the run is in progress (the run's events), and never
+code; a repository whose `.gitignore` lost the line would otherwise fail every
+verification against itself. It is removed after the `add` rather than excluded by
+a pathspec, because `git add` exits 1 on a pathspec that names an ignored path.
+
+What the identity **is**: the content and mode of every non-ignored file. What it
+**is not** - written here and printed by the gate under every stamp:
+
+- ignored files (`.env`, `node_modules`, build caches);
+- the toolchain and its version, the machine, the network, the clock;
+- dirty submodule contents - a tree holds only the gitlink;
+- LFS objects - only the pointer;
+- files marked `assume-unchanged` or `skip-worktree`: the tests see the working
+  copy, the tree keeps the indexed blob;
+- the content of a nested repository - a gitlink, so a commit made in one during
+  the run gives `tree_changed`.
+
+It is evidence of *which code* was verified, not of an equivalent environment.
+The gate needs a git checkout for it, and outside one it exits 2 - in 0.28.0 a run
+with no repository could still stamp.
+
+**Measured twice.** The identity is computed before the gates (T0) and again after
+the tests and the floor guard (T1):
+
+- T0 cannot be computed → exit 2, no stamp, event `outcome=fail reason=identity`.
+  There is no fallback to file times, ever.
+- T1 differs from T0 → a gate or a test wrote a non-ignored file. Exit 1, no stamp,
+  the changed paths listed, event `reason=tree_changed`. A formatter in the gates
+  that rewrites files, a snapshot updated by a test, a report written into a
+  non-ignored directory: all fail here, on purpose - the evidence would describe a
+  tree nobody tested. It is the main compatibility risk of 0.29.0, and the fix is
+  to make the output ignored, or to keep what was written and verify again.
+- A file modified and restored while the tests ran is **not** caught: T0 equals T1
+  and the tests saw other content. Catching it would need a filesystem monitor.
+
+**Cost, measured on 2026-12-04 on an Apple M1** (T0 + T1 together, as the gate
+pays them, median of five runs on a warm cache):
+
+| Repository | Files in the tree | T0 + T1 |
+|---|---|---|
+| norma | 111 | 140 ms (139-142) |
+| a scratch clone of a consumer (aqorin) | 9,959 | 308 ms (286-322) |
+
+On a tree as small as norma's the cost is the eight git processes, not the tree.
+A clone has no ignored build output; in a real checkout git does not descend into
+a directory ignored as a whole (`node_modules/`, caches), but that case was not
+measured. A failure to
+compute it refuses; it never degrades to something cheaper.
+
+#### The stamp's lifecycle, and concurrent runs
+
+No lock. The scheme rests on one property: **a stamp is a claim about the tree it
+names, and the hook accepts only content that matches that tree** - so a stamp
+that is true about its own tree is never unsafe to publish, whichever run wrote it
+last. All the scheme has to guarantee is that no stamp names a tree that was not
+verified.
+
+1. **A verification that starts removes the stamp**, once its arguments are valid
+   and before anything runs - a failed, refused or interrupted verification leaves
+   **no** stamp, never an older one that predates the failure (in 0.28.0 the old
+   stamp survived a failure). A run refused for its arguments - no target, a
+   `--docs-only` over code - leaves the existing stamp alone, and so does
+   `--floor`, which `land` runs.
+2. **Temporary files are per run**, made with `mktemp` and carrying the pid in their
+   name: the temporary index beside the index, the stamp draft in `.harness/`. A
+   trap on `EXIT INT TERM HUP` removes both. A `kill -9` can leave one; the next run
+   removes the ones whose process is gone (`kill -0` says "no such process") and
+   leaves any other alone - a live run's, or one it is not permitted to signal. Nothing
+   ever reads a draft.
+3. **Publication is a rename** within `.harness/`: atomic on one filesystem, so a
+   reader sees the old stamp, the new one or none - never half of one.
+4. **A stamp is published only if T0 = T1.**
+5. **Concurrent runs in one worktree** need nothing more. Two runs on the same tree
+   publish the same claim. If the tree changed between them, the earlier run sees
+   T1 ≠ T0 and publishes nothing. If content changes and comes back, an older run
+   may publish after a newer one - a true claim about a tree that is current again.
+   Both runs' events are kept: the event log is append-only.
+6. **Worktrees are independent**: `.harness/` is under each worktree's top level,
+   and the temporary index under each worktree's git dir.
 
 #### The floor guard
 
@@ -182,28 +300,72 @@ What it misses, known and accepted while it only warns:
   thousands of unignored files it can make the gate slower.
 
 `scripts/harness/verify --floor` runs the guard alone: no gates, no tests, no
-stamp and no record, exiting 0 clean, 1 with findings and 2 when it could not
-check. It exists for the adversarial review, which may not read the author's
-run log but can ask the diff the same question.
+stamp and no record - an existing stamp is left in place - exiting 0 clean, 1
+with findings and 2 when it could not check. It exists for the adversarial
+review, which may not read the author's run log but can ask the diff the same
+question.
 
 ### `core/pre-commit` - the enforcement
 
-Four rules, in order. Each exists because of a specific failure:
+**Not the default branch**, first: work belongs on a branch, and a phase-named one
+where the project has phases. Then the stamp decides, and which rules apply
+depends on which stamp there is:
 
-1. **Not the default branch.** Work belongs on a branch, and a phase-named one
-   where the project has phases.
-2. **A stamp must exist.** No verification on record, no commit.
-3. **The stamp must be newer than every staged file.** Editing code after
-   verifying it invalidates the run. The refusal prints the previous selection
-   from the stamp as a command ready to paste, because the agent that trips this
-   has usually lost track of what it verified.
-4. **A `docs-only` stamp may not cover code.** Rule 3 compares mtimes and cannot
-   catch code edited *before* a docs-only run, so staged code plus a docs-only
-   stamp is refused outright, reading `HARNESS_CODE_PATHS` from the config.
+| Stamp | Rule |
+|---|---|
+| none | refuse: nothing was verified |
+| `.harness/stamp` present but unreadable, not `norma.stamp/2`, or without exactly one `branch`, `mode`, `base` and `tree` - or a `tree` that is not a tree | refuse. **Never falls back to file times**, even with a legacy stamp beside it |
+| `.harness/stamp`, well formed | the evidence checks and the content rule below |
+| no `.harness/stamp`, and a `.harness/verified` that is exactly one line of the 0.28.0 shape (`YYYY-MM-DD HH:MM:SS \| branch \| selection`) | the 0.28.0 rules - the stamp newer than every staged file, and no code against a docs-only stamp - and the hook says the stamp is not bound to content. **Compatibility, not a fallback**: only a 0.28.0 gate writes that shape, and the first v2 run removes it. It goes in the next minor version |
+| a `.harness/verified` of any other shape (empty, more lines) | refuse |
 
-The one hole is `git commit --no-verify`, which no git hook can close. CI running
-the full suite on the pull request is the backstop, and the loop template says so
-explicitly rather than pretending otherwise.
+**Evidence checks.** The stamp's `branch` must be the current branch - read by the
+same `git symbolic-ref -q --short HEAD` the gate uses, `HEAD` when detached, so the
+two cannot disagree. Its `base`, when not `-`, must be an ancestor of `HEAD`: a
+stamp made on another branch, or against a history this branch no longer
+contains, vouches for nothing here. The 0.28.0 hook recorded the branch and never
+read it; these are new refusals, and the one they cost in practice is verifying on
+`master` and then `git switch -c`, which is the order the loop already forbids.
+
+**The content rule - verified content only.** C is `git write-tree` in the hook:
+the tree about to be committed (under `git commit -a` or `commit <paths>` git
+points the hook at the index it will commit, and `write-tree` yields exactly that
+tree). P is `HEAD^{tree}`, or the empty tree for a root commit. **Every path that
+differs between P and C must have the same entry - mode and blob, or absence - in
+the stamped tree**, computed as the intersection of `git diff-tree -r --no-renames
+--name-only P C` and the same between C and the stamped tree. Both print a name
+with the same quoting, so names with spaces, quotes or newlines compare as the
+same string.
+
+- Refused, because each puts a blob in C that was never verified: editing after
+  verifying; hunk-level staging (`git add -p`) whose result was not the verified
+  file; an amend that brings new content.
+- Accepted: **a commit holding some of the verified files and not others**, and a
+  verified untracked file left out. The commit skill makes atomic commits from one
+  verified change, and strict equality would make each of them re-run the gate.
+
+What this vouches for, and the hook prints it whenever C is not the stamped tree:
+**no content in the commit went unverified**. That is not the same as the
+commit's whole tree having been verified as a combination - an intermediate commit
+of an atomic series can hold a file without the one it needs. The pull request's
+CI verifies the final head.
+
+**A `docs-only` stamp may not cover code**, whatever the content rule says: a code
+path among the paths P→C is refused, reading `HARNESS_CODE_PATHS` from the config
+as the gate does. The content rule cannot catch this on its own - a docs-only run
+with something staged judges only what is staged, while its tree holds the whole
+working copy, so code edited before it would otherwise match.
+
+The branch, base and content refusals print the command that would verify again -
+the previous targets, ready to paste - because the agent that trips one has
+usually lost track of what it verified. A git error computing any of the above
+refuses.
+
+The holes, said plainly: `git commit --no-verify`, which no git hook can close, and
+the git operations that run no pre-commit hook at all - `cherry-pick`, `rebase`,
+a `merge` without conflict. CI running the full suite on the pull request is the
+backstop, and the loop template says so explicitly rather than pretending
+otherwise.
 
 ### `core/run` - the task's identity
 
@@ -257,11 +419,13 @@ Four decisions inside it, each one load-bearing:
   one refusal, made at the only moment where it costs nobody a red gate.
 
 The gate records its own result through it - mode, selection, outcome, exit code,
-duration - and that record is armed only once the gate is about to do real work,
-so the refusals above it record nothing: no target named and no config are the
-harness being pointed at the wrong thing, not a verification that happened. The
-record reaches no network, and a `run` that is missing, broken or non-executable
-costs a record and never a verification.
+duration, and since 0.29.0 the `tree` and `base` its stamp names, plus a `reason`
+(`identity`, `tree_changed`) when the run failed on the identity - and that record
+is armed only once the gate is about to do real work, so the refusals above it
+record nothing: no target named and no config are the harness being pointed at
+the wrong thing, not a verification that happened. The record reaches no
+network, and a `run` that is missing, broken or non-executable costs a record
+and never a verification.
 
 Three fields carry the duration, and a reader needs to know which one to believe:
 
