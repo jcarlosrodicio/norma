@@ -676,6 +676,26 @@ tree_of_worktree() {
   # in this shell, and a `cd mobile` in a test would make every path below
   # relative to the wrong directory.
   cd "$ROOT" || return 1
+  # An entry git is told not to look at - assume-unchanged, or skip-worktree
+  # with its file there all the same - is recorded as the blob in the index while
+  # the tests read the file on disk: the stamp would name content nobody tested.
+  # A skip-worktree entry whose file is absent is a sparse checkout doing its job,
+  # and both sides then agree. Lowercase is assume-unchanged in `ls-files -v`.
+  ti_hidden=$(git ls-files -v -z | tr '\0' '\n' | awk '/^[a-z] / || /^S /') || return 1
+  VERIFY_HIDDEN=""
+  if [ -n "$ti_hidden" ]; then
+    while IFS= read -r ti_line; do
+      ti_path=${ti_line#? }
+      case $ti_line in
+        [sS]' '*) [ -e "$ti_path" ] || [ -L "$ti_path" ] || continue ;;
+      esac
+      VERIFY_HIDDEN="$VERIFY_HIDDEN
+$ti_path"
+    done <<TI_HIDDEN
+$ti_hidden
+TI_HIDDEN
+  fi
+  if [ -n "$VERIFY_HIDDEN" ]; then VERIFY_IDENTITY_WHY=hidden; return 1; fi
   ti_real=$(git rev-parse --git-path index) || return 1
   case $ti_real in /*) ;; *) ti_real=$ROOT/$ti_real ;; esac
   ti_dir=$(dirname "$ti_real")
@@ -719,6 +739,13 @@ identity_failed() {
   if [ "$VERIFY_IDENTITY_WHY" = nested ]; then
     echo "  A directory above is a git repository with no commit, and a tree can only name" >&2
     echo "  a repository by its commit. Ignore it (.gitignore) or commit in it, then verify again." >&2
+  fi
+  if [ "$VERIFY_IDENTITY_WHY" = hidden ]; then
+    echo "  git is told not to look at these files, so the tree would name the index's copy while" >&2
+    echo "  the tests read the one on disk:" >&2
+    printf '%s\n' "$VERIFY_HIDDEN" | sed '/^$/d; s/^/    /' >&2
+    echo "  Let git see them - git update-index --no-assume-unchanged <file>, or" >&2
+    echo "  --no-skip-worktree <file> - or remove the file, then verify again." >&2
   fi
   exit 2
 }
@@ -1018,10 +1045,13 @@ finish() {
   tree_of_worktree || identity_failed
   if [ "$VERIFY_TREE" != "$VERIFY_T0" ]; then
     RECORD_REASON=tree_changed
-    echo "harness: the tree changed while it was being verified. These non-ignored files were written by a gate or a test:" >&2
+    echo "harness: the tree changed while it was being verified. These non-ignored files differ:" >&2
     git diff-tree -r --no-renames --ignore-submodules=none --name-only "$VERIFY_T0" "$VERIFY_TREE" | sed 's/^/  /' >&2 || :
+    echo "  A gate or a test wrote them, or a git filter does not give the same result twice -" >&2
+    echo "  a clean or smudge filter, or an eol conversion, that is not deterministic." >&2
     echo "  The evidence would describe a tree nobody tested, so nothing is recorded. Make the" >&2
-    echo "  gate or the test write somewhere ignored, or keep what it wrote, and verify again." >&2
+    echo "  gate or the test write somewhere ignored, or keep what it wrote, or make the filter" >&2
+    echo "  deterministic, and verify again." >&2
     exit 1
   fi
   fin_mode=$1
@@ -1046,7 +1076,7 @@ finish() {
   echo "harness: recorded in .harness/stamp - tree $VERIFY_T0"
   echo "  It names the content and mode of every non-ignored file. Not: ignored files, the"
   echo "  toolchain, the machine, dirty submodule contents, LFS objects (only pointers),"
-  echo "  assume-unchanged or skip-worktree files, or what is inside a nested repository."
+  echo "  files a sparse checkout leaves out, or what is inside a nested repository."
   # Never "passed" for a check that did not run: a selection is said to be one.
   case $fin_mode in
     selected|changed)

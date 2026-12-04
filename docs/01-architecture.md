@@ -173,8 +173,13 @@ What the identity **is**: the content and mode of every non-ignored file. What i
 - the toolchain and its version, the machine, the network, the clock;
 - dirty submodule contents - a tree holds only the gitlink, the commit checked out;
 - LFS objects - only the pointer;
-- files marked `assume-unchanged` or `skip-worktree`: the tests see the working
-  copy, the tree keeps the indexed blob;
+- files a sparse checkout leaves out - `skip-worktree` with the file absent, so
+  the tests and the tree agree that it is not there. An entry marked
+  `assume-unchanged`, or `skip-worktree` with its file present, is **refused**
+  (exit 2, no stamp): the tree would keep the indexed blob while the tests read
+  the working copy. The gate names the paths and the way out -
+  `git update-index --no-assume-unchanged` / `--no-skip-worktree`, or remove the
+  file;
 - the content of a nested repository - a gitlink, so a commit made in one during
   the run gives `tree_changed`.
 

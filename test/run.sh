@@ -2559,6 +2559,60 @@ assert_eq "the gate's path_regex is land's, byte for byte" \
   "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/verify")" "$PR_LAND"
 assert_eq "and so is the hook's" "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_LAND"
 
+# ------------------------------------------- what git is told not to look at ----
+echo ""
+echo "entries git does not look at"
+
+# assume-unchanged: the index keeps the old blob while the tests read the new file.
+new_repo; with_gate
+mkdir -p src && echo one > src/a.ts && echo two > src/b.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git update-index --assume-unchanged src/a.ts
+echo edited >> src/a.ts
+gate unit
+assert_eq "an assume-unchanged file in the checkout is refused" "$RC" 2
+assert_has "naming it" "$OUT" "src/a.ts"
+assert_has "and the way out" "$OUT" "git update-index --no-assume-unchanged"
+assert_nofile "with no stamp" .harness/stamp
+git update-index --no-assume-unchanged src/a.ts
+git update-index --skip-worktree src/b.ts
+echo edited >> src/b.ts
+gate unit
+assert_eq "a skip-worktree file present in the checkout is refused" "$RC" 2
+assert_has "naming it" "$OUT" "src/b.ts"
+assert_has "and the way out" "$OUT" "--no-skip-worktree"
+git update-index --no-skip-worktree src/b.ts
+gate unit
+assert_eq "once git sees them again, the run verifies" "$RC" 0
+done_repo
+
+# A sparse checkout leaves files out on purpose, with skip-worktree set and the
+# file absent: both sides agree, and nothing is refused.
+new_repo; with_gate
+mkdir -p src lib && echo one > src/a.ts && echo two > lib/b.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git sparse-checkout set --cone src scripts >/dev/null 2>&1
+assert_nofile "a sparse checkout leaves lib/ out" lib/b.ts
+gate unit
+assert_eq "and the run verifies normally" "$RC" 0
+assert_file "recording a stamp" .harness/stamp
+done_repo
+
+# A tree that changed during the run is not always a gate or a test that wrote: a
+# git filter that does not answer the same twice changes it as well.
+new_repo; with_gate
+ND=$(mktemp)
+printf '#!/bin/sh\ncat\necho "$$"\n' > "$ND"
+git config filter.nd.clean "sh $ND"
+printf 'n.txt filter=nd\n' > .gitattributes
+echo x > n.txt
+gate unit
+assert_eq "a filter that is not deterministic changes the tree mid-run" "$RC" 1
+assert_has "and the message names it as a possible cause" "$OUT" "clean or smudge filter"
+assert_nofile "with no stamp" .harness/stamp
+rm -f "$ND"
+done_repo
+
 
 # --------------------------------------------------------- the land script ----
 echo ""
