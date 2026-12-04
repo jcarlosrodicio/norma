@@ -459,6 +459,58 @@ if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true ]; then
   exit 2
 fi
 
+# Whether git runs this repository's hook: core.hooksPath set to `.githooks`,
+# relative, and a pre-commit there that git can execute. One problem per line on
+# stdout, `<what> - <fix>`, and status 1 when there is any. `rev-parse --git-path
+# hooks` names the directory git actually runs hooks from - core.hooksPath when
+# set, the common .git/hooks when not, in a linked worktree too - so a sparse
+# checkout that leaves .githooks/ out is caught by the file being absent there.
+# The one implementation: `--check-hook` prints it, a run notices it, and
+# `norma doctor` asks for it.
+check_hook() {
+  ch_bad=0
+  ch_set=$(git config --get core.hooksPath 2>/dev/null) || ch_set=""
+  case $ch_set in
+    .githooks) ;;
+    '')
+      echo "core.hooksPath is not set, so git runs .git/hooks and not .githooks - run: git config core.hooksPath .githooks"
+      ch_bad=1 ;;
+    /*)
+      echo "core.hooksPath is an absolute path ($ch_set) - another checkout's hook, which a worktree of this one does not share; run: git config core.hooksPath .githooks"
+      ch_bad=1 ;;
+    *)
+      if [ -d "$ch_set" ]; then
+        echo "core.hooksPath is '$ch_set', not .githooks - run: git config core.hooksPath .githooks"
+      else
+        echo "core.hooksPath is '$ch_set', which does not exist - run: git config core.hooksPath .githooks"
+      fi
+      ch_bad=1 ;;
+  esac
+  ch_dir=$(git rev-parse --git-path hooks 2>/dev/null) || ch_dir=""
+  if [ -z "$ch_dir" ]; then
+    echo "git could not say where it runs hooks from - run 'norma doctor' in a checkout git can read"
+    ch_bad=1
+  elif [ ! -f "$ch_dir/pre-commit" ]; then
+    echo "$ch_dir/pre-commit is missing, so git commits with no hook at all (a sparse checkout that leaves .githooks/ out does this) - run 'norma install', or add .githooks to the sparse checkout"
+    ch_bad=1
+  elif [ ! -x "$ch_dir/pre-commit" ]; then
+    echo "$ch_dir/pre-commit is not executable, so git skips it - run: chmod +x $ch_dir/pre-commit"
+    ch_bad=1
+  fi
+  return $ch_bad
+}
+
+# The check alone: no gates, no tests, no record, and the stamp left as it is.
+if [ "$1" = "--check-hook" ]; then
+  [ $# -eq 1 ] || usage
+  if ch_out=$(check_hook); then
+    echo "harness: the hook is armed - git runs $(git rev-parse --git-path hooks)/pre-commit"
+    exit 0
+  fi
+  printf '%s\n' "$ch_out" | sed 's/^/harness: /'
+  exit 1
+fi
+
 if [ ! -r "$CONFIG" ]; then
   echo "harness: missing $CONFIG - run 'norma install' or 'norma doctor'" >&2
   exit 2
@@ -492,6 +544,13 @@ case $1 in
         exit 2
       fi
     done ;;
+esac
+
+# A verification nothing binds to a commit is worth saying out loud, once, and
+# it never changes the verdict: the gate verifies whatever the hook's state.
+case $1 in
+  --floor|--files) ;;
+  *) check_hook >/dev/null 2>&1 || echo "harness: the pre-commit hook is not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 ;;
 esac
 
 # ------------------------------------------------- the trusted configuration ----

@@ -494,6 +494,19 @@ it is measured against, and running it cannot show that.
   the above. Judging that is a reviewer's job - and the owner's, where the project
   keeps those paths for the owner.
 
+**Whether the hook is armed** is one check, in the gate:
+`scripts/harness/verify --check-hook` - no gates, no tests, no record, the stamp
+left alone - exits 1 and says what is wrong when `core.hooksPath` is not
+`.githooks` (unset, an absolute path - another checkout's hook, which a linked
+worktree does not share - or a path that does not exist), or when the pre-commit
+at the directory git actually runs hooks from is missing or not executable. That
+directory is `git rev-parse --git-path hooks`, which follows `core.hooksPath` when
+set, falls back to the common `.git/hooks` when not, in a linked worktree too, and
+so catches a sparse checkout that leaves `.githooks/` out: git then commits with
+no hook at all. A run that finds the check failing prints one line ending "run
+'norma doctor' for the full diagnosis" and verifies all the same; `norma doctor`
+reports the check's own findings.
+
 ### `core/pre-commit` - the enforcement
 
 **Not the default branch**, first: work belongs on a branch, and a phase-named one

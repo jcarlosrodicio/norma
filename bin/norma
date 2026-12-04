@@ -458,11 +458,28 @@ cmd_doctor() {
     bad "scripts/harness/config.sh missing" "run 'norma install'"
   fi
 
-  [ -x .githooks/pre-commit ] && st=0 || st=1
-  check $st ".githooks/pre-commit present and executable" "run 'norma install'"
+  # Whether git runs the hook is the gate's check, so doctor and a verification
+  # cannot disagree about it. A verify from before --check-hook would read the
+  # flag as a test target and run the suite, so it is asked only when it knows
+  # the flag. The two checks in the else branch stand in for it until the next
+  # `norma upgrade` brings one that does - remove them once no consumer is older.
+  if [ -f scripts/harness/verify ] && grep -q -e '--check-hook' scripts/harness/verify; then
+    if hook_out=$(sh scripts/harness/verify --check-hook 2>&1); then
+      step "ok  core.hooksPath points at .githooks and git runs .githooks/pre-commit"
+    else
+      while IFS= read -r hook_line; do
+        [ -z "$hook_line" ] || bad "${hook_line#harness: }"
+      done <<HOOK_OUT
+$hook_out
+HOOK_OUT
+    fi
+  else
+    [ -x .githooks/pre-commit ] && st=0 || st=1
+    check $st ".githooks/pre-commit present and executable" "run 'norma install'"
 
-  [ "$(git config --get core.hooksPath 2>/dev/null)" = ".githooks" ] && st=0 || st=1
-  check $st "core.hooksPath points at .githooks" "run: git config core.hooksPath .githooks"
+    [ "$(git config --get core.hooksPath 2>/dev/null)" = ".githooks" ] && st=0 || st=1
+    check $st "core.hooksPath points at .githooks" "run: git config core.hooksPath .githooks"
+  fi
 
   if [ -L CLAUDE.md ]; then
     [ "$(readlink CLAUDE.md)" = "AGENTS.md" ] && step "ok  CLAUDE.md -> AGENTS.md" || bad "CLAUDE.md points elsewhere" "Claude Code only autoloads CLAUDE.md"

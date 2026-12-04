@@ -2613,6 +2613,70 @@ assert_nofile "with no stamp" .harness/stamp
 rm -f "$ND"
 done_repo
 
+# ------------------------------------------------------------ the hook check ----
+echo ""
+echo "the hook check"
+
+hook_check_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  git config core.hooksPath .githooks
+}
+
+hook_check_repo
+gate --check-hook
+assert_eq "an armed hook passes the check" "$RC" 0
+assert_has "saying where git runs it from" "$OUT" ".githooks/pre-commit"
+gate unit
+assert_eq "and a run says nothing about it" "$RC" 0
+assert_no "no notice" "$OUT" "norma doctor"
+BEFORE=$(cat .harness/stamp)
+gate --check-hook
+assert_eq "the check leaves the stamp alone" "$(cat .harness/stamp)" "$BEFORE"
+git config core.hooksPath .githooks.
+gate --check-hook
+assert_eq "a core.hooksPath that names nothing fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "does not exist"
+gate unit
+assert_eq "a run still verifies" "$RC" 0
+assert_has "with a one-line notice" "$OUT" "run 'norma doctor' for the full diagnosis"
+OTHER=$(mktemp -d)
+mkdir -p "$OTHER/.githooks" && cp .githooks/pre-commit "$OTHER/.githooks/pre-commit"
+git config core.hooksPath "$OTHER/.githooks"
+gate --check-hook
+assert_eq "an absolute path to another checkout fails the check" "$RC" 1
+assert_has "saying why" "$OUT" "absolute path"
+rm -rf "$OTHER"
+git config --unset core.hooksPath
+gate --check-hook
+assert_eq "an unset core.hooksPath fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "not set"
+git config core.hooksPath .githooks
+chmod -x .githooks/pre-commit
+gate --check-hook
+assert_eq "a hook that is not executable fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "not executable"
+rm .githooks/pre-commit
+gate --check-hook
+assert_eq "a missing hook fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "missing"
+printf 'harness_test_selected() { return 1; }\n' >> scripts/harness/config.sh
+gate unit
+assert_eq "the notice never changes the verdict of a failing run" "$RC" 1
+assert_has "though it is printed" "$OUT" "norma doctor"
+done_repo
+
+# A sparse checkout that leaves .githooks/ out leaves git with no hook to run.
+hook_check_repo
+mkdir -p src && echo one > src/a.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git sparse-checkout set --cone src scripts >/dev/null 2>&1
+gate --check-hook
+assert_eq "a sparse checkout without .githooks/ fails the check" "$RC" 1
+assert_has "saying the hook is missing" "$OUT" "pre-commit is missing"
+done_repo
+
 
 # --------------------------------------------------------- the land script ----
 echo ""
@@ -4520,6 +4584,31 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_eq "fails when the land script is missing" "$RC" 1
 assert_has "and says how to bring it back" "$OUT" "scripts/harness/land present and executable - run 'norma upgrade'"
+done_repo
+
+# The hook check is the gate's, and doctor asks it rather than keeping its own.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor reports the hook the gate finds armed" "$OUT" "ok  core.hooksPath points at .githooks and git runs .githooks/pre-commit"
+git config core.hooksPath "$HOME/elsewhere/.githooks"
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_eq "and fails on the gate's finding" "$RC" 1
+assert_has "in the gate's words" "$OUT" "core.hooksPath is an absolute path"
+# A verify from before --check-hook would read the flag as a test target: doctor
+# does not run it, and checks the old way until the next upgrade.
+printf '#!/bin/sh\ntouch "%s/old-verify-ran"\n' "$R" > scripts/harness/verify
+git config core.hooksPath .githooks
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_nofile "doctor never runs a verify that does not know --check-hook" "$R/old-verify-ran"
+assert_has "and checks the hook itself instead" "$OUT" "ok  core.hooksPath points at .githooks"
 done_repo
 
 new_repo

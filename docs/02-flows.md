@@ -181,7 +181,10 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   somebody else's identity;
 - `scripts/harness/land` present and executable;
 - the config contract complete, and whether it still has `TODO`;
-- the hook present and `core.hooksPath` armed;
+- the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
+  one implementation of that check. A gate from before 0.29.0 would read the flag
+  as a test target, so with one of those doctor checks the old way, `.githooks/`
+  and `core.hooksPath`, until the next upgrade;
 - `CLAUDE.md` → `AGENTS.md`, and that `AGENTS.md` points at `run-task` and the gate;
 - the templates, warning while `TODO(harness)` remains and naming
   `harness-setup` as the way to fill them;
