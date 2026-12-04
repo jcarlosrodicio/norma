@@ -392,6 +392,10 @@ cmd_upgrade() {
   install_owned "$HOME_DIR/VERSION" scripts/harness/VERSION 644
   say ""
   say "config.sh, docs/harness/*.md and openspec/config.yaml were not touched."
+  say ""
+  say "Next, on a branch: verify the upgrade with the gate it brings, then commit it."
+  say "  scripts/harness/verify --full"
+  say "It changes the gate itself, so --docs-only refuses it."
 }
 
 check() { if [ "$1" = 0 ]; then step "ok  $2"; else bad "$2 - $3"; fi; }

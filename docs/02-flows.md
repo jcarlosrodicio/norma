@@ -138,6 +138,15 @@ until the next minor version. Verify the upgrade commit with the gate it brings:
 a stamp the old gate wrote before the upgrade is older than the files the upgrade
 rewrote, and the hook refuses it.
 
+**The upgrade commit needs `--full`** from 0.29.0 on, and so does the install
+commit. Both change `scripts/harness/` and `.githooks/` - the gate itself - which
+`--docs-only` now refuses: a change to the mechanism that verifies is verified by
+the full suite, once per upgrade. `norma upgrade` prints the command:
+
+```sh
+scripts/harness/verify --full
+```
+
 ### When not to propagate
 
 Learned the hard way. **Do not upgrade a repository that carries unrelated work in
@@ -304,6 +313,38 @@ next commit is already refused. The suite asserts all of that, including that
 `install` arms through `core.hooksPath` rather than by writing into `.git/hooks` -
 the day that changed, the documented bootstrap would break.
 
+## Wiring CI
+
+The local gate is a filter; CI is the backstop that runs on the final head. A
+project with a selector can run its pull requests on the selection and still
+keep the full suite running where it matters. This is a recipe, not a workflow
+norma ships: the CI configuration is the project's, in whatever system it uses.
+
+- **On a pull request, run `scripts/harness/verify --changed`**, after fetching
+  the default branch with its history (on GitHub Actions, `fetch-depth: 0` on
+  the checkout). The change set is computed against the authority commit, which
+  needs the merge base to be there. Without the fetch there is no authority
+  commit and the run falls back to the full suite, `FULL no_base` - slower,
+  never weaker. A default branch named other than `main` or `master` is found
+  through `origin/HEAD`: `git remote set-head origin <name>`, or
+  `git remote set-head origin --auto`.
+- **On every push to the default branch, run `--full`**, and on a schedule - a
+  nightly full run. A selection is only as good as the selector's mapping, and a
+  test it misses is caught here, the same day, rather than never.
+- **On a release, run `--full`.** What ships is verified whole.
+- **Skip at step level, never at job level.** If CI decides a change needs no
+  tests, let the job run and skip its steps, so the check exists and says what it
+  did. A skipped job reports success to a required check without having run
+  anything, and a workflow a path filter never started leaves no check at all.
+  `land` reads **no checks as not green**, for the same reason.
+- **`verify --files`** prints the change set the gate would use, so a CI step in
+  another language - a selector, a reviewer router - reads the same set rather
+  than recomputing it.
+
+The local and the CI run can differ: the local origin may be stale, which only
+widens the set, and CI has no untracked files. Both runs record their `base` and
+`tree`, so a difference can be told from a defect.
+
 ## Every refusal, and why it exists
 
 ### The gate
@@ -311,7 +352,12 @@ the day that changed, the documented bootstrap would break.
 | Refusal | Exit | Why |
 |---|---|---|
 | No test target named | 2 | Naming the selection is part of the step: a reviewer must be able to judge whether the subset was right. |
-| `--docs-only` with code in the change | 2 | The mode exists for documentation, configuration and harness work. It must not become a way past the tests. |
+| *(new in 0.29.0)* A target that is empty, starts with `-`, holds a control character or a newline, or is `FULL` | 2 | A target is a target. `--passWithNoTests` is an option that passes everything, a newline would forge a line in the stamp, and `--full` is how to ask for the full suite. An unknown `-x` option is a usage error for the same reason. |
+| `--docs-only` with a path that needs tests in the change | 2 | The mode exists for documentation. Code, `scripts/harness/**`, `.githooks/**`, `config.sh` and anything matching `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` need tests; *(new in 0.29.0)* the harness and the trigger lists used to pass. The refusal lists the paths and points at named targets or `--full`. |
+| *(new in 0.29.0)* `--changed` with no selector enabled | 2 | Only a `harness_select` on the default branch enables it: a change cannot switch on what narrows its own run. Name the tests meanwhile. |
+| *(new in 0.29.0)* `--changed` with nothing changed against the authority commit | 2 | Nothing to verify, so nothing to vouch for. |
+| *(new in 0.29.0)* `--files` with no authority commit | 2 | There is no change set without a base. Fetch the default branch; if it has another name, `git remote set-head origin <name>`. |
+| *(new in 0.29.0)* A `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern that cannot be matched | 2 | A trigger list nobody can read would let the run narrow past it. |
 | `config.sh` missing, or missing a contract function or `HARNESS_CODE_PATHS` | 2 | A gate that silently runs nothing is worse than no gate. |
 | Not a git checkout | 2 | The stamp names the tree it verified, and only git can compute one. In 0.28.0 a run with no repository could still stamp. |
 | The tree's identity cannot be computed, before the gates or after the tests | 2 | A stamp that names no tree vouches for nothing, and file times are not a substitute. Event `reason=identity`. |
@@ -320,14 +366,25 @@ the day that changed, the documented bootstrap would break.
 
 `--docs-only` judges the **staged** change when something is staged - that is the
 commit being prepared, so an unrelated dirty tree does not block a documentation
-commit - and the whole change when nothing is staged.
+commit - and the whole change when nothing is staged: *(new in 0.29.0)* the change
+set from the authority commit to the tree being verified, committed work
+included, which is the set `--changed` reads. A branch that already committed code
+stages its documentation before `--docs-only`, or verifies with targets.
+
+*(New in 0.29.0)* A selection that cannot be trusted is not refused: it **falls
+back to the full suite**, printed (`harness: the selection falls back to the full
+suite: FULL <reason>`) and recorded as `mode=full` with that reason - a full
+trigger path, `no_base`, `git_error`, `selector_failed`, `selector_empty`,
+`selector_invalid`, `selector_missing`, or the selector's own `FULL <reason>`. A
+full suite that fails is a failed run. The rules are in "The selector", in
+[`01-architecture.md`](01-architecture.md).
 
 The **floor guard** that runs after the tests is not on this list on purpose: it
 reports a lowered bar and refuses nothing, for the reasons in
 [`01-architecture.md`](01-architecture.md). Making it a refusal is a decision
 that waits for its own records to show it is precise enough.
 
-**None of the first four reaches the run's evidence log**, and the gate is written
+**None of the refusals above the identity rows reaches the run's evidence log**, and the gate is written
 so that it cannot: the recording is armed only once the gate is about to do real
 work. These are the harness being pointed at the wrong thing, not a verification
 that happened, and a log that counted them would report a task as having verified
@@ -351,7 +408,7 @@ finishes later does publish its own: a true claim about the tree it names.) In 0
 | *(new in 0.29.0)* The stamp was made on another branch | A stamp vouches for the branch it was made on. The case it costs is verifying on `master` and then `git switch -c` - the order the loop already forbids. |
 | *(new in 0.29.0)* The stamp's base is not an ancestor of `HEAD` | It was verified against a history this branch no longer contains. |
 | The commit holds content that is not in the verified tree | Edited after verifying, staged by hunks into a version nobody verified, or brought in by an amend - new relative to `HEAD`, not to the commit the amend replaces. A moved submodule counts, `ignore = all` notwithstanding. Judged on content, not file times: a `touch` with no change passes. The refusal prints the previous selection, ready to paste. |
-| `docs-only` stamp with code among the committed paths | A docs-only run with something staged judges only what is staged, so code edited before it can sit in its tree, and it vouches for no test at all. |
+| `docs-only` stamp with a path that needs tests among the committed paths | A docs-only run with something staged judges only what is staged, so code edited before it can sit in its tree, and it vouches for no test at all. *(New in 0.29.0)* The set is the gate's: code, `scripts/harness/**`, `.githooks/**`, and the `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` lists - read with `sed` from the working tree's `config.sh` and the stamp base's, never sourced. |
 | A git error computing the tree being committed, or comparing it | The comparison is the evidence; without it there is none. |
 | A `.harness/verified` that is not one line of the 0.28.0 shape (and no `.harness/stamp`) | Only a 0.28.0 gate writes that shape. Anything else is no stamp a gate wrote. |
 | *(0.28.0 stamp only)* Stamp older than a staged file | The 0.28.0 rule, kept for a stamp a 0.28.0 gate wrote until the next minor version. The hook says that stamp is not bound to content. |

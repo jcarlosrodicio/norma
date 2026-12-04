@@ -217,12 +217,14 @@ Prove the harness works rather than asserting it:
 
 ```
 norma doctor
-scripts/harness/verify --docs-only
+scripts/harness/verify --full
 ```
 
 `doctor` must be clean, and the gate must actually run the project's real gates and
-record a stamp. If the gates fail, that is a finding about the repository, not about
-the harness - report it, do not paper over it by weakening the gates.
+its suite, and record a stamp. It is `--full` because the change is the harness
+itself, which `--docs-only` refuses. If the gates or the suite fail, that is a
+finding about the repository, not about the harness - report it, do not paper over
+it by weakening the gates.
 
 Then confirm the two refusals hold, because they are what makes the loop binding:
 

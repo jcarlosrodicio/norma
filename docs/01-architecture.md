@@ -34,8 +34,13 @@ yet needs a conversation before it needs a gate.
   has; `doctor` lists what it finds so nobody adds a second mechanism. This is not
   theory: a checker was once written here and deleted three commits later because
   the target repository already had a stronger one.
-- **Test selection.** The harness demands that a selection be named and recorded.
-  It does not compute it.
+- **Computing a test selection.** The harness demands that a selection be named
+  and recorded. Where a project defines a selector (`harness_select`), norma feeds
+  it the change set, applies the guarantees around it - the changes that always
+  run the full suite, the validation of its answer, named ∪ computed, a fallback to
+  the full suite that is printed and recorded - and records the evidence. It
+  computes no dependency graph and no stack-specific selection: which tests a
+  change needs is the project's selector's call, or the agent's when it names them.
 - **Per-agent configuration.** MCP servers, skill visibility, model choice,
   per-agent hooks: all outside. They belong to the agent and to the project.
 - **Anything that encodes a project decision.** See the ownership boundary below.
@@ -83,6 +88,11 @@ HARNESS_CODE_PATHS="lib test main.go"                     # paths that hold code
 harness_gates()         { echo "..."; run <static gates>; }
 harness_test_selected() { run <runner> "$@"; }           # ONLY these targets
 harness_test_all()      { run <runner>; }                # --full
+
+# optional - see "The selector" below
+harness_select()        { ...; }   # stdin: the change set. stdout: targets, or FULL <reason>
+HARNESS_FULL_PATHS="Cargo.lock **/package.json"   # any change here runs the full suite
+HARNESS_SELECT_PATHS="tools/select/**"            # files the selector depends on beyond config.sh
 ```
 
 `run` is provided by the gate: it executes the command and hands back its exit
@@ -101,8 +111,8 @@ Since 0.29.0 it says **which tree was verified**, not only when:
 norma.stamp/2
 at=2026-12-04T17:00:00Z          # UTC
 branch=<branch>                  # git symbolic-ref -q --short HEAD, or HEAD when detached
-mode=selected|full|docs-only
-selection=<the targets on one line, docs-only, or FULL --full>
+mode=selected|changed|full|docs-only
+selection=<the targets on one line, docs-only, or FULL <reason>>
 target=<one line per target run; none for full and docs-only>
 base=<the authority commit, or ->
 tree=<the tree verified>
@@ -216,9 +226,10 @@ verified.
    **no** stamp of its own, never an older one that predates the failure (in 0.28.0
    the old stamp survived a failure). The one exception is point 5: an earlier run
    still in progress that finishes after it publishes its own stamp - a true claim
-   about the tree it names. A run refused for its arguments - no target, a
-   `--docs-only` over code - leaves the existing stamp alone, and so does
-   `--floor`, which `land` runs.
+   about the tree it names. A run refused for its arguments - no target, a bad
+   target, a `--docs-only` over a path that needs tests, a `--changed` with no
+   selector or nothing changed - leaves the existing stamp alone, and so do
+   `--floor`, which `land` runs, and `--files`.
 2. **Temporary files are per run**, made with `mktemp` and carrying the pid in their
    name: the temporary index and the list of submodules it corrects, beside the
    index; the stamp draft in `.harness/`. A trap on `EXIT INT TERM HUP` removes them. A `kill -9` can leave one; the next run
@@ -326,6 +337,126 @@ with findings and 2 when it could not check. It exists for the adversarial
 review, which may not read the author's run log but can ask the diff the same
 question.
 
+#### The selector
+
+Optional, and binding once enabled. A project that defines `harness_select` in
+`config.sh` gets `verify --changed`: norma computes the change, the project's
+selector says which targets it needs, and norma applies the guarantees around that
+answer and records it. Which tests a change needs is the selector's call; norma
+computes no dependency graph.
+
+**Trusted configuration.** A change must not be able to narrow its own run, so
+what enables the selector, and the lists that force the full suite, are read from
+the **authority commit** - the one the stamp records as `base`, found by
+`floor_base` - before the working tree's `config.sh` is sourced:
+`git show <authority>:scripts/harness/config.sh`, evaluated in
+`env -i PATH="$PATH" sh`, so it inherits nothing from the caller's environment,
+with its lists expanded under `set -f`, so `*.lock` stays a pattern and does not
+glob against the working tree.
+
+- **Enabled** means the trusted `config.sh` defines `harness_select`. Defining it
+  in a change does nothing until that change is on the default branch; removing it
+  in a change touches `config.sh`, which runs the full suite. With no authority
+  commit, the working tree's config decides, and a selection then falls to
+  `FULL no_base` anyway.
+- **`HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` are trusted ∪ working tree.**
+  An entry removed in a change still triggers, and one added in it triggers too.
+- **The function that runs is the working tree's.** Files `config.sh` sources are
+  read from the working tree, even by the trusted read: list them in
+  `HARNESS_SELECT_PATHS`.
+
+**The change set** is one function, `change_set`, and `verify --files` prints it:
+
+```
+git -c core.quotepath=true diff-tree -r --name-status --no-renames --ignore-submodules=none <authority> <T0>
+```
+
+- It is the change of exactly the tree that will be stamped: committed, staged,
+  unstaged and untracked-but-not-ignored alike, a submodule's moved pointer
+  included.
+- A rename is a `D` of the old name and an `A` of the new one, deletions are
+  listed, and a special name is in git's C quoting.
+- `--files` writes no stamp and leaves the existing one alone; with no authority
+  commit it refuses (exit 2).
+
+**The verification-relevant set** is one reading, used identically by
+`--docs-only`, by `--changed` and by the hook's docs-only rule:
+
+- a `HARNESS_CODE_PATHS` prefix (a directory, or a file at the root);
+- `scripts/harness/**` and `.githooks/**`, built in;
+- a `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern.
+
+The patterns are GitHub's glob syntax, matched without regard to case by a copy of
+`land`'s `path_regex` (a test keeps the copies identical): `*` and `?` do not
+cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
+`**/*.lock` is one anywhere.
+
+**`verify --changed`, in order:**
+
+1. Not enabled: refused, exit 2.
+2. The change set. Empty: refused, exit 2 - nothing to verify. No authority
+   commit: `FULL no_base`; a git error: `FULL git_error`.
+3. **Full triggers, before anything can narrow the run.** A changed path under
+   `scripts/harness/` or `.githooks/`, or matching `HARNESS_FULL_PATHS` or
+   `HARNESS_SELECT_PATHS`: `FULL <that path>`.
+4. Only then: no verification-relevant path is a docs-only run - static gates
+   only, **recorded as `mode=docs-only`**, so the hook's docs-only rule sees it for
+   what it is.
+5. `harness_select`, the change set on stdin. Its answer is validated, and
+   anything that fails the validation runs the full suite with a reason:
+   - a non-zero exit: `FULL selector_failed`;
+   - empty output: `FULL selector_empty`;
+   - a line that is empty, starts with `-`, holds a control character, or a
+     `FULL` that is not alone or has no reason: `FULL selector_invalid`;
+   - `FULL <reason>`, alone: `FULL <reason>`;
+   - enabled by the authority and not defined here: `FULL selector_missing`.
+6. The gates, then the targets - one argument per line of the answer - or the full
+   suite. Every fallback is printed (`harness: the selection falls back to the
+   full suite: FULL <reason>`) and recorded as `mode=full`,
+   `selection=FULL <reason>`. A full suite that fails is a failed run: exit 1, no
+   stamp.
+
+**Named targets** are validated like the selector's answer, enabled or not: none
+empty, none starting with `-` (`--passWithNoTests` is not a target), no control
+characters or newlines (a newline would forge a stamp line), and not `FULL` -
+`--full` asks for that. A bad one is refused, exit 2, before the run starts. While
+a selector is enabled, `verify <targets>` runs **named ∪ computed** after the same
+steps 2-5: targets are opaque, so norma never assumes a name covers what the
+selector requires, and there is no way to run less than it demands. A computed
+`FULL` runs the full suite. With nothing verification-relevant in the change, the
+named targets run alone.
+
+**Recorded.** The verify event gains `source` (`named`, `changed`, `full`,
+`docs-only`), `named` and `computed` (counts, or `FULL`), `full_reason`, `trust`
+(`authority`, or `worktree` when there is no authority commit) and
+`policy=same|changed`; `base` and `tree` were already there. A selection ends with
+`harness: a selection of N targets against <base>, not the full suite` - "passed"
+is never said of a check that did not run.
+
+**What stays the project's.** A runner that exits 0 when a target matches no test
+turns a wrong target into a silent pass - `cargo test <filter>` does, and the
+profiles say so. A selector should end in `FULL unknown:<path>` for anything it
+does not recognise: norma enforces the triggers it can know and the shape of the
+answer, not the mapping. Local and CI runs can differ in their base (a stale local
+origin only widens the set) and in untracked files (CI has none); both are
+recorded.
+
+**A change that weakens what "full" means.** Running `--full` proves a change
+passes **its own** full suite. A change to `harness_gates`, `harness_test_all`,
+the runner's configuration or anything else the suite is made of may lower the bar
+it is measured against, and running it cannot show that.
+
+- Guaranteed mechanically: a change to `config.sh`, `scripts/harness/**` or
+  `.githooks/**` is never verified by a selection, nor by `--docs-only`; it runs
+  the suite as the change defines it. `verify` compares `config.sh` with the
+  authority's copy, and when they differ it says the commands run are the
+  change's own and records `policy=changed`. The floor guard still reports the
+  skips, suppressions and removed assertions it detects.
+- Not guaranteed: that the new full suite is as strong as the old one. A runner
+  config that excludes a directory, or a gate that loses a step, passes all of
+  the above. Judging that is a reviewer's job - and the owner's, where the project
+  keeps those paths for the owner.
+
 ### `core/pre-commit` - the enforcement
 
 **Not the default branch**, first: work belongs on a branch, and a phase-named one
@@ -380,11 +511,16 @@ commit's whole tree having been verified as a combination - an intermediate comm
 of an atomic series can hold a file without the one it needs. The pull request's
 CI verifies the final head.
 
-**A `docs-only` stamp may not cover code**, whatever the content rule says: a code
-path among the paths P→C is refused, reading `HARNESS_CODE_PATHS` from the config
-as the gate does. The content rule cannot catch this on its own - a docs-only run
-with something staged judges only what is staged, while its tree holds the whole
-working copy, so code edited before it would otherwise match.
+**A `docs-only` stamp may not cover code**, whatever the content rule says: a
+verification-relevant path among the paths P→C is refused - the same set the
+gate's `--docs-only` and `--changed` judge (see "The selector" above): a
+`HARNESS_CODE_PATHS` prefix, `scripts/harness/**`, `.githooks/**`, or a
+`HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern. The hook never sources
+`config.sh` for this: it extracts each list's literal one-line assignment with
+`sed`, from the working tree and from the stamp's `base` commit, and expands the
+patterns under `set -f`. The content rule cannot catch this on its own - a
+docs-only run with something staged judges only what is staged, while its tree
+holds the whole working copy, so code edited before it would otherwise match.
 
 The branch, base and content refusals print the command that would verify again -
 the previous targets, ready to paste - because the agent that trips one has
@@ -878,8 +1014,14 @@ filter and the report has to say what it actually selected; that Android's task 
 `testDebugUnitTest`; that Django's runner takes dotted labels; that Go code at the
 repository root has to be named as a file in `HARNESS_CODE_PATHS`, because a
 directory entry cannot reach it; that a Terraform plan against a real workspace needs
-credentials and therefore belongs in runtime verification rather than in a gate. A profile is a starting point, not a
-constraint: it lands as the project's own file and is never overwritten.
+credentials and therefore belongs in runtime verification rather than in a gate. Each also
+carries a commented `HARNESS_FULL_PATHS` suggestion for its stack - the lockfiles,
+manifests, toolchain pins and runner configuration a selection cannot see past -
+and, where its runner passes a target that matches no test (`cargo test`, `go
+test -run`, `dotnet test --filter`, `swift test --filter`, RSpec), says so,
+because under a selector that turns a wrong target into a silent pass. A profile
+is a starting point, not a constraint: it lands as the project's own file and is
+never overwritten.
 
 ### `skills/` - the canonical library
 
