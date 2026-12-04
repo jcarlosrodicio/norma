@@ -68,6 +68,24 @@ with_gate() {
   cp "$HOME_DIR/test/fixtures/config.sh" scripts/harness/config.sh
 }
 
+# Commits the gate and its config as they are, with no hook: since 0.29.0 a change
+# to scripts/harness/ needs the full suite, so a test about --docs-only starts from
+# a harness that is already part of the history rather than part of the change.
+gate_committed() {
+  git add scripts/harness
+  [ ! -f .gitignore ] || git add .gitignore
+  git -c core.hooksPath=/dev/null commit -qm gate
+}
+
+# Sets one list in config.sh in place, as a project writes it: one literal,
+# double-quoted line. A second assignment appended below the first is refused
+# since 0.29.0 - the hook would read both and the gate only the last.
+set_list() {
+  sed "s|^$1=.*|$1=\"$2\"|" scripts/harness/config.sh > scripts/harness/config.new
+  mv scripts/harness/config.new scripts/harness/config.sh
+  grep -q "^$1=" scripts/harness/config.sh || printf '%s="%s"\n' "$1" "$2" >> scripts/harness/config.sh
+}
+
 with_run() {
   mkdir -p scripts/harness
   cp "$HOME_DIR/core/run" scripts/harness/run
@@ -82,10 +100,11 @@ ctx() {
   set -e
 }
 
-# run the gate, capturing stdout+stderr and the exit code
+# run the gate, capturing stdout+stderr and the exit code. VSH picks the shell
+# that runs it: the selector's tests run under dash too, where it exists.
 gate() {
   set +e
-  OUT=$(sh scripts/harness/verify "$@" 2>&1)
+  OUT=$(${VSH:-sh} scripts/harness/verify "$@" 2>&1)
   RC=$?
   set -e
 }
@@ -119,7 +138,7 @@ done_repo
 # known wart, and a consumer's compose file walked into it: a change that can take
 # the whole lab down passed --docs-only without running a test.
 new_repo; with_gate
-printf 'HARNESS_CODE_PATHS="src spec compose.lab.yaml"\n' >> scripts/harness/config.sh
+set_list HARNESS_CODE_PATHS "src spec compose.lab.yaml"
 echo 'services: {}' > compose.lab.yaml
 gate --docs-only
 assert_eq "a declared file at the root is code too" "$RC" 2
@@ -129,14 +148,15 @@ done_repo
 # The same entry must not start matching things that merely look like it: the dot
 # is a literal, not a wildcard.
 new_repo; with_gate
-printf 'HARNESS_CODE_PATHS="src spec compose.lab.yaml"\n' >> scripts/harness/config.sh
+set_list HARNESS_CODE_PATHS "src spec compose.lab.yaml"
+gate_committed
 echo 'x' > composeXlabYyaml
 gate --docs-only
 assert_eq "but a name that only resembles it is not" "$RC" 0
 done_repo
 
 # A directory entry keeps behaving as a prefix, which is what every profile ships.
-new_repo; with_gate
+new_repo; with_gate; gate_committed
 mkdir -p srcery && echo 'x' > srcery/thing.ts
 gate --docs-only
 assert_eq "and a directory whose name merely starts with one is not code" "$RC" 0
@@ -146,7 +166,8 @@ done_repo
 # literal. Unescaped, `app+` failed both ways at once: the real app+/ was not
 # code, and an unrelated apppp/ was.
 new_repo; with_gate
-printf 'HARNESS_CODE_PATHS="app+"\n' >> scripts/harness/config.sh
+set_list HARNESS_CODE_PATHS "app+"
+gate_committed
 mkdir -p apppp && echo 'x' > apppp/thing.ts
 gate --docs-only
 assert_eq "a '+' in an entry is a literal, not a quantifier" "$RC" 0
@@ -174,7 +195,7 @@ assert_eq "staging a code file does not hide it" "$RC" 2
 assert_has "and it is named" "$OUT" "src/staged.ts"
 done_repo
 
-new_repo; with_gate
+new_repo; with_gate; gate_committed
 mkdir -p docs && echo '# d' > docs/note.md
 gate --docs-only
 assert_eq "--docs-only passes when no code is involved" "$RC" 0
@@ -184,7 +205,7 @@ assert_file "stamping the run" .harness/stamp
 assert_has "the stamp says docs-only" "$(cat .harness/stamp)" "docs-only"
 done_repo
 
-new_repo; with_gate
+new_repo; with_gate; gate_committed
 git switch -q -c phase-42-example
 echo '# log' > CHANGELOG.md
 gate --docs-only
@@ -348,7 +369,7 @@ assert_eq "a test that leaves the cwd elsewhere does not break the identity" "$R
 assert_file "and the run stamps" .harness/stamp
 done_repo
 
-new_repo; with_gate
+new_repo; with_gate; gate_committed
 gate --full
 assert_eq "--full is recorded as full" "$(stamp_field mode)" "full"
 assert_eq "with its reason" "$(stamp_field selection)" "FULL --full"
@@ -396,6 +417,7 @@ harness_gates() { mkdir -p out; echo report > out/junit.xml; }
 harness_test_selected() { :; }
 harness_test_all() { :; }
 CFG
+gate_committed
 gate --docs-only
 assert_eq "a gate that leaves a non-ignored file fails a docs-only run too" "$RC" 1
 assert_has "naming it" "$OUT" "out/junit.xml"
@@ -699,6 +721,7 @@ done_repo
 
 new_repo; with_gate
 grep -v '^harness_gates' scripts/harness/config.sh > c && mv c scripts/harness/config.sh
+gate_committed
 gate --docs-only
 assert_eq "a config without harness_gates is a hard failure" "$RC" 2
 assert_has "naming what is missing" "$OUT" "harness_gates"
@@ -846,7 +869,7 @@ assert_eq "the gate passes with no run context at all" "$RC" 0
 assert_file "and still writes its stamp" "$R/.harness/stamp"
 done_repo
 
-new_repo; with_gate; with_run
+new_repo; with_gate; with_run; gate_committed
 git switch -qc phase-16-demo
 sh scripts/harness/run start phase-16-demo >/dev/null
 gate unit
@@ -905,6 +928,9 @@ echo "how long a verification took"
 # probe the gate makes, and nothing else.
 stub_clock() {
   mkdir -p "$R/stubbin"
+  # The stub keeps its count in the checkout; out of the tree under test, or the
+  # count it writes mid-run would be a tree that changed while it was verified.
+  printf 'stubbin/\n' >> .git/info/exclude
   TICKS="$R/stubbin/ticks"; export TICKS
   # Three reads per gate run, not two: the probe that picks the source spends
   # one before the interval even starts. The first two answer the same value so
@@ -1812,8 +1838,8 @@ sed 's/^HARNESS_CODE_PATHS=.*/HARNESS_CODE_PATHS="src spec m"/' scripts/harness/
 git add scripts/harness/config.sh && git -c core.hooksPath=/dev/null commit -qm 'm is code'
 echo '# d' > docs/note.md
 git -C m checkout -q main
-gate --docs-only
 git add docs/note.md
+gate --docs-only
 git add -f m
 commit -m docs-and-a-submodule
 assert_eq "v2: a submodule that is code, against a docs-only stamp, is refused" "$RC" 1
@@ -1888,6 +1914,797 @@ commit -m old-hook
 assert_eq "a 0.28.0 hook with only a v2 stamp refuses" "$RC" 1
 assert_has "finding no stamp" "$OUT" "No verification on record"
 done_repo
+
+# ------------------------------------------------ the project's selector (P2) ----
+# A config whose selector writes what it read to $SIG/selector.in and answers
+# with $SIG/answer - or fails while $SIG/fail exists. Both live outside the
+# repository: a file written inside it would change the tree.
+SEL_CFG='HARNESS_CODE_PATHS="src spec"
+HARNESS_FULL_PATHS="**.lock"
+HARNESS_SELECT_PATHS="tools/select/**"
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() { echo "STUB selected: $*"; }
+harness_test_all() { echo "STUB all"; }
+harness_select() {
+  cat > "$SIG/selector.in"
+  [ ! -f "$SIG/fail" ] || return 1
+  cat "$SIG/answer"
+}'
+
+# A repository whose harness - that selector, the hook armed - is committed on
+# master, the authority, and a feature branch to change things on.
+sel_repo() {
+  new_repo; with_gate; with_run
+  SIG=$(mktemp -d); export SIG
+  printf 'spec/a.test.ts\n' > "$SIG/answer"
+  printf '%s\n' "$SEL_CFG" > scripts/harness/config.sh
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs && echo one > src/a.ts && echo two > src/b.ts
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  git switch -qc feature
+}
+done_sel() { rm -rf "$SIG"; done_repo; }
+last_event() { tail -n 1 .harness/run-events.jsonl; }
+# Opens a run context, so the gate's events are recorded.
+with_ctx() { sh scripts/harness/run start feature >/dev/null; }
+# The selector answers $1 (printf format) to a change in src/a.ts.
+sel_answer() {
+  sel_repo; with_ctx
+  echo changed >> src/a.ts
+  printf '%b' "$1" > "$SIG/answer"
+  gate --changed
+}
+
+selector_suite() {
+echo ""
+echo "the project's selector (under $VSH)"
+
+# Not enabled: the fixture defines no selector.
+new_repo; with_gate; with_run
+printf '.harness/\n' > .gitignore
+git add . && git commit -qm harness
+git switch -qc feature
+sh scripts/harness/run start feature >/dev/null
+mkdir -p src && echo x > src/a.ts
+gate unit
+BEFORE=$(cat .harness/stamp)
+gate --changed
+assert_eq "--changed with no selector enabled is refused" "$RC" 2
+assert_has "saying what to define" "$OUT" "define harness_select"
+assert_eq "and the stamp is left as it was" "$(cat .harness/stamp)" "$BEFORE"
+gate unit
+assert_has "a named run without a selector runs what was named" "$OUT" "STUB selected: unit"
+assert_no "and nothing is computed for it" "$(last_event)" '"computed"'
+assert_has "it is recorded as named" "$(last_event)" '"source": "named"'
+done_repo
+
+# Enabled only in the working tree: the authority's word is the one that counts.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+git add . && git commit -qm harness
+git switch -qc feature
+SIG=$(mktemp -d); export SIG
+printf '%s\n' "$SEL_CFG" > scripts/harness/config.sh
+printf 'spec/a.test.ts\n' > "$SIG/answer"
+gate --changed
+assert_eq "a selector the change itself defines enables nothing" "$RC" 2
+gate unit
+assert_eq "and does not widen a named run either" "$(printf '%s\n' "$OUT" | grep 'STUB selected')" "STUB selected: unit"
+done_sel
+
+# The trusted config is read in a shell with an empty environment: a selector the
+# authority defines only when a variable is set does not see the caller's.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+printf '[ -z "${LEAKED:-}" ] || harness_select() { echo spec/a.test.ts; }\n' >> scripts/harness/config.sh
+git add . && git commit -qm harness
+git switch -qc feature
+mkdir -p src && echo x > src/a.ts
+set +e; OUT=$(LEAKED=1 $VSH scripts/harness/verify --changed 2>&1); RC=$?; set -e
+assert_eq "the trusted config inherits nothing from the caller's environment" "$RC" 2
+assert_has "so no selector is enabled" "$OUT" "define harness_select"
+done_repo
+
+# Enabled by the authority, missing from the working tree without config.sh
+# changing - here, by the environment it is sourced in: still full.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+printf '[ -n "${NO_SELECTOR:-}" ] || harness_select() { echo spec/a.test.ts; }\n' >> scripts/harness/config.sh
+git add . && git commit -qm harness
+git switch -qc feature
+mkdir -p src && echo x > src/a.ts
+set +e; OUT=$(NO_SELECTOR=1 $VSH scripts/harness/verify --changed 2>&1); RC=$?; set -e
+assert_eq "a selector enabled by the authority and missing here runs full" "$(stamp_field selection)" "FULL selector_missing"
+done_repo
+
+sel_repo; with_ctx
+echo changed >> src/a.ts
+gate --changed
+assert_eq "--changed runs the selection the selector computes" "$RC" 0
+assert_has "the targets it answered reach the runner" "$OUT" "STUB selected: spec/a.test.ts"
+assert_no "and the full suite does not run" "$OUT" "STUB all"
+assert_eq "the stamp says changed" "$(stamp_field mode)" "changed"
+assert_eq "with one target line per target" "$(stamp_field target)" "spec/a.test.ts"
+assert_eq "and the base is the authority commit" "$(stamp_field base)" "$(git rev-parse master)"
+assert_has "the final line says it is a selection, not the suite" "$OUT" \
+  "a selection of 1 targets against $(git rev-parse master | cut -c1-7), not the full suite"
+assert_no "and says no policy changed" "$OUT" "config.sh differs"
+assert_has "the event's source is changed" "$(last_event)" '"source": "changed"'
+assert_has "it counts what the selector computed" "$(last_event)" '"computed": 1'
+assert_has "the policy that ran is the default branch's" "$(last_event)" '"policy": "same"'
+assert_has "read from the authority" "$(last_event)" '"trust": "authority"'
+assert_eq "the selector read the change set" "$(cat "$SIG/selector.in")" "$(printf 'M\tsrc/a.ts')"
+STAMP=$(cat .harness/stamp)
+gate --files
+assert_eq "--files prints exactly what the selector read" "$OUT" "$(cat "$SIG/selector.in")"
+assert_eq "--files leaves the stamp in place" "$(cat .harness/stamp)" "$STAMP"
+gate --floor
+assert_eq "so does --floor" "$(cat .harness/stamp)" "$STAMP"
+gate --files extra
+assert_eq "--files takes no argument" "$RC" 2
+git add src/a.ts
+commit -m selected
+assert_eq "a commit of what --changed verified is accepted" "$RC" 0
+echo again >> src/a.ts
+git add src/a.ts
+commit -m edited-after
+assert_eq "content edited after --changed is refused" "$RC" 1
+assert_has "handing back --changed, ready to paste" "$OUT" "  scripts/harness/verify --changed"
+done_sel
+
+sel_repo
+gate unit
+BEFORE=$(cat .harness/stamp)
+gate --changed
+assert_eq "--changed with nothing changed is refused" "$RC" 2
+assert_has "saying there is nothing to verify" "$OUT" "nothing to verify"
+assert_eq "and the stamp is left as it was" "$(cat .harness/stamp)" "$BEFORE"
+done_sel
+
+sel_repo; with_ctx
+echo '# d' > docs/note.md
+gate --changed
+assert_eq "--changed with nothing that needs tests runs" "$RC" 0
+assert_has "the static gates" "$OUT" "STUB gates"
+assert_no "and no test" "$OUT" "STUB selected"
+assert_nofile "the selector is not even asked" "$SIG/selector.in"
+assert_eq "it is recorded as docs-only, which is what it is" "$(stamp_field mode)" "docs-only"
+assert_has "its event too" "$(last_event)" '"mode": "docs-only"'
+assert_has "saying it came from --changed" "$(last_event)" '"source": "changed"'
+git add docs/note.md
+commit -m docs
+assert_eq "and it commits documentation" "$RC" 0
+done_sel
+
+# Every built-in trigger runs the full suite, before anything can narrow it - and
+# the selector is never asked.
+for trig in scripts/harness/extra.sh .githooks/pre-commit sub/deps.lock tools/select/map.txt; do
+  sel_repo; with_ctx
+  echo changed >> src/a.ts
+  mkdir -p "$(dirname "$trig")" && echo '# x' >> "$trig"
+  gate --changed
+  assert_eq "$trig in the change runs the full suite" "$(stamp_field mode)" "full"
+  assert_eq "  naming it as the reason" "$(stamp_field selection)" "FULL $trig"
+  assert_has "  in the event too" "$(last_event)" "\"full_reason\": \"$trig\""
+  assert_has "  printed as a fallback" "$OUT" "falls back to the full suite: FULL $trig"
+  assert_has "  and the whole suite ran" "$OUT" "STUB all"
+  assert_nofile "  without asking the selector" "$SIG/selector.in"
+  done_sel
+done
+
+# config.sh is under scripts/harness/: the selector that would judge the change
+# is part of the change. Removing it there runs the full suite.
+sel_repo; with_ctx
+echo changed >> src/a.ts
+printf '%s\n' 'HARNESS_CODE_PATHS="src spec"' 'harness_gates() { echo "STUB gates"; }' \
+  'harness_test_selected() { echo "STUB selected: $*"; }' 'harness_test_all() { echo "STUB all"; }' \
+  > scripts/harness/config.sh
+gate --changed
+assert_eq "a selector enabled on the default branch and deleted here runs full" \
+  "$(stamp_field selection)" "FULL scripts/harness/config.sh"
+assert_has "a policy that changed is printed" "$OUT" "config.sh differs from the default branch's"
+assert_has "and recorded" "$(last_event)" '"policy": "changed"'
+done_sel
+
+# A full suite that fails is no verification at all.
+sel_repo
+echo changed >> src/a.ts
+printf 'harness_test_all() { echo "STUB all"; return 1; }\n' >> scripts/harness/config.sh
+gate --changed
+assert_eq "a fallback to a full suite that fails fails" "$RC" 1
+assert_nofile "and stamps nothing" .harness/stamp
+done_sel
+
+# C2: a HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS entry outside
+# HARNESS_CODE_PATHS, alone in the change, is not documentation.
+for trig in sub/deps.lock tools/select/map.txt; do
+  sel_repo
+  mkdir -p "$(dirname "$trig")" && echo x > "$trig"
+  gate --changed
+  assert_eq "C2: $trig alone runs --changed in full, not docs-only" "$(stamp_field mode)" "full"
+  gate --docs-only
+  assert_eq "C2: --docs-only refuses it" "$RC" 2
+  assert_has "  naming it" "$OUT" "  $trig"
+  echo '# d' > docs/note.md
+  git add docs/note.md
+  gate --docs-only
+  assert_eq "  a docs-only run over the staged docs passes" "$RC" 0
+  git add "$trig"
+  commit -m smuggled
+  assert_eq "C2: and its stamp cannot commit $trig" "$RC" 1
+  assert_has "  naming it" "$OUT" "    $trig"
+  assert_has "  as needing tests" "$OUT" "vouches for no test"
+  done_sel
+done
+
+# Trusted ∪ working tree: an entry the change adds applies; one it removes still
+# does. Only the entry is staged, so the config change is not what refuses. The
+# Cargo.lock at the root is there to be expanded by any reader that globs.
+sel_repo
+sed 's/^HARNESS_FULL_PATHS=.*/HARNESS_FULL_PATHS="**.lock extra.txt"/' scripts/harness/config.sh > c.new && mv c.new scripts/harness/config.sh
+echo x > extra.txt
+git add extra.txt
+gate --docs-only
+assert_eq "a HARNESS_FULL_PATHS entry added in the change applies" "$RC" 2
+assert_has "naming it" "$OUT" "extra.txt"
+done_sel
+
+sel_repo
+echo root > Cargo.lock
+git add Cargo.lock && git -c core.hooksPath=/dev/null commit -qm lock
+git switch -q master && git merge -q --ff-only feature && git switch -q feature
+sed 's/^HARNESS_FULL_PATHS=.*/HARNESS_FULL_PATHS=""/' scripts/harness/config.sh > c.new && mv c.new scripts/harness/config.sh
+mkdir -p sub && echo x > sub/x.lock
+git add sub/x.lock
+gate --docs-only
+assert_eq "one the change removes still applies: the default branch's list is trusted" "$RC" 2
+assert_has "read with globbing off - a Cargo.lock at the root does not replace '**.lock'" "$OUT" "sub/x.lock"
+git reset -q sub/x.lock
+echo '# d' > docs/note.md
+git add docs/note.md
+gate --docs-only
+git add sub/x.lock
+commit -m smuggled
+assert_eq "the hook reads the default branch's list as well" "$RC" 1
+assert_has "naming it" "$OUT" "sub/x.lock"
+done_sel
+
+new_repo; with_gate
+printf 'HARNESS_FULL_PATHS="*.lock"\n' >> scripts/harness/config.sh
+printf '.harness/\n' > .gitignore
+echo root > Cargo.lock
+git add . && git commit -qm harness
+git switch -qc feature
+echo other > yarn.lock
+gate --docs-only
+assert_eq "'*.lock' with a Cargo.lock at the root still matches yarn.lock" "$RC" 2
+assert_has "naming it" "$OUT" "yarn.lock"
+mkdir -p sub && echo x > sub/x.lock && rm yarn.lock
+gate --docs-only
+assert_eq "and, in GitHub's syntax, '*' does not cross a '/'" "$RC" 0
+done_repo
+
+# The selector's answer, validated. Anything but targets runs the full suite,
+# with the reason.
+sel_repo; with_ctx
+echo changed >> src/a.ts
+: > "$SIG/fail"
+gate --changed
+assert_eq "a selector that fails runs the full suite" "$(stamp_field selection)" "FULL selector_failed"
+assert_eq "and passes when the suite does" "$RC" 0
+assert_has "recorded as FULL" "$(last_event)" '"computed": "FULL"'
+assert_has "with the reason" "$(last_event)" '"full_reason": "selector_failed"'
+done_sel
+sel_answer ''
+assert_eq "an empty answer runs the full suite" "$(stamp_field selection)" "FULL selector_empty"
+done_sel
+sel_answer 'spec/a\n-x\n'
+assert_eq "a target that starts with '-' is invalid" "$(stamp_field selection)" "FULL selector_invalid"
+assert_no "and never reaches the runner" "$OUT" "STUB selected"
+done_sel
+sel_answer '--passWithNoTests\n'
+assert_eq "--passWithNoTests is not a target" "$(stamp_field selection)" "FULL selector_invalid"
+done_sel
+sel_answer 'spec/a\033[0m\n'
+assert_eq "a control character is invalid" "$(stamp_field selection)" "FULL selector_invalid"
+done_sel
+sel_answer 'spec/a\n\nspec/b\n'
+assert_eq "an empty line is invalid" "$(stamp_field selection)" "FULL selector_invalid"
+done_sel
+sel_answer 'FULL\n'
+assert_eq "a bare FULL is invalid" "$(stamp_field selection)" "FULL selector_invalid"
+done_sel
+sel_answer 'spec/a\nFULL unknown:x\n'
+assert_eq "FULL beside a target is invalid" "$(stamp_field selection)" "FULL selector_invalid"
+done_sel
+sel_answer 'FULL unknown:src/odd.bin\n'
+assert_eq "FULL with a reason runs the full suite for that reason" "$(stamp_field selection)" "FULL unknown:src/odd.bin"
+assert_has "recorded" "$(last_event)" '"full_reason": "unknown:src/odd.bin"'
+done_sel
+sel_answer 'spec/a.test.ts\nspec/b.test.ts\n'
+assert_has "an answer of two targets runs both" "$OUT" "STUB selected: spec/a.test.ts spec/b.test.ts"
+assert_has "and the final line counts them" "$OUT" "a selection of 2 targets"
+done_sel
+
+# The change set: renames, deletions, untracked files, awkward names.
+sel_repo
+git mv src/a.ts src/renamed.ts
+git rm -q src/b.ts
+echo new > src/new.ts
+NL="src/new
+line.ts"
+echo x > "$NL"
+gate --files
+assert_has "a rename is the old name deleted" "$OUT" "$(printf 'D\tsrc/a.ts')"
+assert_has "and the new one added" "$OUT" "$(printf 'A\tsrc/renamed.ts')"
+assert_has "a deletion is listed" "$OUT" "$(printf 'D\tsrc/b.ts')"
+assert_has "an untracked file is an addition" "$OUT" "$(printf 'A\tsrc/new.ts')"
+assert_has "a name with a newline is quoted" "$OUT" "$(printf 'A\t"src/new\\nline.ts"')"
+done_sel
+
+# The authority, through each ref the floor guard knows - and none.
+for ref in origin/HEAD origin/main origin/master; do
+  sel_repo
+  MASTER=$(git rev-parse master)
+  git branch -qm master trunk
+  case $ref in
+    origin/HEAD)
+      git update-ref refs/remotes/origin/trunk "$MASTER"
+      git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk ;;
+    *) git update-ref "refs/remotes/$ref" "$MASTER" ;;
+  esac
+  echo changed >> src/a.ts
+  gate --changed
+  assert_eq "the authority is found through $ref" "$(stamp_field base)" "$MASTER"
+  assert_eq "  and the selection runs against it" "$(stamp_field mode)" "changed"
+  done_sel
+done
+
+# With no authority nothing is enabled: the working tree's selector cannot switch
+# itself on. --changed refuses, and a named run runs what was named.
+sel_repo; with_ctx
+git branch -qm master trunk
+echo changed >> src/a.ts
+gate unit
+BEFORE=$(cat .harness/stamp)
+gate --changed
+assert_eq "with no authority, --changed is refused" "$RC" 2
+assert_has "saying there is no authority commit" "$OUT" "no authority commit"
+assert_eq "and leaving the stamp as it was" "$(cat .harness/stamp)" "$BEFORE"
+assert_no "the working tree's selector is never asked" "$(ls "$SIG")" "selector.in"
+gate unit
+assert_eq "a named run with no authority passes" "$RC" 0
+assert_has "running only what was named" "$OUT" "STUB selected: unit"
+assert_no "and not the full suite" "$OUT" "STUB all"
+assert_eq "as a selection of it" "$(stamp_field target)" "unit"
+assert_no "nothing is computed for it" "$(last_event)" '"computed"'
+assert_has "the working tree was all there was to read" "$(last_event)" '"trust": "worktree"'
+gate --files
+assert_eq "and --files has no change set to print" "$RC" 2
+gate --changed --base trunk
+assert_eq "--base is not an option" "$RC" 2
+gate --base trunk
+assert_eq "not even first" "$RC" 2
+done_sel
+
+# Named while enabled: named ∪ computed, never less than the selector demands.
+sel_repo; with_ctx
+echo changed >> src/a.ts
+gate spec/b.test.ts
+assert_eq "a named run while enabled passes" "$RC" 0
+assert_has "it runs the named targets and the computed ones" "$OUT" "STUB selected: spec/b.test.ts spec/a.test.ts"
+assert_eq "both are in the stamp" "$(stamp_field target | paste -sd, -)" "spec/b.test.ts,spec/a.test.ts"
+assert_eq "as a selection" "$(stamp_field mode)" "selected"
+assert_has "the event counts the named" "$(last_event)" '"named": 1'
+assert_has "and the computed, separately" "$(last_event)" '"computed": 1'
+assert_has "and says it was named" "$(last_event)" '"source": "named"'
+gate spec/a.test.ts
+assert_eq "a target named and computed runs once" "$(stamp_field target | paste -sd, -)" "spec/a.test.ts"
+echo x > sub.lock
+gate spec/b.test.ts
+assert_eq "a computed FULL makes a named run full" "$(stamp_field mode)" "full"
+assert_eq "with the reason" "$(stamp_field selection)" "FULL sub.lock"
+done_sel
+
+# Named targets are validated, enabled or not.
+new_repo; with_gate
+gate unit
+BEFORE=$(cat .harness/stamp)
+gate --foo
+assert_eq "an unknown option is a usage error" "$RC" 2
+gate unit --foo
+assert_eq "a named '--foo' is refused" "$RC" 2
+assert_has "saying why" "$OUT" "starts with '-'"
+gate "unit
+target=forged"
+assert_eq "a named target with a newline is refused" "$RC" 2
+assert_has "as a control character" "$OUT" "control character"
+gate FULL
+assert_eq "a named FULL is refused" "$RC" 2
+assert_has "pointing at --full" "$OUT" "--full"
+gate ""
+assert_eq "an empty target is refused" "$RC" 2
+assert_eq "and none of them touches the stamp" "$(cat .harness/stamp)" "$BEFORE"
+done_repo
+
+# A submodule's moved pointer is part of the change --docs-only judges, staged or
+# not, ignore=all notwithstanding.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+sed 's/^HARNESS_CODE_PATHS=.*/HARNESS_CODE_PATHS="src spec m"/' scripts/harness/config.sh > c.new && mv c.new scripts/harness/config.sh
+git add . && git commit -qm harness
+with_ignored_submodule
+git switch -qc feature
+git -C m checkout -q main
+gate --docs-only
+assert_eq "--docs-only sees a moved submodule that is code" "$RC" 2
+assert_has "naming it" "$OUT" "  m"
+git add -f m
+gate --docs-only
+assert_eq "staged, too" "$RC" 2
+rm -rf "$SM"
+done_repo
+
+# The harness and the hook need tests: an upgrade changes the gate itself, so it
+# cannot pass as documentation.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+git add . && git commit -qm harness
+git switch -qc upgrade
+echo '# a newer gate' >> scripts/harness/verify
+gate --docs-only
+assert_eq "--docs-only refuses a change to the gate itself" "$RC" 2
+assert_has "naming it" "$OUT" "scripts/harness/verify"
+assert_has "and asking for the full suite" "$OUT" "scripts/harness/verify --full"
+gate --full
+assert_eq "--full verifies it" "$RC" 0
+done_repo
+
+# ---- the trusted read, fail-closed ----
+# Commits what the arguments do to the authority (master), then puts the feature
+# branch back on it: the authority's config.sh is the one under test.
+on_master() {
+  git switch -q master
+  "$@"
+  git add -A
+  git -c core.hooksPath=/dev/null commit -qm authority
+  git switch -q feature
+  git reset -q --hard master
+}
+append_conf() { printf '%s\n' "$1" >> scripts/harness/config.sh; }
+with_lists_file() { mkdir -p tools && echo ': nothing' > tools/lists.sh; append_conf '. ./tools/lists.sh'; }
+
+# A config.sh that sources a file at its top level is not self-contained. The
+# trusted read runs in an empty directory, so the authority's file is not there:
+# a trust error, never the branch's copy of the file.
+sel_repo; on_master with_lists_file; with_ctx
+printf 'echo read >> "%s/sourced"\n' "$SIG" > tools/lists.sh
+echo changed >> src/a.ts
+gate --changed
+assert_eq "a config.sh that sources a file at its top level is a trust error" "$(stamp_field selection)" "FULL trust_error"
+assert_eq "which runs the full suite" "$(stamp_field mode)" "full"
+assert_has "printed as the fallback it is" "$OUT" "falls back to the full suite: FULL trust_error"
+assert_has "recorded with its reason" "$(last_event)" '"full_reason": "trust_error"'
+assert_has "and the trust it had" "$(last_event)" '"trust": "error"'
+assert_eq "the trusted read loads no file of the branch's through a relative path" "$(grep -c '' "$SIG/sourced")" "1"
+assert_no "and the selector is not asked" "$(ls "$SIG")" "selector.in"
+gate spec/b.test.ts
+assert_eq "a named run that touches code is full too" "$(stamp_field selection)" "FULL trust_error"
+done_sel
+
+# A trust error decides nothing narrower than full, but the mandatory triggers
+# are still judged first, and a change that needs no tests is still docs-only.
+sel_repo; on_master with_lists_file; with_ctx
+echo '# d' > docs/note.md
+gate --changed
+assert_eq "with a trust error, a change that needs no tests is still docs-only" "$(stamp_field mode)" "docs-only"
+echo x > deps.lock
+gate --docs-only
+assert_eq "and --docs-only still refuses a trigger" "$RC" 2
+assert_has "naming it" "$OUT" "deps.lock"
+done_sel
+
+# An `exit` in the authority's config.sh, reached only where the trusted read
+# runs - no HOME there - cuts its output short.
+sel_repo; on_master append_conf '[ -n "${HOME:-}" ] || exit 0'; with_ctx
+echo changed >> src/a.ts
+gate --changed
+assert_eq "a trusted config.sh that exits is a trust error" "$(stamp_field selection)" "FULL trust_error"
+done_sel
+
+# `set -u` meeting an unset name aborts the shell that reads it.
+sel_repo; on_master append_conf 'set -u; : "$HOME"; set +u'; with_ctx
+echo changed >> src/a.ts
+gate --changed
+assert_eq "a trusted config.sh that trips set -u is a trust error" "$(stamp_field selection)" "FULL trust_error"
+done_sel
+
+# A sourced file that would fake the trusted shell's answer. The authority does
+# not enable a selector; the branch's sourced file defines one, and a printf that
+# answers "selector=yes" wherever there is no HOME - the trusted read's shell.
+fake_printf_base() {
+  mkdir -p tools && echo ': nothing' > tools/p.sh
+  append_conf 'unset -f harness_select'
+  append_conf '[ ! -r ./tools/p.sh ] || . ./tools/p.sh'
+}
+sel_repo; on_master fake_printf_base; with_ctx
+cat > tools/p.sh <<P
+harness_select() { cat > "$SIG/selector.in"; cat "$SIG/answer"; }
+if [ -z "\${HOME:-}" ]; then printf() { echo selector=yes; echo end=ok; }; fi
+P
+echo changed >> src/a.ts
+gate --changed
+assert_eq "a sourced file that redefines printf enables nothing" "$RC" 2
+assert_has "the selector is not enabled" "$OUT" "define harness_select"
+assert_no "and is never asked" "$(ls "$SIG")" "selector.in"
+done_sel
+
+# Nothing the caller exports reaches the policy lists: the trusted read starts
+# from an empty environment, and the working tree's config.sh is sourced with
+# them unset.
+sel_repo; with_ctx
+echo x > deps.lock
+echo changed >> src/a.ts
+set +e
+OUT=$(HARNESS_FULL_PATHS="" HARNESS_SELECT_PATHS="" HARNESS_CODE_PATHS="docs" $VSH scripts/harness/verify --changed 2>&1); RC=$?
+set -e
+assert_eq "lists exported by the caller cannot lower the trusted ones" "$(stamp_field selection)" "FULL deps.lock"
+done_sel
+
+# Nor can the branch's config.sh: the working tree adds to a list, never takes.
+sel_repo
+set_list HARNESS_CODE_PATHS "docs"
+set_list HARNESS_FULL_PATHS ""
+set_list HARNESS_SELECT_PATHS ""
+echo x > deps.lock
+echo changed >> src/a.ts
+git add scripts/harness/config.sh deps.lock src/a.ts
+gate --docs-only
+assert_eq "a branch that empties its lists is still refused --docs-only" "$RC" 2
+assert_has "for the code the authority's list names" "$OUT" "src/a.ts"
+assert_has "and the trigger it lists" "$OUT" "deps.lock"
+done_sel
+
+# config.sh is sourced into the gate's shell, so what it defines could replace
+# the gate's own functions - grep here hides the harness and every lock file. The
+# verdict is reached before it is sourced.
+sel_repo; with_ctx
+cat >> scripts/harness/config.sh <<'G'
+grep() { case "$*" in *scripts/harness*) command grep "$@" | command grep -v -e scripts/harness -e lock || [ $? -eq 1 ];; *) command grep "$@";; esac; }
+G
+echo x > deps.lock
+gate --changed
+assert_eq "a config.sh that redefines grep cannot hide a trigger" "$(stamp_field mode)" "full"
+assert_no "and the selector is not asked" "$(ls "$SIG")" "selector.in"
+done_sel
+
+# Nor reset the verdict: it is read-only by the time config.sh runs.
+sel_repo; with_ctx
+printf 'VERIFY_TRIGGER=""\n' >> scripts/harness/config.sh
+echo changed >> src/a.ts
+gate --changed
+# bash 3.2, /bin/sh on macOS, fires the exit trap with 0 after that fatal error:
+# a 0 the gate did not choose is still a failure.
+assert_eq "a config.sh that resets the verdict fails the run" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
+assert_nofile "and records nothing" .harness/stamp
+done_sel
+
+# The hook's docs-only rule reads HARNESS_CODE_PATHS from the stamp base's
+# config.sh too: a branch that narrowed its own list cannot commit code under a
+# docs-only stamp.
+sel_repo
+set_list HARNESS_CODE_PATHS "spec"
+gate --full
+git add scripts/harness/config.sh
+commit -m narrow
+assert_eq "a branch can narrow its code paths, verified in full" "$RC" 0
+echo changed >> src/a.ts
+echo '# d' > docs/note.md
+git add docs/note.md src/a.ts
+gate --docs-only
+assert_eq "the gate still reads the authority's code paths" "$RC" 2
+assert_has "naming the code" "$OUT" "src/a.ts"
+git reset -q src/a.ts
+gate --docs-only
+assert_eq "with only the docs staged it passes" "$RC" 0
+git add src/a.ts
+commit -m smuggled
+assert_eq "and the hook refuses the code under that stamp" "$RC" 1
+assert_has "naming it" "$OUT" "src/a.ts"
+done_sel
+
+# The lists the hook reads with sed must be literal. Evaluated and literal
+# readings that differ are refused - in the working tree outright.
+sel_repo
+printf 'LOCKS="**.lock"\n' >> scripts/harness/config.sh
+set_list HARNESS_FULL_PATHS '$LOCKS'
+gate unit
+assert_eq "a list that is not literal is refused" "$RC" 2
+assert_has "naming it" "$OUT" "HARNESS_FULL_PATHS"
+assert_nofile "before anything runs" .harness/stamp
+done_sel
+
+sel_repo
+printf 'HARNESS_CODE_PATHS="src"\n' >> scripts/harness/config.sh
+gate unit
+assert_eq "a list assigned twice is refused" "$RC" 2
+assert_has "naming it" "$OUT" "HARNESS_CODE_PATHS"
+done_sel
+
+# In the authority too, but --full - which narrows nothing - still verifies the
+# change that fixes it.
+nonliteral_base() { printf 'HERE="**.lock"\n' >> scripts/harness/config.sh; set_list HARNESS_FULL_PATHS '$HERE'; }
+sel_repo; on_master nonliteral_base
+set_list HARNESS_FULL_PATHS "**.lock"
+gate unit
+assert_eq "a default branch whose list is not literal is refused" "$RC" 2
+assert_has "naming the list" "$OUT" "HARNESS_FULL_PATHS"
+assert_has "and the way out" "$OUT" "--full"
+gate --full
+assert_eq "--full verifies the fix" "$RC" 0
+done_sel
+
+# The trusted read needs nothing but sh on its fixed PATH. Here a gate whose
+# fixed PATH holds sh alone, no cat: config.sh read from stdin came out empty,
+# got to the end, and enabled nothing.
+ONLYSH=$(mktemp -d)
+ln -s "$(command -v sh)" "$ONLYSH/sh"
+only_sh_gate() { sed "s#env -i PATH=/usr/bin:/bin sh#env -i PATH=$ONLYSH sh#" "$HOME_DIR/core/verify" > scripts/harness/verify; }
+sel_repo; on_master only_sh_gate; with_ctx
+assert_has "the gate under test reads with sh alone on its PATH" "$(cat scripts/harness/verify)" "env -i PATH=$ONLYSH sh"
+echo changed >> src/a.ts
+gate --changed
+assert_eq "the trusted read finds the selector with no cat on its PATH" "$(stamp_field mode)" "changed"
+done_sel
+rm -rf "$ONLYSH"
+}
+
+VSH=sh selector_suite
+if command -v dash >/dev/null 2>&1; then VSH=dash selector_suite; fi
+
+# The copies of path_regex: land's, the gate's and the hook's read one pattern
+# one way.
+PR_LAND=$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/land")
+assert_has "land has a path_regex" "$PR_LAND" "@ANYDIR@"
+assert_eq "the gate's path_regex is land's, byte for byte" \
+  "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/verify")" "$PR_LAND"
+assert_eq "and so is the hook's" "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_LAND"
+
+# ------------------------------------------- what git is told not to look at ----
+echo ""
+echo "entries git does not look at"
+
+# assume-unchanged: the index keeps the old blob while the tests read the new file.
+new_repo; with_gate
+mkdir -p src && echo one > src/a.ts && echo two > src/b.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git update-index --assume-unchanged src/a.ts
+echo edited >> src/a.ts
+gate unit
+assert_eq "an assume-unchanged file in the checkout is refused" "$RC" 2
+assert_has "naming it" "$OUT" "src/a.ts"
+assert_has "and the way out" "$OUT" "git update-index --no-assume-unchanged"
+assert_nofile "with no stamp" .harness/stamp
+git update-index --no-assume-unchanged src/a.ts
+git update-index --skip-worktree src/b.ts
+echo edited >> src/b.ts
+gate unit
+assert_eq "a skip-worktree file present in the checkout is refused" "$RC" 2
+assert_has "naming it" "$OUT" "src/b.ts"
+assert_has "and the way out" "$OUT" "--no-skip-worktree"
+git update-index --no-skip-worktree src/b.ts
+gate unit
+assert_eq "once git sees them again, the run verifies" "$RC" 0
+# A name git has to quote - a newline in it - cannot be checked safely, so it is
+# refused whatever its flag: split on the newline, it read as two names, one
+# absent and one unflagged, and slipped through.
+NL='src/new
+line.ts'
+echo three > "$NL"
+git add "$NL" && git -c core.hooksPath=/dev/null commit -qm newline
+git update-index --skip-worktree "$NL"
+echo edited >> "$NL"
+gate unit
+assert_eq "a flagged file with a newline in its name is refused" "$RC" 2
+assert_has "naming it as git quotes it" "$OUT" '"src/new\nline.ts"'
+done_repo
+
+# A sparse checkout leaves files out on purpose, with skip-worktree set and the
+# file absent: both sides agree, and nothing is refused.
+new_repo; with_gate
+mkdir -p src lib && echo one > src/a.ts && echo two > lib/b.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git sparse-checkout set --cone src scripts >/dev/null 2>&1
+assert_nofile "a sparse checkout leaves lib/ out" lib/b.ts
+gate unit
+assert_eq "and the run verifies normally" "$RC" 0
+assert_file "recording a stamp" .harness/stamp
+done_repo
+
+# A tree that changed during the run is not always a gate or a test that wrote: a
+# git filter that does not answer the same twice changes it as well.
+new_repo; with_gate
+ND=$(mktemp)
+printf '#!/bin/sh\ncat\necho "$$"\n' > "$ND"
+git config filter.nd.clean "sh $ND"
+printf 'n.txt filter=nd\n' > .gitattributes
+echo x > n.txt
+gate unit
+assert_eq "a filter that is not deterministic changes the tree mid-run" "$RC" 1
+assert_has "and the message names it as a possible cause" "$OUT" "clean or smudge filter"
+assert_nofile "with no stamp" .harness/stamp
+rm -f "$ND"
+done_repo
+
+# ------------------------------------------------------------ the hook check ----
+echo ""
+echo "the hook check"
+
+hook_check_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  git config core.hooksPath .githooks
+}
+
+hook_check_repo
+gate --check-hook
+assert_eq "an armed hook passes the check" "$RC" 0
+assert_has "saying where git runs it from" "$OUT" ".githooks/pre-commit"
+gate unit
+assert_eq "and a run says nothing about it" "$RC" 0
+assert_no "no notice" "$OUT" "norma doctor"
+BEFORE=$(cat .harness/stamp)
+gate --check-hook
+assert_eq "the check leaves the stamp alone" "$(cat .harness/stamp)" "$BEFORE"
+git config core.hooksPath .githooks.
+gate --check-hook
+assert_eq "a core.hooksPath that names nothing fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "does not exist"
+gate unit
+assert_eq "a run still verifies" "$RC" 0
+assert_has "with a one-line notice" "$OUT" "run 'norma doctor' for the full diagnosis"
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
+assert_eq "the notice with stderr closed leaves the exit code alone" "$RC" 0
+OTHER=$(mktemp -d)
+mkdir -p "$OTHER/.githooks" && cp .githooks/pre-commit "$OTHER/.githooks/pre-commit"
+git config core.hooksPath "$OTHER/.githooks"
+gate --check-hook
+assert_eq "an absolute path to another checkout fails the check" "$RC" 1
+assert_has "saying why" "$OUT" "absolute path"
+rm -rf "$OTHER"
+git config --unset core.hooksPath
+gate --check-hook
+assert_eq "an unset core.hooksPath fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "not set"
+git config core.hooksPath .githooks
+chmod -x .githooks/pre-commit
+gate --check-hook
+assert_eq "a hook that is not executable fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "not executable"
+rm .githooks/pre-commit
+gate --check-hook
+assert_eq "a missing hook fails the check" "$RC" 1
+assert_has "saying so" "$OUT" "missing"
+printf 'harness_test_selected() { return 1; }\n' >> scripts/harness/config.sh
+gate unit
+assert_eq "the notice never changes the verdict of a failing run" "$RC" 1
+assert_has "though it is printed" "$OUT" "norma doctor"
+done_repo
+
+# A sparse checkout that leaves .githooks/ out leaves git with no hook to run.
+hook_check_repo
+mkdir -p src && echo one > src/a.ts
+git add . && git -c core.hooksPath=/dev/null commit -qm base
+git sparse-checkout set --cone src scripts >/dev/null 2>&1
+gate --check-hook
+assert_eq "a sparse checkout without .githooks/ fails the check" "$RC" 1
+assert_has "saying the hook is missing" "$OUT" "pre-commit is missing"
+done_repo
+
 
 # --------------------------------------------------------- the land script ----
 echo ""
@@ -3035,6 +3852,17 @@ for prof in "$HOME_DIR"/profiles/*.sh; do
     grep -q "^$fn" "$prof" || pmissing="$pmissing $fn"
   done
   if [ -z "$pmissing" ]; then ok "$pname satisfies the config contract"; else no "$pname satisfies the config contract" "missing:$pmissing"; fi
+  # The hook reads the lists with sed: evaluated, each must say what it says
+  # literally, and a commented suggestion must be literal once uncommented.
+  plit=$(sed -n 's/^HARNESS_CODE_PATHS="\(.*\)"$/\1/p' "$prof")
+  peval=$(run() { :; }; . "$prof"; printf '%s' "$HARNESS_CODE_PATHS")
+  assert_eq "$pname sets HARNESS_CODE_PATHS literally" "$peval" "$plit"
+  psugg=$(grep '^# HARNESS_FULL_PATHS=' "$prof" || :)
+  case $psugg in
+    *'$'*|*'`'*) no "$pname suggests a literal HARNESS_FULL_PATHS" "$psugg" ;;
+    '# HARNESS_FULL_PATHS="'*'"') ok "$pname suggests a literal HARNESS_FULL_PATHS" ;;
+    *) no "$pname suggests a literal HARNESS_FULL_PATHS" "${psugg:-none}" ;;
+  esac
 done
 
 # Every name detection can emit must have a profile behind it, or install dies
@@ -3642,6 +4470,8 @@ OUT=$("$NORMA" upgrade 2>&1)
 assert_no "upgrade refreshes the block the markers declare managed" "$(cat AGENTS.md)" "STALE MARKER TEXT"
 assert_has "and leaves the markers in place for the next one" "$(cat AGENTS.md)" "harness:begin"
 assert_has "saying so, because it is the one project file it may rewrite" "$OUT" "AGENTS.md"
+assert_has "and its next steps verify the upgrade with --full" "$OUT" "scripts/harness/verify --full"
+assert_no "never with --docs-only, which refuses a change to the gate" "$OUT" "verify --docs-only"
 printf '# Only mine\n' > AGENTS.md
 "$NORMA" upgrade >/dev/null 2>&1
 assert_eq "and once the markers are gone it never comes back" "$(cat AGENTS.md)" "# Only mine"
@@ -3782,6 +4612,31 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_eq "fails when the land script is missing" "$RC" 1
 assert_has "and says how to bring it back" "$OUT" "scripts/harness/land present and executable - run 'norma upgrade'"
+done_repo
+
+# The hook check is the gate's, and doctor asks it rather than keeping its own.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor reports the hook the gate finds armed" "$OUT" "ok  core.hooksPath points at .githooks and git runs .githooks/pre-commit"
+git config core.hooksPath "$HOME/elsewhere/.githooks"
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_eq "and fails on the gate's finding" "$RC" 1
+assert_has "in the gate's words" "$OUT" "core.hooksPath is an absolute path"
+# A verify from before --check-hook would read the flag as a test target: doctor
+# does not run it, and checks the old way until the next upgrade.
+printf '#!/bin/sh\ntouch "%s/old-verify-ran"\n' "$R" > scripts/harness/verify
+git config core.hooksPath .githooks
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_nofile "doctor never runs a verify that does not know --check-hook" "$R/old-verify-ran"
+assert_has "and checks the hook itself instead" "$OUT" "ok  core.hooksPath points at .githooks"
 done_repo
 
 new_repo

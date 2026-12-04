@@ -65,8 +65,9 @@ One command, whatever agent you are:
 
 ```
 scripts/harness/verify <test target> [more targets...]
-scripts/harness/verify --full        # only for cross-cutting changes
-scripts/harness/verify --docs-only   # the change touches no code
+scripts/harness/verify --full        # only for cross-cutting changes, and the harness itself
+scripts/harness/verify --docs-only   # the change touches nothing that needs tests
+scripts/harness/verify --changed     # only once config.sh defines harness_select: it picks the targets
 ```
 
 It runs the static gates declared in `scripts/harness/config.sh`, then the tests you
@@ -75,9 +76,10 @@ named, and records the result in `.harness/stamp`, naming the tree it verified. 
 part of the step - a reviewer must be able to tell whether you picked the right subset.
 
 `--docs-only` exists because a change that touches no code cannot name the tests
-involved in it, which would leave documentation, configuration and harness work
-unable to pass the gate at all. It runs the static gates and **refuses the moment it
-sees a code file**, so it cannot be used to skip tests. It judges the *staged*
+involved in it, which would leave documentation unable to pass the gate at all. It
+runs the static gates and **refuses the moment it sees a path that needs tests** -
+code, or the harness, the hook, `config.sh` and what `HARNESS_FULL_PATHS` lists,
+which need `--full` - so it cannot be used to skip tests. It judges the *staged*
 change when something is staged - so a documentation commit is still possible in a
 tree that carries unrelated work in progress - and the pre-commit hook refuses code
 committed against a docs-only stamp, so the narrower scope is not a way in.
