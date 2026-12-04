@@ -141,14 +141,22 @@ scripts/harness/verify <the test targets involved in this task>
 ```
 
 One command, any agent. It runs the static gates plus only the tests involved in the
-task, and records the result - in `.harness/verified` for the hook, and, when a run
-context is open, as an entry in the run's evidence log carrying the mode, the
+task, and records the result - in `.harness/stamp` for the hook, naming the tree it
+verified, and, when a run context is open, as an entry in the run's evidence log carrying the mode, the
 selection, the outcome and the duration. You do not run anything extra for that; the
 gate does it, offline, and a failure to record can never fail a verification. It
 refuses to run without a target: naming what you selected is part of the step. `--full` is for genuinely cross-cutting changes only,
-and you justify it in the report. `--docs-only` is for a change that touches no code
-at all - it runs the static gates and refuses the moment it sees a code file, so it
-is not a way around the tests.
+and you justify it in the report - and for a change to the harness itself
+(`scripts/harness/`, `.githooks/`, `config.sh`), which nothing narrower accepts.
+`--docs-only` is for a change that touches no code at all - it runs the static gates
+and refuses the moment it sees a path that needs tests, so it is not a way around
+them. Where `config.sh` defines `harness_select` on the default branch,
+`scripts/harness/verify --changed` lets the project's selector pick the targets, and
+a named run adds what the selector requires to what you named. Where the default
+branch's `config.sh` declares `HARNESS_REUSE_INERT_PATHS`, a change that only
+touched those paths since the last verification - a report, a summary -
+re-stamps with `scripts/harness/verify --reuse`: the gates run, the tests do not.
+Anything else it refuses, naming what to run instead; run that.
 
 Once the tests are green the gate also prints the **floor guard**: what in this
 change may lower the bar - a skip or focus marker, a suppression comment, a stub,
@@ -187,7 +195,7 @@ the wrong thing green.
   until it passes. That move is indistinguishable from hiding a defect, including
   to you.
 - **The harness is pointed at the wrong thing.** The selection missed the tests
-  that cover the change, or the stamp is older than the file you just edited.
+  that cover the change, or you edited a file after the stamp was written.
   Nothing is wrong with the code: correct what you named and run it again. A gate
   that refuses for a reason your change does not explain - `config.sh` naming a
   command this machine does not have - is a different thing: that file is the
@@ -341,11 +349,11 @@ links it, and do not go looking for the old one afterwards.
    final confirmation run below**. Any file written after a verification
    invalidates the stamp, this summary included, so the last gate run of the task
    happens after the summary is sealed. What attests to that one is
-   `.harness/verified` and the hook that refuses the commit without it.
+   `.harness/stamp` and the hook that refuses the commit without it.
 
 Then **re-run stage 5**. Archiving moves and rewrites files and closing the run
-writes one, so the stamp is now older than the change and the hook will refuse the
-commit - correctly, since it cannot tell either of them from a code edit.
+writes one, so the stamped tree no longer holds what is committed and the hook will
+refuse the commit - correctly, since it cannot tell either of them from a code edit.
 
 Doing this afterwards instead costs a second branch, a second review and a second
 gate run, and leaves the default branch carrying code whose specs were never
