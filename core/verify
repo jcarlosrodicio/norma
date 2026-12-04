@@ -239,10 +239,14 @@ record_outcome() {
 # of submodules it corrects, the stamp before it is published, and - for --reuse -
 # the evidence it holds while it runs. All are removed however the run ends - a
 # `kill -9` is the one exit no trap sees, and the next run cleans what it leaves.
+# VERIFY_PUBLISHING is set while a reuse publishes and has not yet checked that
+# what it holds survived: a signal there is deferred until the rename is done,
+# so the trap removes the stamp the check never got to judge.
 VERIFY_TMP_INDEX=""
 VERIFY_TMP_MOVED=""
 VERIFY_DRAFT=""
 VERIFY_HELD=""
+VERIFY_PUBLISHING=""
 VERIFY_EXIT_OK=""
 on_exit() {
   rc=$?
@@ -255,6 +259,7 @@ on_exit() {
   [ -z "$VERIFY_TMP_MOVED" ] || rm -f "$VERIFY_TMP_MOVED"
   [ -z "$VERIFY_DRAFT" ] || rm -f "$VERIFY_DRAFT"
   [ -z "$VERIFY_HELD" ] || rm -f "$VERIFY_HELD"
+  [ -z "$VERIFY_PUBLISHING" ] || rm -f "$VERIFY_STAMP"
   record_outcome
   exit "$rc"
 }
@@ -1331,9 +1336,11 @@ finish() {
   } > "$VERIFY_DRAFT"
   if [ -n "$VERIFY_HELD" ]; then
     [ -e "$VERIFY_HELD" ] || reuse_withdrawn
+    VERIFY_PUBLISHING=1
     mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
     VERIFY_DRAFT=""
     [ -e "$VERIFY_HELD" ] || { rm -f "$VERIFY_STAMP"; reuse_withdrawn; }
+    VERIFY_PUBLISHING=""
   else
     mv "$VERIFY_DRAFT" "$VERIFY_STAMP"
     VERIFY_DRAFT=""
