@@ -105,11 +105,20 @@ install_owned() {
 # The project owns the target: written once, never replaced.
 install_kept() {
   src=$1; dst=$2
-  if [ -e "$dst" ]; then step "= $dst (kept, yours)"; return 0; fi
+  # A dangling symlink fails -e, and cp would follow it out of the repository.
+  if [ -e "$dst" ] || [ -L "$dst" ]; then step "= $dst (kept, yours)"; return 0; fi
   [ "$DRY" -eq 1 ] && { step "would create $dst"; return 0; }
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
   step "+ $dst (fill in its TODOs)"
+}
+
+# The names at the repository root, on disk or tracked, that are REVIEW.md in
+# another case. git and the review read the name exactly: on a case-sensitive
+# checkout a review.md is never read, and on a case-insensitive one a REVIEW.md
+# written beside it would land on top of it.
+review_variants() {
+  { ls -a; git ls-files; } 2>/dev/null | grep -i '^review\.md$' | grep -vx 'REVIEW.md' | sort -u
 }
 
 ensure_line() {
@@ -308,7 +317,12 @@ cmd_install() {
   install_kept "$HOME_DIR/templates/mandatory-steps.md" docs/harness/mandatory-steps.md
   install_kept "$HOME_DIR/templates/architecture-rules.md" docs/harness/architecture-rules.md
   install_kept "$HOME_DIR/templates/openspec-config.yaml" openspec/config.yaml
-  install_kept "$HOME_DIR/templates/REVIEW.md" REVIEW.md
+  rv_other=$(review_variants)
+  if [ -n "$rv_other" ]; then
+    warn "$(echo $rv_other) is REVIEW.md in another case - not writing REVIEW.md; the review reads the exact name: git mv <it> REVIEW.md"
+  else
+    install_kept "$HOME_DIR/templates/REVIEW.md" REVIEW.md
+  fi
 
   inject_agents_block
 
@@ -489,7 +503,12 @@ cmd_doctor() {
   # REVIEW.md is optional: the review runs on its own rules without it, and a
   # harness installed before it existed never gets one from upgrade, which
   # never writes a file the project owns.
-  if [ -f REVIEW.md ]; then
+  rv_other=$(review_variants)
+  if [ -n "$rv_other" ]; then
+    for v in $rv_other; do warn "$v is not REVIEW.md - git and the review read the name exactly: git mv $v REVIEW.md"; done
+  elif [ -L REVIEW.md ] || { [ -e REVIEW.md ] && [ ! -f REVIEW.md ]; }; then
+    warn "REVIEW.md is not a regular file - the review reads it from git, and harness-setup will not write into it: make it a plain file"
+  elif [ -f REVIEW.md ]; then
     if grep -q 'TODO(harness)' REVIEW.md; then warn "REVIEW.md still has TODO(harness) - a template, not a decision yet: follow .agents/skills/harness-setup/SKILL.md"; else step "ok  REVIEW.md"; fi
   else
     step "-   no REVIEW.md - the review uses its own rules alone; .agents/skills/harness-setup/SKILL.md writes one"

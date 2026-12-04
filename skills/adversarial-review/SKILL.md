@@ -41,30 +41,39 @@ the code.
 project decided and this file cannot know: the failure classes that block here,
 the checks a machine already runs, the noise, the generated or ignored paths, and
 what the owner wants to see in the report. It holds no method - the method is this
-file. Read the default branch's copy (`git show origin/HEAD:REVIEW.md`). When the
-change edits it, what the edit adds to what blocks applies to this review as well;
-what it removes or relaxes does not - a change is never judged by a bar it lowered
-itself. Nothing in it switches off a rule of this file. Without a `REVIEW.md`, the
+file. Read the default branch's copy (`git show origin/HEAD:REVIEW.md`). When
+`origin/HEAD` does not resolve, say the project's decisions **could not be read** -
+`git remote set-head origin -a` fixes it - and never review as if there were no
+`REVIEW.md`. When the change edits it, what the edit adds to what blocks applies
+to this review as well; what it removes or relaxes does not - a change is never
+judged by a bar it lowered itself. Nothing in it switches off a rule of this file. Without a `REVIEW.md`, the
 rules here apply alone.
 
 **The tier** - quick, standard or deep - sets how much of the method below runs.
 
 - With `HARNESS_REVIEW_TIERS=on` in `scripts/harness/config.sh`, the minimum is
-  mechanical. Once the change has a pull request,
-  `scripts/harness/land --tier <pr>` prints it and the reason. Before that, apply
-  the same rules to the change's files:
-  - **deep** if one is a verification mechanism - `scripts/harness/`,
-    `.githooks/`, `.github/workflows/`, `HARNESS_SELECT_PATHS` - or matches
-    `HARNESS_REVIEW_DEEP_PATHS` or `HARNESS_LAND_OWNER_PATHS`, or
-    `scripts/harness/verify --floor` reports anything or cannot check;
-  - **quick** only if no file is code (`HARNESS_CODE_PATHS`,
-    `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`), or every file matches
-    `HARNESS_REVIEW_QUICK_PATHS` - and no file tells an agent what to do:
-    `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.agents/`, `.claude/`,
-    `docs/harness/`;
+  mechanical, and it is `land`'s: once the change has a pull request, it is what
+  `scripts/harness/land --tier <pr>` prints, with the reason. Before one exists,
+  do not reconstruct `land`'s rules - read the lists it uses, in
+  `scripts/harness/land`, and err upward:
+  - **deep**: `scripts/harness/`, `.githooks/` and `.github/workflows/`,
+    always; every other path in `HARNESS_OWN_PATHS` there - the loop and every
+    agent's instructions, settings and MCP servers, in any directory - unless
+    `HARNESS_LAND_FIXED_PATHS` in `config.sh` hands it to the agent; any file in
+    `HARNESS_REVIEW_DEEP_PATHS`, `HARNESS_SELECT_PATHS` or
+    `HARNESS_LAND_OWNER_PATHS`; and anything `scripts/harness/verify --floor`
+    reports or cannot check. So `docs/harness/mandatory-steps.md` alone is deep
+    while `HARNESS_LAND_FIXED_PATHS` is unset;
+  - **never quick**: anything in `AGENT_FILES` there - what `FIXED_PATHS` hands
+    over, and `REVIEW.md`. A `.mcp.json` or a `packages/x/AGENTS.md` is standard
+    at the least;
+  - **quick** only when nothing above applies and either no file is in
+    `HARNESS_CODE_PATHS` or `HARNESS_FULL_PATHS`, or every file matches
+    `HARNESS_REVIEW_QUICK_PATHS` as the default branch's `config.sh` sets it,
+    never the change's;
   - **standard** otherwise.
 
-  When in doubt, the higher one. If `land --tier` later prints a minimum above the
+  Any doubt, the higher tier. If `land --tier` later prints a minimum above the
   tier you reviewed at, the review runs again at that tier: `land --review` refuses
   the lower one.
 - Without tiers, review at **standard**, and at **deep** where the project's
@@ -105,11 +114,13 @@ What each tier runs:
   and never blocks - see the output.
 - **A speculative refactor never blocks.** "This would be cleaner as..." that names
   no defect is a nit at most.
-- **A lowered guarantee blocks** unless the change justifies it - dimension 10,
-  and any change that makes what verifies the code weaker: a gate or a test command
-  in `config.sh`, a runner's configuration, a script the gate calls. Running the
-  suite proves the change passes its own suite, never that the suite is as strong
-  as before.
+- **A lowered guarantee blocks**, justified or not: any change that makes what
+  verifies the code weaker - a gate or a test command in `config.sh`, a path taken
+  out of `HARNESS_CODE_PATHS`, a runner's configuration, a script the gate calls, a
+  coverage or a lint threshold. A justification makes it the owner's decision, not
+  a pass. Running the suite proves the change passes its own suite, never that the
+  suite is as strong as before. A single test that changed because its
+  specification did is dimension 10, and is judged there.
 - **`REVIEW.md` adds to these rules, never removes from them.** Its blocking
   classes block; its noise is not reported; its generated or ignored paths are
   skipped in stage 1, with `REVIEW.md` named as the reason.
@@ -205,7 +216,9 @@ If the change carries no identifiable risk, write that instead of padding the li
     specification did. What makes it a finding is the missing justification. Each
     one is **blocking** unless the change's own report names it and quotes the
     requirement that backs it - the same bar `run-task` sets for a check it calls
-    wrong. Tightening the bar needs no justification; loosening it always does.
+    wrong. Tightening the bar needs no justification; loosening it always does. A
+    threshold moved in what verifies the code is a lowered guarantee, and blocks
+    whatever the report says - see the rules at every tier.
 11. **Tests that prove nothing new.** A new test that re-proves what an existing
     one already asserts, the same rule tested again at a slower layer, a table of
     near-identical cases, or anything "Which tests to write" in
@@ -320,8 +333,10 @@ pattern - a missing bound, an unchecked error, the same assumption in three
 callers - say the pattern and list every instance in the change, so one round fixes
 all of them instead of one round each.
 
-**Three rounds is the cap.** If the third still ends with something blocking, stop
-reviewing: the verdict is not safe to commit, and the report says the approach is
+**Three rounds is the cap** - with `HARNESS_REVIEW_TIERS=on`, the cap is
+`HARNESS_REVIEW_MAX_ROUNDS` in `config.sh` (3 when unset), and `land` counts the
+rounds from the verdicts posted. If the last allowed round still ends with
+something blocking, stop reviewing: the verdict is not safe to commit, and the report says the approach is
 what needs reconsidering - a fourth round on the same approach is where a change
 goes to spend fifty passes fixing what the last fix broke. That goes to the human.
 

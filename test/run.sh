@@ -2703,6 +2703,32 @@ assert_has "and says it is the project's" "$OUT" "= REVIEW.md (kept, yours)"
 rm -f "$R.review"
 done_repo
 
+# A dangling symlink fails -e, and copying through it would write wherever it
+# points - outside the repository.
+new_repo
+echo '{}' > package.json
+ln -s "$R.outside" REVIEW.md
+"$NORMA" install --profile node >/dev/null 2>&1
+assert_nofile "install never writes through a dangling REVIEW.md link" "$R.outside"
+assert_eq "and leaves the link as it was" "$(readlink REVIEW.md)" "$R.outside"
+done_repo
+
+# git and the review read the exact name. A review.md in another case, on disk or
+# only in the index, must not get a REVIEW.md beside it - on a case-insensitive
+# checkout that would land on top of it.
+for how in disk tracked; do
+  new_repo
+  echo '{}' > package.json
+  printf 'ours\n' > review.md
+  if [ "$how" = tracked ]; then git add review.md; git commit -qm review --no-verify; rm review.md; fi
+  OUT=$("$NORMA" install --profile node 2>&1)
+  assert_eq "install writes no REVIEW.md beside a review.md ($how)" \
+    "$(ls -a | grep -x 'REVIEW.md' || true)" ""
+  assert_has "and says why ($how)" "$OUT" "REVIEW.md in another case"
+  [ "$how" = tracked ] || assert_eq "and the project's file keeps its content" "$(cat review.md)" "ours"
+  done_repo
+done
+
 new_repo
 echo '{}' > package.json
 printf '# My rules\n\nSomething mine above.\n' > AGENTS.md
@@ -2930,7 +2956,12 @@ assert_has "and blocks a loosening nobody justified" "$adv" "loosening it always
 assert_has "later review rounds read only what changed since the last" "$adv" "**Every later round reviews only what changed since the last one**"
 assert_has "recording what each round reviewed so the next can diff it" "$adv" "git stash create"
 assert_has "naming the class of a finding, not only the instance" "$adv" "**Name the class, not only the instance.**"
-assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap.**"
+assert_has "and stopping after three rounds" "$adv" "**Three rounds is the cap**"
+# With tiers on, land counts the rounds against the project's budget, so the
+# skills that stop the loop have to name that budget rather than a fixed three.
+assert_has "or after the project's budget, with tiers on" "$adv" "the cap is
+\`HARNESS_REVIEW_MAX_ROUNDS\`"
+assert_has "and run-task stops at the same budget" "$(cat "$HOME_DIR/skills/run-task/SKILL.md")" "the round \`HARNESS_REVIEW_MAX_ROUNDS\` sets"
 assert_has "a defect the change did not write is reported apart and never blocks" "$adv" "**Pre-existing**, apart from the rest"
 assert_has "and is counted on its own" "$adv" "pre_existing=<n>"
 # Working code still rests on calls nobody asked for - a data shape, a timeout
@@ -2947,6 +2978,13 @@ assert_has "adversarial-review reads the project's REVIEW.md" "$adv" '`REVIEW.md
 assert_has "from the default branch, so a change cannot relax what judges it" "$adv" "git show origin/HEAD:REVIEW.md"
 assert_has "and REVIEW.md can add rules, never remove them" "$adv" "adds to these rules, never removes from them"
 assert_has "it takes the minimum tier from land when there is a pull request" "$adv" "scripts/harness/land --tier <pr>"
+# Before a pull request exists the skill must not keep its own copy of land's
+# lists, which drifted from them once already: it reads them where land keeps them.
+assert_has "before one, it reads land's own list of the harness's paths" "$adv" "every other path in \`HARNESS_OWN_PATHS\` there"
+assert_has "and of the agents' files, which are never quick" "$adv" "anything in \`AGENT_FILES\` there"
+assert_has "a REVIEW.md it cannot read is not a missing one" "$adv" "**could not be read**"
+assert_has "with the command that fixes it" "$adv" "remote set-head origin -a"
+assert_has "a lowered guarantee blocks even when it is justified" "$adv" "**A lowered guarantee blocks**, justified or not"
 assert_has "a quick review is one focused pass" "$adv" "**one focused pass**"
 assert_has "on regressions, requirements and the floor" "$adv" "**regressions**"
 assert_has "with no dimension checklist" "$adv" "No dimension checklist."
@@ -2974,8 +3012,12 @@ assert_has "asking first whether a machine could catch the class" "$evt" "**Can 
 rv=$(cat "$HOME_DIR/templates/REVIEW.md")
 assert_has "the REVIEW.md template is still to be filled" "$rv" "TODO(harness)"
 assert_has "it names a lowered guarantee as blocking" "$rv" "**A lowered guarantee**"
-assert_has "and points at the tier lists in config.sh" "$rv" "HARNESS_REVIEW_DEEP_PATHS"
+assert_has "and points at config.sh for the tiers" "$rv" "reviewed deep or quick, is set in"
 assert_no "without repeating their values" "$rv" "PATHS="
+# The project owns this file and nothing ever updates it, so norma's behaviour
+# written into it would go stale in every consumer.
+assert_no "the template states no norma behaviour" "$rv" "norma upgrade"
+assert_no "nor how the review reads it" "$rv" "default branch"
 assert_eq "and stays short, decisions and no method" \
   "$([ "$(wc -l < "$HOME_DIR/templates/REVIEW.md")" -le 60 ] && echo short)" "short"
 hs_text=$(cat "$HOME_DIR/skills/harness-setup/SKILL.md")
@@ -3557,6 +3599,20 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_has "a project without one is told where it comes from" "$OUT" "no REVIEW.md"
 assert_eq "without failing, because the file is optional" "$RC" 0
+printf 'ours\n' > review.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about REVIEW.md in another case" "$OUT" "review.md is not REVIEW.md"
+assert_no "and does not call it missing" "$OUT" "no REVIEW.md"
+rm review.md
+mkdir REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "doctor warns about a REVIEW.md that is not a regular file" "$OUT" "REVIEW.md is not a regular file"
+rmdir REVIEW.md
+printf '# Ours\n' > "$R.elsewhere"
+ln -s "$R.elsewhere" REVIEW.md
+OUT=$("$NORMA" doctor 2>&1)
+assert_has "a symlink included" "$OUT" "REVIEW.md is not a regular file"
+rm -f REVIEW.md "$R.elsewhere"
 done_repo
 
 new_repo

@@ -47,6 +47,9 @@ norma doctor
 - It reports no `REVIEW.md` - a harness installed before the file existed, since
   `upgrade` never writes a file the project owns: copy
   `$(norma home)/templates/REVIEW.md` to the repository root, and round 6 fills it.
+  Only on that report: when it says `REVIEW.md` is not a regular file, or that a
+  `review.md` in another case is there, copy nothing - ask the human, because
+  writing there would follow a link or land on their file.
 
 ## 1. Read the repository before asking anything
 

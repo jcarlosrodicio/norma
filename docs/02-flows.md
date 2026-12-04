@@ -59,7 +59,11 @@ use it first on a repository that already has content.
 7. Write the templates - `docs/harness/mandatory-steps.md`,
    `docs/harness/architecture-rules.md`, `openspec/config.yaml`, and `REVIEW.md`
    at the repository root - **only if absent**. An existing one is left byte for
-   byte as it is.
+   byte as it is, and so is a symlink at that path, dangling or not: copying
+   through it would write outside the repository. A `review.md` in another case,
+   on disk or tracked, means no `REVIEW.md` is written at all - git and the review
+   read the exact name, and on a case-insensitive checkout the new file would land
+   on the old one.
 8. `AGENTS.md`: create it with the harness block if missing; inject the block
    between markers if the markers are there; **leave it alone** if the file
    already documents the harness under any heading.
@@ -169,7 +173,8 @@ Changes nothing; exits non-zero when something is blocking. It reports:
 - the templates, warning while `TODO(harness)` remains and naming
   `harness-setup` as the way to fill them; `REVIEW.md` the same way, except that
   a missing one is a note rather than a failure - the review runs on its own
-  rules without it;
+  rules without it - and that a name in another case, or a `REVIEW.md` that is
+  not a regular file, is a warning of its own;
 - vendored skills present, and **any symlink that escapes the repository**;
 - whether a linter or formatter config excludes `.agents` - vendored skills ship
   third-party files a linter will otherwise report as the project's own;
