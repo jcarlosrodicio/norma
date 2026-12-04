@@ -13,6 +13,13 @@ HARNESS_CODE_PATHS="bin core profiles skills templates test scripts install.sh"
 # the loop, the agents' files and the workflows too. The owner's call, 2026-10-30.
 HARNESS_LAND_FIXED_PATHS=all
 
+# Review tiers (0.29.0): land sets the minimum review tier from the paths, and
+# derives the round count from the norma/review statuses. The owner's call,
+# 2026-12-04. core/ is the gate, hook and landing script every consumer runs, so
+# a change there is reviewed Deep like this repository's own harness is.
+HARNESS_REVIEW_TIERS=on
+HARNESS_REVIEW_DEEP_PATHS="core/**"
+
 SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
 
 harness_gates() {
