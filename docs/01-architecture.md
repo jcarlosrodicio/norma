@@ -589,10 +589,17 @@ looks once more after the rename, removing what it published if it is gone. That
 order needs no lock: a run that started after the reuse took the evidence removes
 what it holds before the reuse publishes - so it publishes nothing, exit 1,
 `reason=withdrawn` - or removes the stamp it published. So a failed run, or one
-still in progress, always leaves nothing to reuse, and evidence is never
-published again after a run that started removed it. A reuse whose gates fail, or
-whose tree changes under it, ends like any run that started: exit 1, no stamp. A
-`kill -9` can leave a held file; nothing reads one, and the next start removes it.
+still in progress, leaves no stamp of its own and none older, and evidence is
+never published again after a run that started removed it. What that does not
+stop is a run that started earlier and finishes later: it publishes its own stamp,
+a true claim about the tree its tests ran on, and a reuse may then stand on it -
+the interleaving the design already accepts (point 5 of §1.5 in
+[`proposals/0.29.0-adaptive-verification.md`](proposals/0.29.0-adaptive-verification.md)).
+A reuse whose gates fail, whose tree changes under it, or that is interrupted -
+even while it renames its stamp into place, where the shell holds the signal until
+the rename is done and the trap then removes the stamp - ends like any run that
+started: exit 1, no stamp. A `kill -9` can leave a held file; nothing reads one,
+and the next start removes it.
 
 **Recorded.** The stamp is `mode=reused`, with `evidence=` the tree the tests ran
 on, `evidence_mode`, and the evidence's `selection` and `target` lines; the event

@@ -2635,6 +2635,25 @@ hook_commit() {
 }
 # A commit that shares no history with feature.
 stray_commit() { STRAY=$(git commit-tree "$(git hash-object -t tree /dev/null)" -m stray); }
+# An mv and an rm put first on PATH that pause the call whose arguments match
+# PAUSE_MV or PAUSE_RM: they write $SIG/<cmd>_waiting and wait for $SIG/go_<cmd>.
+# So a test can stop a run at one exact step of the lifecycle.
+pause_shims() {
+  mkdir -p "$SIG/bin"
+  for ps_cmd in mv rm; do
+    ps_real=$(command -v "$ps_cmd")
+    ps_var=PAUSE_$(printf '%s' "$ps_cmd" | tr a-z A-Z)
+    cat > "$SIG/bin/$ps_cmd" <<SHIM
+#!/bin/sh
+case "\$*" in \${$ps_var:-'no pause'})
+  : > "\$SIG/${ps_cmd}_waiting"
+  n=0; while [ ! -f "\$SIG/go_$ps_cmd" ] && [ "\$n" -lt 100 ]; do sleep 0.1; n=\$((n + 1)); done ;;
+esac
+exec "$ps_real" "\$@"
+SHIM
+    chmod +x "$SIG/bin/$ps_cmd"
+  done
+}
 
 reuse_suite() {
 echo ""
@@ -2834,6 +2853,18 @@ assert_eq "a selector that fails refuses" "$RC" 2
 assert_has "as a full requirement" "$OUT" "FULL selector_failed"
 done_reuse
 
+reuse_repo "$REUSE_SELECTOR"
+echo two >> src/a.ts
+gate --changed
+echo more >> reports/r.md
+gate --reuse
+stamp_set evidence_mode docs-only
+echo more >> docs/d.md
+gate --reuse
+assert_eq "a reused stamp whose evidence ran no test is refused" "$RC" 2
+assert_has "as no stamp a gate wrote" "$OUT" "not one a 0.29.0 gate wrote"
+done_reuse
+
 # Trust: the list is the authority's alone, and a trust error turns reuse off.
 reuse_repo
 set_list HARNESS_REUSE_INERT_PATHS ""
@@ -2936,6 +2967,75 @@ FRESH=$(cat .harness/stamp)
 set +e; wait "$PID"; RC=$?; set -e
 assert_eq "a reuse overtaken by a run that passes publishes nothing" "$RC" 1
 assert_eq "and the passing run's stamp stands" "$(cat .harness/stamp)" "$FRESH"
+done_reuse
+
+# A run that starts after the reuse last saw what it holds, while it renames the
+# stamp into place: the check after the rename takes the stamp back.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
+  $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+gate bad
+assert_eq "a run that fails while a reuse renames its stamp" "$RC" 1
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "makes the reuse fail after the rename" "$RC" 1
+assert_nofile "which takes the stamp back" .harness/stamp
+assert_has "recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
+done_reuse
+
+# The same, with the reuse sent TERM during the rename: the shell runs the trap
+# only once the rename is done, so the trap takes the stamp back.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
+  $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+gate bad
+kill -TERM "$PID"
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse interrupted as it renames its stamp fails" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
+assert_nofile "and leaves no stamp" .harness/stamp
+done_reuse
+
+# A reuse that publishes while a run is starting - after the run's first removal,
+# before it removes what others hold - loses its stamp to the run's last removal.
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_RM='-f */.harness/stamp.held.*' \
+  $VSH scripts/harness/verify bad >/dev/null 2>&1 &
+PID2=$!
+wait_for "$SIG/rm_waiting"
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse that publishes while a run is starting passes" "$RC" 0
+: > "$SIG/go_rm"
+set +e; wait "$PID2"; RC=$?; set -e
+assert_eq "and that run then fails" "$RC" 1
+assert_nofile "leaving no stamp: the run's last removal took it" .harness/stamp
+done_reuse
+
+# The stamp is judged, then taken: one replaced in between is not the one judged.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*/.harness/stamp */.harness/stamp.held.*' \
+  $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+stamp_set at 2026-01-01T00:00:00Z
+: > "$SIG/go_mv"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a stamp replaced between the judgment and the take is not reused" "$RC" 1
+assert_has "saying it changed" "$(cat "$SIG/reuse.out")" "changed or went"
+assert_has "recorded as evidence_changed" "$(last_event)" '"reason": "evidence_changed"'
+assert_nofile "and nothing is published" .harness/stamp
 done_reuse
 
 reuse_ready
