@@ -1609,6 +1609,33 @@ LAND_ENV="HEAD_SHA=local"
 landing 7
 assert_eq "an agent lands a pull request with nothing of the owner's in it" "$RC" 0
 assert_has "once the floor guard looked at it" "$OUT" "floor stub --floor"
+# A default branch whose config.sh cannot be read, or fails when evaluated, says
+# nothing about the review it requires or the paths it keeps for the owner: the
+# defaults require neither, so only the owner lands.
+cp scripts/harness/config.sh "$R/config.keep"
+git rm -q scripts/harness/config.sh
+git commit -qm noconf --no-verify
+git update-ref refs/remotes/origin/master HEAD
+BRANCH_ONLY=1
+landing 7
+assert_eq "with no config.sh on the default branch an agent does not land" "$RC" 1
+assert_has "saying why" "$OUT" "is the owner's to land: the settings in scripts/harness/config.sh on the default branch could not be read"
+assert_no "merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "the owner lands it, with the defaults" "$RC" 0
+BRANCH_ONLY=
+for bad in 'false' 'echo "$UNSET_IN_CONFIG"' 'HARNESS_LAND_REVIEW=$('; do
+  cp "$R/config.keep" scripts/harness/config.sh
+  printf '%s\n' "$bad" >> scripts/harness/config.sh
+  landing 7
+  assert_eq "a config.sh that fails when evaluated is the owner's: $bad" "$RC" 1
+  assert_has "saying so: $bad" "$OUT" "fails when evaluated, so its settings are not known"
+  assert_no "merging nothing: $bad" "$LOG" "pr merge"
+done
+cp "$R/config.keep" scripts/harness/config.sh
+landing 7
+assert_eq "a config.sh read whole lands as before" "$RC" 0
+assert_no "with no doubt said" "$OUT" "settings are not known"
 LAND_ENV="HEAD_SHA=local FILES=src/ci.yml PREV=.github/workflows/ci.yml"
 landing 7
 assert_eq "a file renamed out of an owner path is the owner's" "$RC" 1
