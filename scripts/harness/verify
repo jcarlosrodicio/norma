@@ -241,7 +241,9 @@ record_outcome() {
 # `kill -9` is the one exit no trap sees, and the next run cleans what it leaves.
 # VERIFY_PUBLISHING is set while a reuse publishes and has not yet checked that
 # what it holds survived: a signal there is deferred until the rename is done,
-# so the trap removes the stamp the check never got to judge.
+# so the trap removes the stamp the check never got to judge. The trap ignores
+# HUP, INT and TERM while it runs: a second signal - a double Ctrl-C - would
+# otherwise end it halfway, before that removal.
 VERIFY_TMP_INDEX=""
 VERIFY_TMP_MOVED=""
 VERIFY_DRAFT=""
@@ -250,6 +252,7 @@ VERIFY_PUBLISHING=""
 VERIFY_EXIT_OK=""
 on_exit() {
   rc=$?
+  trap '' HUP INT TERM
   # bash 3.2 - /bin/sh on macOS - fires this trap with a status of 0 when the
   # shell dies of a fatal error: config.sh assigning a name the gate made
   # read-only, a `${name?}` with the name unset. A 0 the gate did not choose with

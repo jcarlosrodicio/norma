@@ -3004,6 +3004,28 @@ assert_eq "a reuse interrupted as it renames its stamp fails" "$([ "$RC" -ne 0 ]
 assert_nofile "and leaves no stamp" .harness/stamp
 done_reuse
 
+# The same, with a second TERM while the trap cleans up - a double Ctrl-C. The
+# trap stops at its first removal of what the reuse holds, which comes before the
+# stamp's: the second signal must not cut it short there.
+reuse_ready
+pause_shims
+PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
+  PAUSE_RM='-f */.harness/stamp.held.*' \
+  $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/mv_waiting"
+kill -TERM "$PID"
+: > "$SIG/go_mv"
+wait_for "$SIG/rm_waiting"
+kill -TERM "$PID"
+: > "$SIG/go_rm"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse sent a second TERM as it cleans up exits 143" "$RC" 143
+assert_nofile "and leaves no stamp" .harness/stamp
+assert_eq "nor anything it held or drafted" "$(ls .harness | grep -c 'stamp\.' || :)" "0"
+assert_has "and its cleanup ran to the end: the run is recorded" "$(last_event)" '"exit_code": 143'
+done_reuse
+
 # A reuse that publishes while a run is starting - after the run's first removal,
 # before it removes what others hold - loses its stamp to the run's last removal.
 reuse_ready
