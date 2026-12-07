@@ -5,11 +5,13 @@ scripts/harness/verify <what you were verifying>   # the gate: parse + the suite
 test/run.sh                                        # the suite alone, while iterating
 ```
 
-One suite, currently 918 tests, a couple of seconds. The gate runs it whole - it
+One suite, currently 2403 tests, about nine minutes locally. The gate runs it whole - it
 is indivisible, so there is nothing to select - after parsing every shell file. It covers the gate's real
 behaviour, the config contract, the hook's four refusals, the run context and what
 the gate records through it, the floor guard, the land script against a fake `gh`, every stack profile and
-the detection that chooses one, the shape of the skill library, `start`,
+the detection that chooses one, the shape of the skill library - including that
+every pointer between skills and templates resolves and that each critical rule
+is still in the file that owns it - `start`,
 `install`, `upgrade` and `doctor`, and `install.sh` against a local release
 repository.
 
@@ -42,9 +44,19 @@ Helpers:
   the `cd` in a subshell, so every later command lands in *this* repository
   instead of the temporary one. That mistake once wrote the harness into its own
   repo and left a branch named after a test.
-- **Do not trust clock resolution.** A stamp and a staged file created in the same
-  second are not ordered by `-nt`, and a test that needs a stale stamp will pass
-  by accident. Age it explicitly: `touch -t 202601011000 .harness/verified`.
+- **A stale stamp is stale by content, not by age.** Since 0.29.0 the hook compares
+  what is committed with the tree the stamp names, so a test makes a stamp stale
+  by changing a file after `verify`, and `touch` alone must *not* make it stale -
+  there is a test for that. Clock resolution still matters for the one place that
+  reads mtimes, the 0.28.0 stamp kept for compatibility: a stamp and a staged file
+  created in the same second are not ordered by `-nt`, so age it explicitly with
+  `touch -t 202601011000 .harness/verified`.
+- **Signals and files a test waits on live outside the repository**
+  (`mktemp -d`), and its fakes under `.git/`: anything a test writes into the
+  working tree while a verification runs changes the tree it is identifying, and
+  the gate fails with `tree_changed` - which is what it is for.
+- **A test that races a background run waits with a bound** (`wait_for`), so a
+  regression fails the suite instead of hanging it.
 - **Assert the exit code and the message.** The code proves the refusal; the text
   proves the human is told what to do next, which is half the value.
 - **Assert what must *not* appear too**, with `assert_no` - that no placeholder
@@ -60,6 +72,15 @@ Helpers:
   documents - the same trick the interview-round tests use. It costs four lines
   and it catches a reordering that would otherwise be found by a dead link in a
   merged pull request.
+- **A rule moved to its owner is asserted in the owner.** The normative
+  inventory lists each critical rule once, against the one file that owns it,
+  with whitespace folded so rewrapping passes and rewording fails. A file that
+  gave the rule away is asserted to keep a pointer to it, and the pointer check
+  proves the target file - and the heading, when one is named - exists. A link's
+  anchor must name a heading of its file, and a pointer by number - step 4, item
+  4 - must still land on the title the test records for it, so renumbering fails
+  instead of sending the agent elsewhere. Neither proves an agent follows the
+  rule; only transcripts show that.
 
 ## Adding a test
 

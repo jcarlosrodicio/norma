@@ -263,8 +263,8 @@ worse than one that admits what it is.
 decisions it cannot infer. The `harness-setup` skill fills them **by interviewing
 you**: it reads the repository first (scripts, CI, whatever already enforces your
 architecture, the branch and roadmap conventions), comes back with proposals rather
-than a blank form, asks in five rounds, and then writes `config.sh`,
-`mandatory-steps.md` and `architecture-rules.md` from your answers. It also installs
+than a blank form, asks in six rounds, and then writes `config.sh`,
+`mandatory-steps.md`, `architecture-rules.md` and `REVIEW.md` from your answers. It also installs
 the harness first if it is not there yet.
 
 It is vendored into every project as `.agents/skills/harness-setup/SKILL.md`, so any
@@ -442,9 +442,9 @@ stub stack adapter. They live here, once, because the gate is the same file ever
 before this repository existed the same eight tests were duplicated across three
 projects in two languages.
 
-The suite runs in a couple of seconds, under dash in CI, and norma installs its own
-harness: every change to this repository passes the same gate and the same hook it
-installs elsewhere.
+The suite runs under dash in CI, in about two minutes there and nine on a Mac, and
+norma installs its own harness: every change to this repository passes the same
+gate and the same hook it installs elsewhere.
 
 ## Documentation
 
