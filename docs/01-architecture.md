@@ -595,10 +595,12 @@ stop is a run that started earlier and finishes later: it publishes its own stam
 a true claim about the tree its tests ran on, and a reuse may then stand on it -
 the interleaving the design already accepts (point 5 of §1.5 in
 [`proposals/0.29.0-adaptive-verification.md`](proposals/0.29.0-adaptive-verification.md)).
-A reuse whose gates fail, whose tree changes under it, or that is interrupted -
-even while it renames its stamp into place, where the shell holds the signal until
-the rename is done and the trap then removes the stamp - ends like any run that
-started: exit 1, no stamp. A `kill -9` can leave a held file; nothing reads one,
+A reuse whose gates fail or whose tree changes under it ends like any run that
+started: exit 1, no stamp. One that is interrupted exits 129, 130 or 143 for HUP,
+INT or TERM, and leaves no stamp either. That holds even while it renames its
+stamp into place: the shell holds the signal until the rename is done, and the
+trap then removes the stamp. The trap ignores a second signal while it cleans up,
+so a double Ctrl-C cannot cut that removal short. A `kill -9` can leave a held file; nothing reads one,
 and the next start removes it.
 
 **Recorded.** The stamp is `mode=reused`, with `evidence=` the tree the tests ran
