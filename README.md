@@ -154,14 +154,14 @@ curl -fsSL https://raw.githubusercontent.com/jcarlosrodicio/norma/master/install
 ```
 
 It clones the latest release into `~/.local/share/norma` and links `norma` from
-`~/.local/bin`. `NORMA_VERSION=0.28.0` pins a release, and `NORMA_HOME` and
+`~/.local/bin`. `NORMA_VERSION=0.29.0` pins a release, and `NORMA_HOME` and
 `NORMA_BIN_DIR` move either location. Run it again to move to another release. It
 refuses rather than overwrite a `norma` that is already there.
 
 Or by hand, from a release tag:
 
 ```sh
-git clone --branch 0.28.0 https://github.com/jcarlosrodicio/norma.git ~/.local/share/norma
+git clone --branch 0.29.0 https://github.com/jcarlosrodicio/norma.git ~/.local/share/norma
 ln -s ~/.local/share/norma/bin/norma ~/.local/bin/norma
 ```
 
