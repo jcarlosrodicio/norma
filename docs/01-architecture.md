@@ -41,6 +41,8 @@ yet needs a conversation before it needs a gate.
   the full suite that is printed and recorded - and records the evidence. It
   computes no dependency graph and no stack-specific selection: which tests a
   change needs is the project's selector's call, or the agent's when it names them.
+  *(0.30.0)* The one selector norma offers is declarative and optional: the
+  project's own `impact.map`, which says which targets each path reaches.
 - **Per-agent configuration.** MCP servers, skill visibility, model choice,
   per-agent hooks: all outside. They belong to the agent and to the project.
 - **Anything that encodes a project decision.** See the ownership boundary below.
@@ -356,6 +358,31 @@ with findings and 2 when it could not check. It exists for the adversarial
 review, which may not read the author's run log but can ask the diff the same
 question.
 
+#### The impact map *(0.30.0)*
+
+A project with no `harness_select` of its own can select declaratively:
+`impact.map` at the root - elsewhere if the authority's `config.sh` sets
+`HARNESS_IMPACT_MAP` - maps path globs to use cases and use cases to the
+targets that prove them, with a `floor` for paths that reach none. Its format is
+the comment above `IMPACT_AWK` in `core/verify`. It plugs into the selector
+contract below unchanged - its answer is targets or `FULL <reason>`, validated
+the same way - and is enabled only by the authority holding it. The map is read
+on both sides, the authority's and the working tree's, and the selection is
+their **union**, so a change can only add to its own obligations:
+
+- a code path no rule of the authority classifies is `FULL unmapped:<path>`,
+  unless a working-tree rule names use cases for it (that raises the bar);
+- `NONE` - the path reaches no use case - counts only in the authority's map,
+  and runs the floor: with no floor there, `FULL floor:<path>`;
+- a map that cannot be read whole is `FULL invalid_map:<side>:<line>`;
+- the map itself is a relevant path: never documentation, and a change to it
+  selects what its touched lines name - a touched `FULL` or `NONE` rule is
+  `FULL impact_map:<line>`.
+
+`verify --explain` prints, per changed path, the use cases each side's map
+gives it and why, then the selection `--changed` would run - with no gates, no
+tests, no record and the stamp left alone.
+
 #### The selector
 
 Optional, and binding once enabled. A project that defines `harness_select` in
@@ -401,7 +428,8 @@ changes for it.
 - **The lists are trusted ∪ working tree**, all three. An entry removed in a change
   still counts, one added in it counts too; the working tree's `config.sh` is
   sourced with them unset, so nothing the caller exported reaches them.
-- **Enabled** means the authority's `config.sh` defines `harness_select`, and only
+- **Enabled** means the authority's `config.sh` defines `harness_select` - or,
+  *(0.30.0)* defining none, the authority holds an impact map (below) - and only
   an authority can say so. Finding out means evaluating it, which happens in a
   shell of its own: `env -i` with a fixed `PATH=/usr/bin:/bin`, so nothing the
   caller exported reaches it, in an **empty temporary directory**, so a file it

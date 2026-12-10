@@ -46,15 +46,27 @@ harness_gates() {
   # If you adopt it, pay its findings in the same change.
 }
 
+# Where the impact map is: the default branch's copy selects the test groups a
+# change runs (`verify --changed`; `verify --explain` says what and why).
+HARNESS_IMPACT_MAP="impact.map"
+
 harness_test_selected() {
-  # The suite is one file and indivisible, so there is nothing to select. It
-  # takes about nine minutes on a Mac and about two in CI.
-  # Name what you were verifying anyway: the stamp records it and a reviewer
-  # reads it.
-  if [ $# -gt 0 ]; then
-    echo "harness: selection '$*' noted - this suite is indivisible and runs whole"
-  fi
-  run ./test/run.sh
+  # The targets are test/run.sh's groups (`test/run.sh --list`), as impact.map
+  # selects them. Anything else named - what you were verifying, in words - is not
+  # a group, and then the whole suite runs, as it did before the map: about nine
+  # minutes on a Mac.
+  hts_groups=" $(./test/run.sh --list | tr '\n' ' ') "
+  for hts_target in "$@"; do
+    case $hts_groups in
+      *" $hts_target "*) ;;
+      *)
+        echo "harness: '$hts_target' is not a test group - the whole suite runs"
+        run ./test/run.sh
+        return ;;
+    esac
+  done
+  if [ $# -eq 0 ]; then run ./test/run.sh; return; fi
+  run ./test/run.sh "$@"
 }
 
 harness_test_all() { run ./test/run.sh; }
