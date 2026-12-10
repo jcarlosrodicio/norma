@@ -1915,6 +1915,131 @@ assert_eq "a 0.28.0 hook with only a v2 stamp refuses" "$RC" 1
 assert_has "finding no stamp" "$OUT" "No verification on record"
 done_repo
 
+# A merge commit is the one commit that cannot be verified under the policy it
+# brings in: it does not exist yet, and HEAD is still its first parent, so the gate
+# used to judge it by the policy of the commit the branch left the default branch at
+# (issue #51). It brings a stricter one: a config.sh that defines the selector and
+# answers FULL, so which commit the policy comes from is the whole question.
+POLICY_CFG='HARNESS_CODE_PATHS="src spec"
+harness_select() { echo "FULL the_default_branchs_policy"; }
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() { echo "STUB selected: $*"; }
+harness_test_all() { echo "STUB all"; }'
+
+# The default branch at $M0 with the hook armed, a feature branch off it, and on the
+# default branch $M1 carrying POLICY_CFG - with origin/HEAD and origin/master
+# pointed at it, as a clone that has been fetched has them. The commits before the
+# tests start bypass the hook: it refuses a commit on the default branch, correctly.
+merge_repo() {
+  new_repo; with_gate; gate_committed
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src && echo 'a' > src/a.ts
+  git add .gitignore .githooks src && git -c core.hooksPath=/dev/null commit -qm base
+  M0=$(git rev-parse HEAD)
+  git switch -qc feature
+  echo 'b' > src/b.ts
+  git add src/b.ts && git -c core.hooksPath=/dev/null commit -qm branch
+  git switch -q master
+  printf '%s\n' "$POLICY_CFG" > scripts/harness/config.sh
+  git add scripts/harness/config.sh && git -c core.hooksPath=/dev/null commit -qm policy
+  M1=$(git rev-parse HEAD)
+  git config core.hooksPath .githooks
+  git update-ref refs/remotes/origin/master "$M1"
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+  git switch -q feature
+}
+
+merge_repo
+# The merge is not committed: MERGE_HEAD is there and HEAD is still the first parent.
+git merge -q --no-commit --no-edit origin/master
+gate unit
+assert_eq "a merge commit is verified under the policy it brings in" "$RC" 0
+assert_has "which is the full suite that policy asks for" "$OUT" "FULL the_default_branchs_policy"
+assert_eq "judged against that commit, not the one the branch left" "$(stamp_field base)" "$M1"
+done_repo
+
+merge_repo
+git merge -q --no-commit --no-edit origin/master
+# The stamp the old gate wrote, reproduced on exactly this tree: moving MERGE_HEAD
+# aside makes it compute the authority the way it did with the merge in progress fixed
+mv .git/MERGE_HEAD .git/MERGE_HEAD.hidden
+gate unit
+mv .git/MERGE_HEAD.hidden .git/MERGE_HEAD
+assert_eq "the pre-merge authority is what that stamp names" "$(stamp_field base)" "$M0"
+commit -m merge
+assert_eq "refuses a stamp made against the policy this merge replaces" "$RC" 1
+assert_has "naming the authority the commit will have" "$OUT" "this merge brings in $(printf '%.7s' "$M1")'s policy"
+assert_has "and the verification to run instead" "$OUT" "scripts/harness/verify unit"
+gate unit
+commit -m merge
+assert_eq "and accepts the one made under it" "$RC" 0
+assert_has "which is the full suite it asked for" "$OUT" "harness: verified full"
+done_repo
+
+# Two histories that share no ancestor: merge-base(default, HEAD) and
+# merge-base(default, MERGE_HEAD) neither descends from the other, so no policy can
+# be named. The full suite runs - never the weaker of the two - and the stamp says
+# why rather than naming a base it cannot justify.
+new_repo; with_gate; gate_committed
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+printf '.harness/\n' > .gitignore
+git add .gitignore .githooks && git -c core.hooksPath=/dev/null commit -qm ignore
+git update-ref refs/remotes/origin/master master
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+git switch -qc feature
+mkdir -p src && echo 'a' > src/a.ts
+git add src/a.ts && git -c core.hooksPath=/dev/null commit -qm code
+git switch -q --orphan alien
+rm -rf .githooks .gitignore README.md scripts src
+echo 'x' > alien.txt
+git add alien.txt && git -c core.hooksPath=/dev/null commit -qm alien
+git switch -q feature
+git config core.hooksPath .githooks
+git merge -q --no-commit --allow-unrelated-histories alien
+gate unit
+assert_eq "a merge of an unrelated history still verifies" "$RC" 0
+assert_has "running the full suite, with the reason recorded" "$OUT" "FULL merge_undetermined"
+assert_eq "and naming no base, rather than the weaker one" "$(stamp_field base)" "-"
+commit -m merge
+assert_eq "which is the stamp the hook accepts for that commit" "$RC" 0
+done_repo
+
+# A checkout that knows no default branch has no merge authority to compare against,
+# so a merge commit falls back to the rule that was there before: the base must be in
+# HEAD's history. That is what keeps this from loosening those projects - without it,
+# a stamp naming any commit at all would be accepted for a merge.
+new_repo; with_gate; gate_committed
+# No default branch to find at all: not on origin, and not among the local names
+# authority_base and floor_base try.
+git branch -m trunk
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+git config core.hooksPath .githooks
+printf '.harness/\n' > .gitignore
+git add .gitignore && git -c core.hooksPath=/dev/null commit -qm ignore
+git switch -qc feature
+mkdir -p src && echo 'a' > src/a.ts
+git add src/a.ts && git -c core.hooksPath=/dev/null commit -qm code
+git switch -q trunk
+git switch -qc other
+echo 'o' > other.txt
+git add other.txt && git -c core.hooksPath=/dev/null commit -qm other
+OTHER=$(git rev-parse HEAD)
+git switch -q feature
+git merge -q --no-commit --no-edit other
+gate unit
+# The base the old authority rule would have accepted, written where a stamp names
+# one: it is not in HEAD's history, and the merge does not change that.
+sed "s/^base=.*/base=$OTHER/" .harness/stamp > .harness/stamp.new
+mv .harness/stamp.new .harness/stamp
+commit -m merge
+assert_eq "a merge with no default branch still judges the base by ancestry" "$RC" 1
+assert_has "naming the base it does not contain" "$OUT" "which this branch no longer contains"
+done_repo
+
 # ------------------------------------------------ the project's selector (P2) ----
 # A config whose selector writes what it read to $SIG/selector.in and answers
 # with $SIG/answer - or fails while $SIG/fail exists. Both live outside the
@@ -2574,6 +2699,14 @@ assert_has "land has a path_regex" "$PR_LAND" "@ANYDIR@"
 assert_eq "the gate's path_regex is land's, byte for byte" \
   "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/verify")" "$PR_LAND"
 assert_eq "and so is the hook's" "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_LAND"
+
+# The copies of authority_base: the gate decides which policy governs a merge commit
+# and the hook refuses a stamp that names another, so the two must read the same refs
+# and break the tie the same way.
+PR_AUTH=$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/verify")
+assert_has "the gate has an authority_base" "$PR_AUTH" "MERGE_HEAD"
+assert_eq "the hook's is its own, byte for byte" \
+  "$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_AUTH"
 
 # ------------------------------------- reuse after inert-only changes (P6) ----
 # The authority (master) declares the inert paths. The list also names paths that

@@ -382,6 +382,7 @@ widens the set, and CI has no untracked files. Both runs record their `base` and
 | *(new in 0.29.0)* `--changed` with no authority commit | 2 | There is no change set, and nothing is enabled: a working tree's selector cannot switch itself on. Fetch the default branch, or name the tests. |
 | *(new in 0.29.0)* `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` not one literal, double-quoted line | 2 | The hook reads them with `sed`; a value that evaluates to something else would be read two ways. In the default branch's `config.sh`, `--full` still runs, to verify the fix. |
 | *(new in 0.29.0)* A file marked `assume-unchanged`, or `skip-worktree` with the file present | 2 | The tree would name the indexed blob while the tests read the working copy. The paths are named, with `git update-index --no-assume-unchanged` / `--no-skip-worktree`. A sparse checkout's absent files are not refused. Event `reason=identity`. |
+| *(new in 0.30.0)* `--files` or `--reuse` while a merge is in progress joins two histories that share no ancestor | 2 | Which policy governs the merge commit cannot be decided, so the authority is `undetermined`: there is no base to compute a change set or an inert list against, and nothing narrower than the full suite can be justified. `--changed` and a named run are not refused - they run it as `FULL merge_undetermined`. |
 | *(new in 0.29.0)* `--changed` with no selector enabled | 2 | Only a `harness_select` on the default branch enables it: a change cannot switch on what narrows its own run. Name the tests meanwhile. |
 | *(new in 0.29.0)* `--changed` with nothing changed against the authority commit | 2 | Nothing to verify, so nothing to vouch for. |
 | *(new in 0.29.0)* `--files` with no authority commit | 2 | There is no change set without a base. Fetch the default branch; if it has another name, `git remote set-head origin <name>`. |
@@ -407,7 +408,8 @@ stages its documentation before `--docs-only`, or verifies with targets.
 back to the full suite**, printed (`harness: the selection falls back to the full
 suite: FULL <reason>`) and recorded as `mode=full` with that reason - a full
 trigger path, `git_error`, `trust_error`, `selector_failed`, `selector_empty`,
-`selector_invalid`, `selector_missing`, or the selector's own `FULL <reason>`.
+`selector_invalid`, `selector_missing`, `merge_undetermined`, or the selector's own
+`FULL <reason>`.
 
 A **trust error** - the default branch's `config.sh` could not be evaluated in
 the trusted read's empty directory - is recorded distinctly: `selection=FULL
@@ -454,7 +456,8 @@ path - is in "Reuse after inert-only changes", in
 | No stamp | Nothing was verified. |
 | `.harness/stamp` unreadable, not `norma.stamp/2`, a key missing or repeated, or a `tree` that is not a tree | A stamp that cannot say what it verified vouches for nothing. **It never falls back to file times**, even with a 0.28.0 stamp beside it. |
 | *(new in 0.29.0)* The stamp was made on another branch | A stamp vouches for the branch it was made on. The case it costs is verifying on `master` and then `git switch -c` - the order the loop already forbids. |
-| *(new in 0.29.0)* The stamp's base is not an ancestor of `HEAD` | It was verified against a history this branch no longer contains. |
+| *(new in 0.29.0)* The stamp's base is not an ancestor of `HEAD` | It was verified against a history this branch no longer contains. Not read while a merge whose authority can be computed is being committed - the rule below is stronger there - and a checkout with no default branch keeps it. |
+| *(new in 0.30.0)* A merge is being committed and the stamp's base is not the authority the merge brings in | A merge commit is the one commit that cannot be verified under the policy it introduces: its authority is the newer of the two bases the merge joins, so a stamp made against the pre-merge one is evidence for a policy this commit replaces - and being an ancestor of `HEAD` is exactly what it is. The message names the authority and says to verify again, "this merge brings in `<B>`'s policy". When the two histories share no ancestor only the full-suite run is accepted, with no base - the `FULL merge_undetermined` stamp; a docs-only one is refused, it vouches for no test. A merge bringing in no newer policy has both bases equal and passes. |
 | The commit holds content that is not in the verified tree | Edited after verifying, staged by hunks into a version nobody verified, or brought in by an amend - new relative to `HEAD`, not to the commit the amend replaces. A moved submodule counts, `ignore = all` notwithstanding. Judged on content, not file times: a `touch` with no change passes. The refusal prints the previous selection, ready to paste. |
 | `docs-only` stamp with a path that needs tests among the committed paths | A docs-only run with something staged judges only what is staged, so code edited before it can sit in its tree, and it vouches for no test at all. *(New in 0.29.0)* The set is the gate's: code, `scripts/harness/**`, `.githooks/**`, and the `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` lists - read with `sed` from the working tree's `config.sh` and the stamp base's, never sourced. |
 | A git error computing the tree being committed, or comparing it | The comparison is the evidence; without it there is none. |

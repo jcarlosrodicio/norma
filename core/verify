@@ -332,6 +332,40 @@ floor_base() {
   return 1
 }
 
+# The authority commit: the one whose config.sh decides how far a run may narrow,
+# and that the stamp records as `base`. It is where this branch left the default
+# branch - except while a merge is in progress. Then the commit being made does not
+# exist yet and HEAD is still its first parent, so merge-base(<default>, HEAD) is the
+# policy the merge replaces, not the one it will carry: the merge commit is the one
+# commit that can never be verified under the policy it introduces. The commit that
+# will exist holds both histories, so the authority is whichever of the two bases
+# descends from the other - the newer policy, which is what the merge brings in.
+# When they share no ancestor, or the merge has more than one head, no answer is the
+# honest one: `undetermined` is printed, and the run is the full suite with that
+# reason - never the weaker of the two.
+#
+# Prints the commit, `undetermined`, or nothing when this checkout knows no default
+# branch. The hook holds a copy of it, byte for byte; the suite keeps them equal.
+authority_base() {
+  au_origin=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || au_origin=""
+  au_file=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || au_file=""
+  for au_ref in $au_origin origin/main origin/master main master; do
+    git rev-parse -q --verify "$au_ref^{commit}" >/dev/null 2>&1 || continue
+    au_head=$(git merge-base "$au_ref" HEAD 2>/dev/null) || au_head=""
+    [ -n "$au_head" ] || continue
+    if [ -z "$au_file" ] || [ ! -f "$au_file" ]; then printf '%s\n' "$au_head"; return 0; fi
+    [ "$(grep -c '' "$au_file" 2>/dev/null || echo 0)" = 1 ] || { printf 'undetermined\n'; return 0; }
+    au_merge=$(git merge-base "$au_ref" MERGE_HEAD 2>/dev/null) || au_merge=""
+    [ -n "$au_merge" ] || { printf 'undetermined\n'; return 0; }
+    if [ "$au_head" = "$au_merge" ]; then printf '%s\n' "$au_head"; return 0; fi
+    if git merge-base --is-ancestor "$au_head" "$au_merge" 2>/dev/null; then printf '%s\n' "$au_merge"; return 0; fi
+    if git merge-base --is-ancestor "$au_merge" "$au_head" 2>/dev/null; then printf '%s\n' "$au_head"; return 0; fi
+    printf 'undetermined\n'
+    return 0
+  done
+  return 1
+}
+
 # One finding per line, tab-separated: kind, file, line - or, for removed
 # assertions, the net count. Fails when the change cannot be read at all.
 floor_findings() {
@@ -595,7 +629,11 @@ esac
 literal() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" | tr '\n' ' '; }
 flat() { set -f; set -- $1; set +f; printf '%s\n' "$*"; }
 
-VERIFY_AUTH=$(floor_base 2>/dev/null) || VERIFY_AUTH=""
+VERIFY_AUTH=$(authority_base 2>/dev/null) || VERIFY_AUTH=""
+# A merge whose authority cannot be decided: nothing narrower than the full suite can
+# be justified, so the run is that one, with the reason, and names no base.
+VERIFY_UNDETERMINED=""
+if [ "$VERIFY_AUTH" = undetermined ]; then VERIFY_AUTH=""; VERIFY_UNDETERMINED=yes; fi
 VERIFY_TRUST=worktree
 VERIFY_TRUSTED=""
 VERIFY_AUTH_CONF=""
@@ -926,6 +964,17 @@ reuse_refused() {
 
 
 # ------------------------------------------------- decided before config.sh ----
+# Said for the modes that need an authority commit to answer at all, when a merge
+# makes it undecidable. The full suite is the one run that needs no policy to
+# justify it, so it is what the two lines point at.
+undetermined_refused() {
+  echo "harness: $1 - a merge is in progress and its two histories share no ancestor, so" >&2
+  echo "  which policy governs the commit it will make cannot be decided, and nothing" >&2
+  echo "  narrower than the full suite can be justified. Run:" >&2
+  echo "  scripts/harness/verify --full" >&2
+  exit 2
+}
+
 # config.sh is sourced into this shell, so it can redefine any function and set
 # any variable. What decides how far a run may narrow is therefore decided here,
 # before it is sourced, and frozen: the tree to verify (T0), the change set, and
@@ -934,6 +983,7 @@ reuse_refused() {
 case $1 in
   --floor) ;;
   --files)
+    [ -z "$VERIFY_UNDETERMINED" ] || undetermined_refused --files
     if [ -z "$VERIFY_AUTH" ]; then
       echo "harness: --files - no authority commit: no default branch (origin/HEAD, origin/main," >&2
       echo "  origin/master, main, master) shares history with HEAD. Fetch the default branch; if" >&2
@@ -957,6 +1007,7 @@ case $1 in
       exit 2
     fi ;;
   --reuse)
+    [ -z "$VERIFY_UNDETERMINED" ] || undetermined_refused --reuse
     if [ -z "$VERIFY_AUTH" ]; then
       echo "harness: --reuse - no authority commit: no default branch (origin/HEAD, origin/main," >&2
       echo "  origin/master, main, master) shares history with HEAD, so nothing says which paths" >&2
@@ -1151,7 +1202,13 @@ VERIFY_CS_STATE=""
 VERIFY_TRIGGER=""
 VERIFY_NEEDS=""
 VERIFY_SELECTING=no
-if [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; } \
+if [ -n "$VERIFY_UNDETERMINED" ]; then
+  # A merge whose two histories share no ancestor: which policy governs the commit it
+  # will make cannot be decided, so evidence has to be enough for whichever it turns
+  # out to be, and only the full suite is. Recorded with its reason, like any other
+  # selection that cannot be trusted.
+  VERIFY_TRIGGER=merge_undetermined
+elif [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; } \
   || { [ "$1" = "--reuse" ] && [ "$VERIFY_EV_OF" != full ]; }; then
   VERIFY_SELECTING=yes
   patterns_readable
@@ -1182,7 +1239,7 @@ fi
 readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
   VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING \
   VERIFY_INERT VERIFY_EV_TEXT VERIFY_EV_OF VERIFY_EV_EVIDENCE VERIFY_EV_SELECTION VERIFY_EV_TARGETS VERIFY_EV_DELTA \
-  VERIFY_EV_HINT
+  VERIFY_EV_HINT VERIFY_UNDETERMINED
 
 # Sourced with the policy lists unset: a value the caller exported is not the
 # project's, and would read differently here and in the hook.
@@ -1428,7 +1485,19 @@ fi
 
 VERIFY_FULL=""
 VERIFY_COMPUTED=""
-if [ "$1" = "--full" ]; then
+if [ -n "$VERIFY_UNDETERMINED" ] && [ "$1" != --full ]; then
+  # No policy can be named, so nothing narrower than the full suite can be justified:
+  # it runs as --full would, and the reason is recorded. There is no change set to
+  # compute either - there is no base to compute it against.
+  case $1 in
+    --changed) begin changed --changed; RECORD_SOURCE=changed ;;
+    *) begin selected "$*"; RECORD_SOURCE=named; RECORD_NAMED=$# ;;
+  esac
+  RECORD_COMPUTED=FULL
+  RECORD_FULL_REASON=$VERIFY_TRIGGER
+  VERIFY_FULL=$VERIFY_TRIGGER
+  set --
+elif [ "$1" = "--full" ]; then
   begin full --full
   RECORD_SOURCE=full
   VERIFY_FULL=--full
