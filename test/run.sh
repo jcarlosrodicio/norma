@@ -109,6 +109,143 @@ gate() {
   set -e
 }
 
+# A field of the v2 stamp, or nothing. Defined here because the stamp sections
+# are not the only ones that read a stamp: the hook, the selector and reuse do.
+stamp_field() { sed -n "s/^$1=//p" .harness/stamp; }
+
+# A git that fails one subcommand and passes every other through, put first on
+# PATH. It lives under .git so it is never part of the tree being identified.
+# The stamp's refusal tests and the lifecycle's interruption tests both use it.
+fake_git() {
+  mkdir -p "$R/.git/fakebin"
+  REAL_GIT=$(command -v git)
+  cat > "$R/.git/fakebin/git" <<FAKE
+#!/bin/sh
+$1
+exec "$REAL_GIT" "\$@"
+FAKE
+  chmod +x "$R/.git/fakebin/git"
+}
+
+# Waits up to ten seconds for a file to appear, so a test that races a background
+# run fails instead of hanging the suite. The lifecycle and reuse both wait.
+wait_for() {
+  wait_n=0
+  while [ ! -e "$1" ] && [ "$wait_n" -lt 100 ]; do sleep 0.1; wait_n=$((wait_n + 1)); done
+}
+
+# A submodule set to `ignore = all` is skipped by `git add -A`; the identity
+# still records the commit checked out in it, which is what the tests ran on.
+# A repository to use as one, with two commits so its checkout can move.
+sub_source() {
+  SM=$(mktemp -d)
+  git -C "$SM" init -q -b main
+  git -C "$SM" config user.email t@example.com
+  git -C "$SM" config user.name Test
+  git -C "$SM" config commit.gpgsign false
+  echo 1 > "$SM/f"
+  git -C "$SM" add f
+  git -C "$SM" commit -qm one
+  git -C "$SM" commit -q --allow-empty -m two
+}
+# Adds it at m, checked out at its first commit, ignored by every diff, and
+# commits that with no hook armed. The stamp, the hook and the selector all need
+# a submodule the identity has to look inside.
+with_ignored_submodule() {
+  sub_source
+  git -c protocol.file.allow=always submodule add -q "$SM" m >/dev/null 2>&1
+  git -C m checkout -q HEAD~1
+  git add m
+  git config -f .gitmodules submodule.m.ignore all
+  git add .gitmodules
+  git -c core.hooksPath=/dev/null commit -qm submodule
+}
+
+# Commits through the hook, capturing its output and git's exit code. The hook,
+# the selector and the trusted read all commit through the real hook.
+commit() {
+  set +e
+  OUT=$(git commit -q "$@" 2>&1)
+  RC=$?
+  set -e
+}
+
+# Copies land and the stub config into a repository and gives it a remote, the
+# setup every land test starts from. The skill library reads the template through
+# land too, so it lives here and not with the land section.
+with_land() {
+  mkdir -p scripts/harness
+  cp "$HOME_DIR/core/land" scripts/harness/land
+  chmod +x scripts/harness/land
+  cp "$HOME_DIR/test/fixtures/config.sh" scripts/harness/config.sh
+  git remote add origin git@github.com:me/app.git
+}
+
+# The section groups, in file order. Every test belongs to exactly one, and the
+# `partition` group checks that a guard exists for each name `--list` prints.
+SUITE_GROUPS="gate stamp lifecycle contract run records clock floor hook selector trusted reuse hidden hookcheck land install profiles start skills upgrade doctor installsh partition"
+
+# Empty means everything runs. Otherwise it holds the selected names padded with
+# spaces, so one `case` answers "was this group asked for" without word splitting.
+SELECTED=""
+list_only=0
+for arg in "$@"; do
+  case $arg in
+    --list) list_only=1 ;;
+    '')
+      printf 'norma test suite: empty group name\n' >&2
+      printf 'groups: %s\n' "$SUITE_GROUPS" >&2
+      exit 2 ;;
+    *)
+      # Exact name only: a padded-substring test would accept "gate stamp" as
+      # one argument, because the two names are adjacent in the padded list.
+      valid=0
+      for cand in $SUITE_GROUPS; do
+        if [ "$cand" = "$arg" ]; then valid=1; break; fi
+      done
+      if [ "$valid" -eq 0 ]; then
+        printf 'norma test suite: unknown group %s\n' "$arg" >&2
+        printf 'groups: %s\n' "$SUITE_GROUPS" >&2
+        exit 2
+      fi
+      case "$SELECTED" in
+        *" $arg "*) ;;
+        *) SELECTED="$SELECTED $arg " ;;
+      esac ;;
+  esac
+done
+
+if [ "$list_only" -eq 1 ]; then
+  if [ "$#" -ne 1 ]; then
+    printf 'norma test suite: --list takes no other argument\n' >&2
+    exit 2
+  fi
+  printf '%s\n' $SUITE_GROUPS
+  exit 0
+fi
+
+# True when everything runs, or when group $1 was named on the command line.
+want() {
+  if [ -z "$SELECTED" ]; then return 0; fi
+  case "$SELECTED" in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+# True when everything runs, or when any of the named groups was asked for. The
+# selector and trusted groups share one suite function, so either one runs it.
+groups_selected() {
+  if [ -z "$SELECTED" ]; then return 0; fi
+  for gs_name in "$@"; do
+    case "$SELECTED" in
+      *" $gs_name "*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+if want gate; then
 # ---------------------------------------------------------------- the gate ----
 echo "the verification gate"
 
@@ -271,59 +408,17 @@ assert_eq "a failing gate command fails the run although the wrapper reports suc
 assert_nofile "and a failed gate leaves no stamp" .harness/stamp
 done_repo
 
+fi # want gate
+if want stamp; then
 # ---------------------------------------------- the stamp names a tree (P1) ----
 echo ""
 echo "the stamp names the tree it verified"
 
-# A field of the v2 stamp, or nothing.
-stamp_field() { sed -n "s/^$1=//p" .harness/stamp; }
-
-# A git that fails one subcommand and passes every other through, put first on
-# PATH. It lives under .git so it is never part of the tree being identified.
-fake_git() {
-  mkdir -p "$R/.git/fakebin"
-  REAL_GIT=$(command -v git)
-  cat > "$R/.git/fakebin/git" <<FAKE
-#!/bin/sh
-$1
-exec "$REAL_GIT" "\$@"
-FAKE
-  chmod +x "$R/.git/fakebin/git"
-}
 faked_gate() {
   set +e
   OUT=$(PATH="$R/.git/fakebin:$PATH" sh scripts/harness/verify "$@" 2>&1)
   RC=$?
   set -e
-}
-
-# Waits up to ten seconds for a file to appear, so a test that races a background
-# run fails instead of hanging the suite.
-wait_for() {
-  wait_n=0
-  while [ ! -e "$1" ] && [ "$wait_n" -lt 100 ]; do sleep 0.1; wait_n=$((wait_n + 1)); done
-}
-
-# A config whose `slow` target holds the run inside its tests until it is told
-# to go, so a test can act while a verification is in progress. The signals
-# live outside the repository: a file written there would change the tree.
-slow_config() {
-  SIG=$(mktemp -d); export SIG
-  cat > scripts/harness/config.sh <<'CFG'
-HARNESS_CODE_PATHS="src spec"
-harness_gates() { echo "STUB gates"; }
-harness_test_selected() {
-  case $1 in
-    slow)
-      : > "$SIG/started.$$"
-      n=0
-      while [ ! -f "$SIG/go" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done ;;
-    bad) return 1 ;;
-  esac
-  echo "STUB selected: $*"
-}
-harness_test_all() { echo "STUB all"; }
-CFG
 }
 
 new_repo; with_gate; with_run
@@ -528,32 +623,6 @@ assert_eq "so committing the staged version nobody tested is refused" "$RC" 1
 assert_has "naming it" "$OUT" "src/a.ts"
 done_repo
 
-# A submodule set to `ignore = all` is skipped by `git add -A`; the identity
-# still records the commit checked out in it, which is what the tests ran on.
-# A repository to use as one, with two commits so its checkout can move.
-sub_source() {
-  SM=$(mktemp -d)
-  git -C "$SM" init -q -b main
-  git -C "$SM" config user.email t@example.com
-  git -C "$SM" config user.name Test
-  git -C "$SM" config commit.gpgsign false
-  echo 1 > "$SM/f"
-  git -C "$SM" add f
-  git -C "$SM" commit -qm one
-  git -C "$SM" commit -q --allow-empty -m two
-}
-# Adds it at m, checked out at its first commit, ignored by every diff, and
-# commits that with no hook armed.
-with_ignored_submodule() {
-  sub_source
-  git -c protocol.file.allow=always submodule add -q "$SM" m >/dev/null 2>&1
-  git -C m checkout -q HEAD~1
-  git add m
-  git config -f .gitmodules submodule.m.ignore all
-  git add .gitmodules
-  git -c core.hooksPath=/dev/null commit -qm submodule
-}
-
 new_repo; with_gate
 printf '.harness/\n' > .gitignore
 with_ignored_submodule
@@ -588,7 +657,31 @@ gate unit
 assert_eq "and with a commit in it, it verifies too" "$RC" 0
 done_repo
 
+fi # want stamp
+if want lifecycle; then
 # ------------------------------------------- the stamp's lifecycle (P1, C4) ----
+# A config whose `slow` target holds the run inside its tests until it is told
+# to go, so a test can act while a verification is in progress. The signals
+# live outside the repository: a file written there would change the tree.
+slow_config() {
+  SIG=$(mktemp -d); export SIG
+  cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() {
+  case $1 in
+    slow)
+      : > "$SIG/started.$$"
+      n=0
+      while [ ! -f "$SIG/go" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done ;;
+    bad) return 1 ;;
+  esac
+  echo "STUB selected: $*"
+}
+harness_test_all() { echo "STUB all"; }
+CFG
+}
+
 echo ""
 echo "the stamp's lifecycle"
 
@@ -707,6 +800,8 @@ assert_eq "naming the tree as it is now" "$FAST" "$(git add -A && git write-tree
 rm -rf "$SIG"
 done_repo
 
+fi # want lifecycle
+if want contract; then
 # ------------------------------------------------------- the gate contract ----
 echo ""
 echo "the config.sh contract"
@@ -733,6 +828,8 @@ gate --docs-only
 assert_eq "a config without HARNESS_CODE_PATHS is a hard failure" "$RC" 2
 done_repo
 
+fi # want contract
+if want run; then
 # --------------------------------------------------------- the run context ----
 echo ""
 echo "the run context"
@@ -859,6 +956,8 @@ assert_eq "a run with no events still closes" "$RC" 0
 assert_has "with an empty event list rather than a broken one" "$OUT" '"events": []'
 done_repo
 
+fi # want run
+if want records; then
 # ------------------------------------------ the gate records what it decided ----
 echo ""
 echo "the gate and the run context"
@@ -919,6 +1018,8 @@ assert_eq "a broken 'run' costs a record, never a verification" "$RC" 0
 assert_file "the stamp is written regardless" "$R/.harness/stamp"
 done_repo
 
+fi # want records
+if want clock; then
 # ------------------------------------------------- the gate's own clock -------
 echo ""
 echo "how long a verification took"
@@ -1222,6 +1323,8 @@ assert_eq "measuring the duration still cannot cost a verification" "$RC" 0
 assert_file "and the stamp is written regardless" "$R/.harness/stamp"
 done_repo
 
+fi # want clock
+if want floor; then
 # ------------------------------------------------- the floor guard ------------
 echo ""
 echo "the floor guard"
@@ -1451,6 +1554,8 @@ gate --docs-only
 assert_no "--docs-only refuses before the guard ever runs" "$OUT" "harness: floor"
 done_repo
 
+fi # want floor
+if want hook; then
 # ---------------------------------------------------------- the hook ----------
 echo ""
 echo "the pre-commit hook"
@@ -1553,14 +1658,6 @@ hook_repo() {
   git add . && git commit -qm harness
   git config core.hooksPath .githooks
   git switch -qc feature
-}
-
-# commit through the hook, capturing its output and git's exit code
-commit() {
-  set +e
-  OUT=$(git commit -q "$@" 2>&1)
-  RC=$?
-  set -e
 }
 
 hook_repo
@@ -2104,6 +2201,10 @@ git add docs && commit -m docs
 assert_eq "and the hook accepts it there" "$RC" 0
 done_repo
 
+fi # want hook
+
+# The selector and trusted groups share this helper block, and reuse reads
+# `last_event`, so it loads whether or not either group is selected.
 # ------------------------------------------------ the project's selector (P2) ----
 # A config whose selector writes what it read to $SIG/selector.in and answers
 # with $SIG/answer - or fails while $SIG/fail exists. Both live outside the
@@ -2148,6 +2249,7 @@ sel_answer() {
 }
 
 selector_suite() {
+if want selector; then
 echo ""
 echo "the project's selector (under $VSH)"
 
@@ -2554,6 +2656,8 @@ gate --full
 assert_eq "--full verifies it" "$RC" 0
 done_repo
 
+fi # want selector
+if want trusted; then
 # ---- the trusted read, fail-closed ----
 # Commits what the arguments do to the authority (master), then puts the feature
 # branch back on it: the authority's config.sh is the one under test.
@@ -2751,11 +2855,17 @@ gate --changed
 assert_eq "the trusted read finds the selector with no cat on its PATH" "$(stamp_field mode)" "changed"
 done_sel
 rm -rf "$ONLYSH"
+fi # want trusted
 }
 
-VSH=sh selector_suite
-if command -v dash >/dev/null 2>&1; then VSH=dash selector_suite; fi
+# Both groups live in one function and share one fixture, so either selection
+# runs it, under both shells, and each body skips itself when not asked for.
+if groups_selected selector trusted; then
+  VSH=sh selector_suite
+  if command -v dash >/dev/null 2>&1; then VSH=dash selector_suite; fi
+fi
 
+if want trusted; then
 # The copies of path_regex: land's, the gate's and the hook's read one pattern
 # one way.
 PR_LAND=$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/land")
@@ -2771,7 +2881,9 @@ PR_AUTH=$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/verify")
 assert_has "the gate has an authority_base" "$PR_AUTH" "MERGE_HEAD"
 assert_eq "the hook's is its own, byte for byte" \
   "$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_AUTH"
+fi # want trusted
 
+if want reuse; then
 # ------------------------------------- reuse after inert-only changes (P6) ----
 # The authority (master) declares the inert paths. The list also names paths that
 # are never inert whatever it says - code (src/notes), the harness, the hook, a
@@ -3305,7 +3417,9 @@ done_reuse
 
 VSH=sh reuse_suite
 if command -v dash >/dev/null 2>&1; then VSH=dash reuse_suite; fi
+fi # want reuse
 
+if want hidden; then
 # ------------------------------------------- what git is told not to look at ----
 echo ""
 echo "entries git does not look at"
@@ -3372,6 +3486,8 @@ assert_nofile "with no stamp" .harness/stamp
 rm -f "$ND"
 done_repo
 
+fi # want hidden
+if want hookcheck; then
 # ------------------------------------------------------------ the hook check ----
 echo ""
 echo "the hook check"
@@ -3439,6 +3555,8 @@ assert_has "saying the hook is missing" "$OUT" "pre-commit is missing"
 done_repo
 
 
+fi # want hookcheck
+if want land; then
 # --------------------------------------------------------- the land script ----
 echo ""
 echo "the land script"
@@ -3649,14 +3767,6 @@ cp "$FAKE_BIN/sleep" "$FAKE_BIN/osascript"
 # no norma - and never the real one, which would make a test depend on the machine.
 printf '#!/bin/sh\n[ "$1" = home ] && [ -n "${NORMA_HOME_FAKE:-}" ] && echo "$NORMA_HOME_FAKE" && exit 0\nexit 1\n' > "$FAKE_BIN/norma"
 chmod +x "$FAKE_BIN"/*
-
-with_land() {
-  mkdir -p scripts/harness
-  cp "$HOME_DIR/core/land" scripts/harness/land
-  chmod +x scripts/harness/land
-  cp "$HOME_DIR/test/fixtures/config.sh" scripts/harness/config.sh
-  git remote add origin git@github.com:me/app.git
-}
 
 # run land with $LAND_ENV (space-separated VAR=value) on top of the fake gh,
 # capturing stdout+stderr in $OUT, the exit code in $RC and gh's calls in $LOG.
@@ -5107,6 +5217,8 @@ set +e; OUT=$(sh scripts/harness/land --landing extra 2>&1); RC=$?; set -e
 assert_eq "--landing takes nothing else" "$RC" "2"
 done_repo
 
+fi # want land
+if want install; then
 # ---------------------------------------------------------- the installer ----
 echo ""
 echo "norma install"
@@ -5314,6 +5426,8 @@ assert_eq "an existing Harness section is left alone" "$(grep -c '^## Harness' A
 assert_has "with its own content intact" "$(cat AGENTS.md)" "My own harness notes"
 done_repo
 
+fi # want install
+if want profiles; then
 echo ""
 echo "the stack profiles"
 
@@ -5388,6 +5502,8 @@ set -e
 assert_eq "so the commit right after it is refused" "$RC" 1
 done_repo
 
+fi # want profiles
+if want start; then
 echo ""
 echo "norma start"
 
@@ -5412,6 +5528,8 @@ NS=$(mktemp -d)
 assert_file "with no argument it uses the current directory" "$NS/AGENTS.md"
 rm -rf "$NS"
 
+fi # want start
+if want skills; then
 echo ""
 echo "the skill library"
 
@@ -6160,6 +6278,8 @@ rm -rf "$NR"
 assert_has "help offers the front door for a project that does not exist yet" \
   "$("$NORMA" help)" "norma start"
 
+fi # want skills
+if want upgrade; then
 echo ""
 echo "norma upgrade"
 
@@ -6323,6 +6443,8 @@ assert_eq "but a real directory there is not the harness's to delete" \
   "$(cat .claude/skills/commit/SKILL.md)" "mine"
 done_repo
 
+fi # want upgrade
+if want doctor; then
 echo ""
 echo "norma doctor"
 
@@ -6439,6 +6561,8 @@ assert_has "and how to end it" "$OUT" "run close"
 assert_eq "as a warning, not a blocking problem" "$RC" 0
 done_repo
 
+fi # want doctor
+if want installsh; then
 # ------------------------------------------------------- the install script ----
 echo ""
 echo "install.sh"
@@ -6520,6 +6644,59 @@ rm -rf "$I"
 
 cd "$SRC"
 done_repo
+fi # want installsh
+
+if want partition; then
+echo ""
+echo "the group partition"
+
+# A static check of the partition itself: it reads the suite, it never re-runs
+# it. Every group `--list` prints has one guard, the guards name nothing else,
+# and no assertion call sits outside a guard.
+SUITE=$HOME_DIR/test/run.sh
+LIST=$(sh "$SUITE" --list)
+
+missing=""
+for g in $LIST; do
+  grep -q "^if want $g; then$" "$SUITE" || missing="$missing $g"
+done
+assert_eq "every group --list prints has a guard in the suite" "$missing" ""
+
+guarded=$(sed -n 's/^if want \([a-z][a-z]*\); then$/\1/p' "$SUITE" | sort -u)
+listed=$(printf '%s\n' $LIST | sort -u)
+assert_eq "the guards name exactly the groups --list prints" "$guarded" "$listed"
+
+balanced=$(awk '
+  /^if want [a-z][a-z]*; then$/ {
+    name = $0; sub(/^if want /, "", name); sub(/; then$/, "", name)
+    stack[++depth] = name; next
+  }
+  /^fi # want [a-z][a-z]*$/ {
+    name = $0; sub(/^fi # want /, "", name)
+    if (depth == 0) print NR ": closes " name " with nothing open"
+    else if (stack[depth] != name) print NR ": closes " stack[depth] " as " name
+    depth--; next
+  }
+  END { if (depth != 0) print "end: " depth " guards left open" }
+' "$SUITE")
+assert_eq "every guard opens and closes once, under its own name" "$balanced" ""
+
+# Assertions can follow `;`, `&&`, `||`, `(` and `)` (a case arm), or come after
+# `then`/`else`. The scan starts at the first guard, so the preamble's own
+# `ok`/`no` definitions are not counted.
+outside=$(awk '
+  /^if want [a-z][a-z]*; then$/ { depth++; started = 1; next }
+  /^fi # want [a-z][a-z]*$/     { depth--; next }
+  {
+    if (!started || depth != 0) next
+    if ($0 ~ /^[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+        $0 ~ /(&&|\|\||[;&|()])[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+        $0 ~ /(then|else)[[:space:]]+(assert_[a-z_]*|ok|no)[[:space:]]/)
+      print NR ": " $0
+  }
+' "$SUITE")
+assert_eq "no assertion sits outside a group" "$outside" ""
+fi # want partition
 
 # --------------------------------------------------------------------- end ----
 echo ""
