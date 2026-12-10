@@ -5341,6 +5341,79 @@ landing 7
 assert_eq "at the tier it needs" "$RC" 1
 assert_has "and no lower" "$OUT" "below the minimum its files set, deep: it touches db/x.sql, a Deep path"
 done_repo
+
+# Mode B, HARNESS_LAND_VERIFY=local: land waits for no CI and merges on the stamp in
+# this checkout instead - its tree the head's, its base in the head's history, and
+# docs-only only for a change the gate's own --explain calls docs-only.
+new_repo; with_land
+printf '#!/bin/sh\necho "harness: selection: ${EXPLAIN:-docs-only}"\n' > scripts/harness/verify
+chmod +x scripts/harness/verify
+git add -A && git commit -qm base --no-verify
+LB_BASE=$(git rev-parse HEAD)
+mkdir -p .harness
+# A stamp as the gate writes it: $1 its mode, $2 its tree, $3 its base.
+lb_stamp() {
+  printf 'norma.stamp/2\nat=2026-12-10T00:00:00Z\nbranch=feature\nmode=%s\nselection=%s\nbase=%s\ntree=%s\nevidence=%s\nrun_id=nr_test\n' \
+    "$1" "$1" "$3" "$2" "$2" > .harness/stamp
+}
+LANDING_TREE=$(git rev-parse HEAD^{tree})
+# Without the setting, nothing changes: CI is waited for and no stamp is read.
+LAND_ENV="HEAD_SHA=local"
+landing 7
+assert_eq "without HARNESS_LAND_VERIFY land still lands on CI" "$RC" 0
+assert_has "waiting for its checks" "$LOG" "pr checks 7 -R me/app --watch"
+assert_no "and reading no stamp" "$OUT" "local evidence"
+echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
+git add -A && git commit -qm modeb --no-verify
+LANDING_TREE=$(git rev-parse HEAD^{tree})
+landing 7
+assert_eq "on local evidence, no stamp is refused" "$RC" 1
+assert_has "saying so" "$OUT" "no verification stamp in this checkout"
+assert_no "merging nothing" "$LOG" "pr merge"
+assert_no "and waiting for no CI" "$LOG" "pr checks 7 -R me/app --watch"
+lb_stamp changed "$(git hash-object -t tree /dev/null)" "$LB_BASE"
+landing 7
+assert_eq "a stamp for another tree is refused" "$RC" 1
+assert_has "naming both trees" "$OUT" "and $(git rev-parse HEAD | cut -c1-7) is tree $LANDING_TREE"
+assert_no "merging nothing" "$LOG" "pr merge"
+# The mutant: the same land without the tree comparison lands that stamp, so the
+# assertion above is what holds the comparison in place.
+sed 's/\[ "\$le_tree" = "\$le_head_tree" \]/true/' scripts/harness/land > "$R/land.mutant"
+cp scripts/harness/land "$R/land.keep"; cp "$R/land.mutant" scripts/harness/land
+landing 7
+assert_eq "a land that skips the tree comparison would land it (the mutant)" "$RC" 0
+cp "$R/land.keep" scripts/harness/land
+lb_stamp changed "$LANDING_TREE" 0123456789abcdef0123456789abcdef01234567
+landing 7
+assert_eq "a stamp whose base is not in the head's history is refused" "$RC" 1
+assert_has "saying so" "$OUT" "is not in the history of"
+lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
+LAND_ENV="HEAD_SHA=local EXPLAIN=src/a"
+landing 7
+assert_eq "a docs-only stamp on a change that needs tests is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the stamp is docs-only, and me/app#7 changes what needs tests"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local"
+landing 7
+assert_eq "a docs-only stamp lands a change the gate calls docs-only" "$RC" 0
+lb_stamp changed "$LANDING_TREE" "$LB_BASE"
+LAND_ENV=""
+landing 7
+assert_eq "from a checkout not at the head it is refused" "$RC" 1
+assert_has "saying so" "$OUT" "this checkout is not at the head of me/app#7"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local BEHIND=start"
+landing 7
+assert_eq "a pull request behind its base is refused" "$RC" 1
+assert_no "never updated" "$LOG" "update-branch"
+LAND_ENV="HEAD_SHA=local"
+landing 7
+assert_eq "a stamp for the head's tree lands it" "$RC" 0
+assert_no "without waiting for CI" "$LOG" "pr checks 7 -R me/app --watch"
+assert_has "saying what it accepted" "$OUT" "accepted on local evidence: stamp tree $LANDING_TREE, mode changed, run nr_test"
+assert_has "recording it on the pull request" "$LOG" "pr comment 7 -R me/app --body land: accepted on local evidence: stamp tree $LANDING_TREE"
+assert_has "and merging pinned to the head" "$LOG" "pr merge 7 -R me/app --merge --match-head-commit $(git rev-parse HEAD)"
+done_repo
 rm -rf "$FAKE_BIN"
 
 # Who lands is read by this, not by an agent interpreting the loop's prose at the
