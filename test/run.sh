@@ -13,6 +13,11 @@ NORMA=$HOME_DIR/bin/norma
 pass=0
 fail=0
 
+# selector, trusted and reuse run their gates under more than one shell, each
+# setting VSH for its own call. One the caller exported would pick the shell for
+# every group that does not, so it is dropped here.
+unset VSH
+
 ok() { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
 no() { fail=$((fail + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
@@ -2861,8 +2866,9 @@ fi # want trusted
 # Both groups live in one function and share one fixture, so either selection
 # runs it, under both shells, and each body skips itself when not asked for.
 if groups_selected selector trusted; then
-  VSH=sh selector_suite
-  if command -v dash >/dev/null 2>&1; then VSH=dash selector_suite; fi
+  VSH=sh; selector_suite
+  if command -v dash >/dev/null 2>&1; then VSH=dash; selector_suite; fi
+  unset VSH
 fi
 
 if want trusted; then
@@ -3415,8 +3421,9 @@ assert_has "saying why" "$OUT" "no authority commit"
 done_reuse
 }
 
-VSH=sh reuse_suite
-if command -v dash >/dev/null 2>&1; then VSH=dash reuse_suite; fi
+VSH=sh; reuse_suite
+if command -v dash >/dev/null 2>&1; then VSH=dash; reuse_suite; fi
+unset VSH
 fi # want reuse
 
 if want hidden; then
@@ -6696,6 +6703,25 @@ outside=$(awk '
   }
 ' "$SUITE")
 assert_eq "no assertion sits outside a group" "$outside" ""
+
+# A prefix assignment to a command leaks: under macOS sh (bash 3.2 in sh mode) the
+# variable outlives the call, so the groups after it run their gate under a shell
+# nobody chose for them. The shell is set as a plain assignment, and unset, instead.
+coupled=$(grep -n 'VSH=[a-z]* [a-z_]*suite' "$SUITE" || true)
+assert_eq "no group picks its shell with a prefix assignment" "$coupled" ""
+
+# And the shell a group sets for its dash pass must be dropped on the very next
+# line, or the groups after it inherit it just the same.
+dropped=$(awk '
+  { line[NR] = $0 }
+  END {
+    for (i = 1; i <= NR; i++)
+      if (line[i] ~ /if command -v dash .*VSH=dash; [a-z_]*suite; fi/ &&
+          line[i + 1] !~ /^[[:space:]]*unset VSH$/)
+        print "line " i ": no unset VSH after it"
+  }
+' "$SUITE")
+assert_eq "every dash pass drops VSH on the next line" "$dropped" ""
 fi # want partition
 
 # --------------------------------------------------------------------- end ----
