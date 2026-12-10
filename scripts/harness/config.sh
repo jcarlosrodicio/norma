@@ -42,12 +42,39 @@ HARNESS_REVIEW_DEEP_PATHS="core/**"
 
 SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
 
+# The static gates: every shell file parses under sh, the vendored copies are this
+# checkout's own, and - where dash exists - the same files parse under dash, whose
+# pass the remote CI job used to be the strictest source of.
 harness_gates() {
   echo "harness: static gates"
   for f in $SHELL_FILES profiles/*.sh; do
     sh -n "$f" || return 1
   done
   echo "harness: $(printf '%s\n' $SHELL_FILES profiles/*.sh | wc -l | tr -d ' ') shell files parse"
+  # A copy that differs runs code this checkout does not have, and with CI off
+  # nothing else would notice. `norma upgrade` writes only what differs.
+  drift=""
+  for pair in core/verify:scripts/harness/verify core/run:scripts/harness/run \
+    core/land:scripts/harness/land core/pre-commit:.githooks/pre-commit \
+    VERSION:scripts/harness/VERSION; do
+    cmp -s "${pair%%:*}" "${pair#*:}" || drift="$drift $pair"
+  done
+  if [ -n "$drift" ]; then
+    echo "harness: these copies differ from this checkout:"
+    for pair in $drift; do
+      echo "  ${pair%%:*} - ${pair#*:}"
+    done
+    echo "harness: rewrite them, the differing files only, with: sh bin/norma upgrade --force"
+    return 1
+  fi
+  if command -v dash >/dev/null 2>&1; then
+    for f in $SHELL_FILES profiles/*.sh; do
+      dash -n "$f" || return 1
+    done
+    echo "harness: $(printf '%s\n' $SHELL_FILES profiles/*.sh | wc -l | tr -d ' ') shell files parse under dash"
+  else
+    echo "harness: dash is not on PATH - the dash syntax pass did not run"
+  fi
   # shellcheck is deliberately NOT wired in: it is not installed here, and adding
   # a linter nobody has means the gate changes behaviour the day somebody does.
   # If you adopt it, pay its findings in the same change.
