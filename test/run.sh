@@ -1959,10 +1959,10 @@ assert_eq "and accepts the one made under it" "$RC" 0
 assert_has "which is the full suite it asked for" "$OUT" "harness: verified full"
 done_repo
 
-# Two histories that share no ancestor: merge-base(default, HEAD) and
-# merge-base(default, MERGE_HEAD) neither descends from the other, so no policy can
-# be named. The full suite runs - never the weaker of the two - and the stamp says
-# why rather than naming a base it cannot justify.
+# The branch being merged in shares no history with the default branch, so
+# merge-base(default, MERGE_HEAD) is empty and only one base exists: no policy can be
+# named. The full suite runs - never the weaker of the two - and the stamp says why
+# rather than naming a base it cannot justify.
 new_repo; with_gate; gate_committed
 mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
 chmod +x .githooks/pre-commit

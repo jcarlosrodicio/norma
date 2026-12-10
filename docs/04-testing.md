@@ -7,9 +7,10 @@ test/run.sh                                        # the suite alone, while iter
 
 One suite, currently 2465 tests, about nine minutes locally. The gate runs it whole - it
 is indivisible, so there is nothing to select - after parsing every shell file. It covers the gate's real
-behaviour, the config contract, the hook's twelve refusals (all but the row for a git
-error computing the tree), the run context and what
-the gate records through it, the floor guard, the land script against a fake `gh`, every stack profile and
+behaviour, the config contract, the hook's refusals - all but three: a git error
+computing the tree, a non-full stamp during an undetermined merge, and a
+`--is-ancestor` that cannot answer - the run context and what the gate records
+through it, the floor guard, the land script against a fake `gh`, every stack profile and
 the detection that chooses one, the shape of the skill library - including that
 every pointer between skills and templates resolves and that each critical rule
 is still in the file that owns it - `start`,

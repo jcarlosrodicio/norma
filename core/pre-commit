@@ -188,8 +188,8 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
       undetermined)
         { [ "$S_BASE" = - ] && [ "$S_MODE" = full ]; } \
           || fail "A merge is in progress, and which policy governs this commit cannot be
-  decided: it has more than one head, or the bases it joins share no ancestor, or
-  neither descends from the other.
+  decided: the merge does not name exactly one head, the branch it brings in shares no
+  history with the default branch, or the two bases do not descend one from the other.
   Nothing narrower than the full suite can be justified. Verify again:
   scripts/harness/verify --full" ;;
       *)
@@ -210,10 +210,9 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   # at all. Where no base can be named at commit time the rule does not fire, and the
   # dash stays the honest answer.
   if [ -z "$MERGING" ] && [ "$S_BASE" = - ] && [ -n "$MA" ]; then
-    fail "A stamp with no base was made when no base could be named for it - this branch
-  shared no history with a default branch this checkout knew, or git could not compute
-  one - or during a merge whose policy could not be decided. A base can be named now
-  and no merge is in progress, so neither holds. Verify again:
+    fail "A stamp with no base was made when no base could be named for it, or during a
+  merge whose policy could not be decided. A base can be named now and no merge is in
+  progress, so neither holds. Verify again:
   $HINT"
   fi
 
