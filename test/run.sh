@@ -2060,11 +2060,10 @@ assert_eq "reuse still refuses a base the merge replaces" "$RC" 2
 assert_has "saying the base moved" "$OUT" "the base moved"
 done_repo
 
-# Two runs write a `base=-` stamp: a merge whose two histories share no ancestor, and
-# a run in a checkout that knew no default branch at the time. With no merge in
-# progress and a default branch that could have named a base now, neither holds - and
-# the hook skipped ancestry for a dash, so a hand-planted MERGE_HEAD left a stamp
-# behind that it accepted.
+# A `base=-` stamp is written by a run where no base could be named for it, and by a
+# merge whose policy cannot be decided. With no merge in progress and a base nameable
+# now, neither holds - and the hook skipped ancestry for a dash, so a hand-planted
+# MERGE_HEAD left a stamp behind that it accepted.
 new_repo; with_gate; gate_committed
 mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
 chmod +x .githooks/pre-commit
@@ -2084,7 +2083,7 @@ assert_eq "and its stamp names no base" "$(stamp_field base)" "-"
 rm .git/MERGE_HEAD
 commit -m docs
 assert_eq "the hook refuses that stamp once the merge is gone" "$RC" 1
-assert_has "naming both runs that write a stamp with no base" "$OUT" "before this checkout knew a default branch"
+assert_has "naming the condition, not a list of causes" "$OUT" "no base could be named for it"
 assert_has "and the verification to run instead" "$OUT" "scripts/harness/verify --docs-only"
 done_repo
 
