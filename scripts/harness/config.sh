@@ -20,11 +20,18 @@ HARNESS_LAND_FIXED_PATHS=all
 # a pull request is behind (#57); client-side and self-attested (D9), nothing on the
 # server checks the stamp. The dash run went with CI - it was `verify --full` on
 # Ubuntu, where sh is dash, the strictest POSIX check the suite got - so while this
-# lasts, a change to bin/ or core/ wants a hand check under dash (dash -n, and the
-# parts of the suite that run there). An interim step towards mode B
-# (docs/proposals/0.30.0-evidence-based-integration.md), whose protections (#57,
-# #59) are not built yet.
+# lasts only the execution stays a hand check: `dash -n` is in the gate now, but
+# nothing runs the parts of the suite that run under dash. An interim step towards
+# mode B (docs/proposals/0.30.0-evidence-based-integration.md), whose protections
+# (#57, #59) are not built yet. It took two things with it: master is no longer
+# re-verified after a merge - CI ran on the push to master - and nothing runs on
+# a clean runner any more, outside the local $HOME, tools and config.
 HARNESS_LAND_NO_CI="**"
+
+# With CI off the hook is the only gate that binds, so a change that weakens it is
+# the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over. The owner's
+# call, 2026-12-10; interim until mode B.
+HARNESS_LAND_OWNER_PATHS=".githooks/**"
 
 # Review tiers (0.29.0): land sets the minimum review tier from the paths, and
 # derives the round count from the norma/review statuses. The owner's call,
@@ -35,12 +42,41 @@ HARNESS_REVIEW_DEEP_PATHS="core/**"
 
 SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
 
+# The static gates: every shell file parses under sh, the vendored copies are this
+# checkout's own, and the same files parse under dash too - the pass the remote CI
+# job used to be the strictest source of, moved here and refused without dash.
 harness_gates() {
   echo "harness: static gates"
   for f in $SHELL_FILES profiles/*.sh; do
     sh -n "$f" || return 1
   done
   echo "harness: $(printf '%s\n' $SHELL_FILES profiles/*.sh | wc -l | tr -d ' ') shell files parse"
+  # A copy that differs runs code this checkout does not have, and with CI off
+  # nothing else would notice. `norma upgrade --force` writes only what differs.
+  drift=""
+  for pair in core/verify:scripts/harness/verify core/run:scripts/harness/run \
+    core/land:scripts/harness/land core/pre-commit:.githooks/pre-commit \
+    VERSION:scripts/harness/VERSION; do
+    cmp -s "${pair%%:*}" "${pair#*:}" || drift="$drift $pair"
+  done
+  if [ -n "$drift" ]; then
+    echo "harness: these copies differ from this checkout:"
+    for pair in $drift; do
+      echo "  ${pair%%:*} - ${pair#*:}"
+    done
+    echo "harness: rewrite them, the differing files only, with: sh bin/norma upgrade --force (from the repository root)"
+    return 1
+  fi
+  if command -v dash >/dev/null 2>&1; then
+    for f in $SHELL_FILES profiles/*.sh; do
+      dash -n "$f" || return 1
+    done
+    echo "harness: $(printf '%s\n' $SHELL_FILES profiles/*.sh | wc -l | tr -d ' ') shell files parse under dash"
+  else
+    echo "harness: dash is not on PATH, and the shell files must parse under it."
+    echo "  install it - Debian/Ubuntu: apt install dash; macOS ships /bin/dash"
+    return 1
+  fi
   # shellcheck is deliberately NOT wired in: it is not installed here, and adding
   # a linter nobody has means the gate changes behaviour the day somebody does.
   # If you adopt it, pay its findings in the same change.
