@@ -3,10 +3,28 @@
 ```sh
 scripts/harness/verify <what you were verifying>   # the gate: parse + the suite
 test/run.sh                                        # the suite alone, while iterating
+test/run.sh land                                   # one group, while iterating on land
+test/run.sh --list                                 # the group names, one per line
 ```
 
-One suite, currently 2465 tests, about nine minutes locally. The gate runs it whole - it
-is indivisible, so there is nothing to select - after parsing every shell file. It covers the gate's real
+One suite, currently 2469 tests, about nine minutes locally. It is split into 22
+section groups plus `partition`, a static check of the split itself. Each test
+belongs to exactly one group, and no assertion sits outside a guard. With no
+argument every group runs in file order, which is what the gate does after
+parsing every shell file: **until F2 wires the impact map into `config.sh`,
+`scripts/harness/verify` still runs the whole suite for every change.** Naming
+groups runs only those, in file order whatever the order of the arguments; a
+name must match exactly, `--list` takes no other argument, and an unknown,
+malformed or empty one exits 2 with a message and runs nothing. The shared
+helpers at the top always load, and so does the selector's fixture block, which
+`trusted` and `reuse` read too.
+
+`test/run.sh --list` prints, in file order: `gate`, `stamp`, `lifecycle`,
+`contract`, `run`, `records`, `clock`, `floor`, `hook`, `selector`, `trusted`,
+`reuse`, `hidden`, `hookcheck`, `land`, `install`, `profiles`, `start`, `skills`,
+`upgrade`, `doctor`, `installsh`, `partition`.
+
+It covers the gate's real
 behaviour, the config contract, the hook's refusals - all but three: a git error
 computing the tree, a non-full stamp during an undetermined merge, and a
 `--is-ancestor` that cannot answer - the run context and what the gate records
