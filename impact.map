@@ -1,0 +1,33 @@
+# norma's impact map: which test groups (test/run.sh --list) a change runs.
+# Read from the default branch by scripts/harness/verify; the format is in the
+# comment above IMPACT_AWK in core/verify. Seeded from the use-case catalogue of
+# docs/proposals/0.30.0-test-audit.md, section 4. When in doubt, a path names
+# more groups, never fewer. A code path no rule names runs the full suite.
+
+# use case -> the groups that prove it
+uc land        land trusted                                  # land.*; trusted holds path_regex's three copies
+uc vendored    install upgrade doctor skills                 # what bin/norma copies, checks and the inventory reads
+uc cli         install profiles start skills upgrade doctor land hookcheck installsh   # install.* upgrade.* doctor.* start.* cli.*
+uc profile     profiles install upgrade start doctor     # doctor installs with --profile node
+uc skills      skills floor start install upgrade doctor     # skills.*; floor reads two skills' prose
+uc template    skills floor install upgrade doctor land      # template.*; land reads the Landing line
+uc installsh   installsh
+uc hook-legacy hook                                          # the 0.28.0 hook the hook group upgrades from
+
+# The harness is verified whole: the gate, the hook, the run context, the
+# selector itself (core/verify), the suite's own preamble and CLI, and the stub
+# adapter every gate test sources. scripts/harness/** and .githooks/** are full
+# triggers of their own.
+path core/verify                    FULL
+path core/pre-commit                FULL
+path core/run                       FULL
+path test/run.sh                    FULL
+path test/fixtures/config.sh        FULL
+
+path core/land                      land vendored
+path bin/norma                      cli
+path install.sh                     installsh
+path profiles/**                    profile
+path skills/**                      skills
+path templates/**                   template
+path test/fixtures/pre-commit-0.28.0 hook-legacy
