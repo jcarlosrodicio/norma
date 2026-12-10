@@ -13,11 +13,15 @@ HARNESS_CODE_PATHS="bin core profiles skills templates test scripts install.sh"
 # the loop, the agents' files and the workflows too. The owner's call, 2026-10-30.
 HARNESS_LAND_FIXED_PATHS=all
 
-# GitHub CI is switched off, so no pull request ever gets a check to wait for. The
-# verification that counts is the local gate - the stamp and the pre-commit hook
-# that makes it binding - and the ruleset requires norma/review, bound to the head
-# SHA, in place of the `gate` check, keeping the strict up-to-date policy. The
-# owner's call, 2026-12-10. An interim step towards mode B
+# Landing does not wait for GitHub CI: the owner switched it off on 2026-12-10, and
+# the ruleset requires norma/review, bound to the head SHA, in place of the `gate`
+# check under the strict up-to-date policy. What counts is the local gate, binding
+# on every commit but a conflict-free merge commit and the merge land asks for when
+# a pull request is behind (#57); client-side and self-attested (D9), nothing on the
+# server checks the stamp. The dash run went with CI - it was `verify --full` on
+# Ubuntu, where sh is dash, the strictest POSIX check the suite got - so while this
+# lasts, a change to bin/ or core/ wants a hand check under dash (dash -n, and the
+# parts of the suite that run there). An interim step towards mode B
 # (docs/proposals/0.30.0-evidence-based-integration.md), whose protections (#57,
 # #59) are not built yet.
 HARNESS_LAND_NO_CI="**"
