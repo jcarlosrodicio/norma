@@ -2744,6 +2744,17 @@ gate --changed
 assert_has "and the change runs the full suite" "$(stamp_field selection)" "FULL "
 done_repo
 
+# A head rule naming use cases for a path the base declares NONE adds them to the
+# base's floor; it never takes the floor away.
+map_repo "$IMPACT_BASE
+floor spec/smoke.test.ts"
+echo x >> lib/l.ts
+printf 'path lib/** pay\n' >> impact.map
+gate --changed
+assert_has "a head rule on a base NONE path keeps the base's floor" "$OUT" "spec/smoke.test.ts"
+assert_has "and adds its own use cases" "$OUT" "spec/pay.test.ts"
+done_repo
+
 # A head rule naming use cases does classify a new component: it raises the bar.
 map_repo
 mkdir -p src/new && echo n > src/new/n.ts

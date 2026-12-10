@@ -8,7 +8,7 @@
 uc land        land trusted                                  # land.*; trusted holds path_regex's three copies
 uc vendored    install upgrade doctor skills                 # what bin/norma copies, checks and the inventory reads
 uc cli         install profiles start skills upgrade doctor land hookcheck installsh   # install.* upgrade.* doctor.* start.* cli.*
-uc profile     profiles install upgrade start
+uc profile     profiles install upgrade start doctor     # doctor installs with --profile node
 uc skills      skills floor start install upgrade doctor     # skills.*; floor reads two skills' prose
 uc template    skills floor install upgrade doctor land      # template.*; land reads the Landing line
 uc installsh   installsh

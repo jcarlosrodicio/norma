@@ -1476,11 +1476,14 @@ END {
         for (k = 1; k <= n; k++) { addt(T[s, u[k]]); got = got " " side_name[s] ":" u[k] }
       }
     }
+    # A base NONE always runs the base floor: a head rule adds to it, never replaces it.
     if (fullhit != "") { bad(fullhit); say(p ": FULL " fullhit) }
-    else if (got != "") say(p ":" got)
-    else if (none && !("A" in FL)) { bad("floor:" p); say(p ": NONE in the base, which has no floor -> FULL floor:" p) }
-    else if (none) { addt(FL["A"]); addt(FL["W"]); say(p ": NONE in the base -> the floor") }
-    else { bad("unmapped:" p); say(p ": no rule of the base classifies it -> FULL unmapped:" p) }
+    else {
+      if (got != "") say(p ":" got)
+      if (none && !("A" in FL)) { bad("floor:" p); say(p ": NONE in the base, which has no floor -> FULL floor:" p) }
+      else if (none) { addt(FL["A"]); addt(FL["W"]); say(p ": NONE in the base -> the floor") }
+      if (got == "" && !none) { bad("unmapped:" p); say(p ": no rule of the base classifies it -> FULL unmapped:" p) }
+    }
   }
   if (mode == "explain") exit 0
   if (full != "") { print "FULL " full; exit 0 }
