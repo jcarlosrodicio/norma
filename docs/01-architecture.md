@@ -1087,16 +1087,34 @@ The decisions inside it:
   for. A `!` negation is refused rather than half-honoured. The file list comes
   from the paginated API, and a list that cannot be read refuses, as does a
   pattern the translation cannot turn into a valid expression: silence or an
-  error is never "nothing CI runs on". A pull request on which no check appears
+  error is never "nothing CI runs on". A rename counts by **both of its names** -
+  the API lists the old one as `previous_filename` - so moving a file out of a
+  path CI runs on still waits for it, as a rename does for the owner's paths. A
+  pull request on which no check appears
   in the two minutes `land` waits for the first one is told apart from red CI:
   it says no checks appeared and names `HARNESS_LAND_NO_CI`, because "CI is not
   green" sent agents looking for a failure on a documentation pull request
   whose checks were never coming.
-- **Green twice.** `gh pr checks --watch` sees the checks that exist when it
-  starts, and a slower workflow can register its own after a fast one went green.
-  So after the watch passes, `land` looks again thirty seconds later and watches
-  again if something new is pending. Thirty seconds is a grace period, not a
-  guarantee: a workflow that registers later than that is still missed.
+- **Green twice, and green by its buckets.** `gh pr checks --watch` sees the
+  checks that exist when it starts, and a slower workflow can register its own
+  after a fast one went green. So after the watch passes, `land` looks again
+  thirty seconds later and watches again if something new is pending. Thirty
+  seconds is a grace period, not a guarantee: a workflow that registers later
+  than that is still missed. **The exit statuses are not the answer.** `gh` counts
+  a check that was `cancelled` - which is how the Actions job a workflow's
+  `timeout-minutes` killed is reported - as neither a failure nor a success, so a
+  pull request whose only job ran out of time left the watch and the re-check
+  both exiting 0 with nothing that passed; that is issue #37, and it merged a
+  pull request. So once both are green, `land` reads the checks themselves -
+  `gh pr checks <pr> -R <repo> --json name,bucket` - and refuses, naming them, on
+  any bucket that is neither `pass` nor `skipping`. **`skipping` counts as
+  passing**: GitHub itself treats a skipped required check as satisfied, so a
+  workflow that skips a job by design is not a red one. `fail` and `cancel` stop
+  the merge, `pending` is what the loop above is for, and a read that fails or an
+  answer `jq` cannot parse refuses: an exit status with no readable answer behind
+  it is not green either. The cost is a version: `--json` on `gh pr checks` arrived
+  in gh 2.50.0, so `land` needs that or newer - below it the read fails and
+  nothing merges.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
@@ -1147,7 +1165,12 @@ The decisions inside it:
   before the wait, or during it, when another pull request lands first, which with
   several agents is the normal case. `land` asks GitHub's REST API to update it
   from the pinned head, and the update is a new head: pinned and waited for like
-  the first. Three updates and it
+  the first. **Unless there is no check to wait for.** An update makes a new head,
+  and the only thing that verifies a new head is CI; a pull request every file of
+  which is on `HARNESS_LAND_NO_CI` paths has none, so the update would merge the
+  base's commits combined with the branch's - a tree neither side's checks ran on.
+  `land` refuses before making it, and whoever runs it brings the branch up to
+  date locally, verifies that tree and pushes it. Three updates and it
   stops - the base is moving faster than CI. It waits for the update commit to
   become the reported head before pinning it, so the pin never names the old one.
   Any other refused merge says only that GitHub refused it, with GitHub's own
