@@ -1959,10 +1959,10 @@ assert_eq "and accepts the one made under it" "$RC" 0
 assert_has "which is the full suite it asked for" "$OUT" "harness: verified full"
 done_repo
 
-# Two histories that share no ancestor: merge-base(default, HEAD) and
-# merge-base(default, MERGE_HEAD) neither descends from the other, so no policy can
-# be named. The full suite runs - never the weaker of the two - and the stamp says
-# why rather than naming a base it cannot justify.
+# The branch being merged in shares no history with the default branch, so
+# merge-base(default, MERGE_HEAD) is empty and only one base exists: no policy can be
+# named. The full suite runs - never the weaker of the two - and the stamp says why
+# rather than naming a base it cannot justify.
 new_repo; with_gate; gate_committed
 mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
 chmod +x .githooks/pre-commit
@@ -2060,10 +2060,10 @@ assert_eq "reuse still refuses a base the merge replaces" "$RC" 2
 assert_has "saying the base moved" "$OUT" "the base moved"
 done_repo
 
-# A `base=-` stamp is the one run that can write it: a merge whose two histories
-# share no ancestor. With no merge in progress and a default branch that could have
-# named a base, no run writes one - and the hook skipped ancestry for a dash, so a
-# hand-planted MERGE_HEAD left a stamp behind that it accepted.
+# A `base=-` stamp is written by a run where no base could be named for it, and by a
+# merge whose policy cannot be decided. With no merge in progress and a base nameable
+# now, neither holds - and the hook skipped ancestry for a dash, so a hand-planted
+# MERGE_HEAD left a stamp behind that it accepted.
 new_repo; with_gate; gate_committed
 mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
 chmod +x .githooks/pre-commit
@@ -2083,7 +2083,7 @@ assert_eq "and its stamp names no base" "$(stamp_field base)" "-"
 rm .git/MERGE_HEAD
 commit -m docs
 assert_eq "the hook refuses that stamp once the merge is gone" "$RC" 1
-assert_has "naming why a dash cannot vouch for anything here" "$OUT" "names no base"
+assert_has "naming the condition, not a list of causes" "$OUT" "no base could be named for it"
 assert_has "and the verification to run instead" "$OUT" "scripts/harness/verify --docs-only"
 done_repo
 

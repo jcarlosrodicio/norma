@@ -83,9 +83,9 @@ relevant_paths() {
 }
 
 # The authority commit the commit being made will have, computed as the gate computes
-# it - a copy, byte for byte; the suite holds them to it. Empty when this checkout
-# knows no default branch, and `undetermined` when a merge in progress joins two
-# histories that share no ancestor, so no policy can be named for it.
+# it - a copy, byte for byte; the suite holds them to it. Empty when no base can be
+# named for this branch, and `undetermined` when the merge in progress brings a policy
+# that cannot be decided, so no base can be named for it either.
 authority_base() {
   au_origin=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || au_origin=""
   au_file=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || au_file=""
@@ -187,7 +187,9 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
       '') ;;
       undetermined)
         { [ "$S_BASE" = - ] && [ "$S_MODE" = full ]; } \
-          || fail "A merge is in progress, and its two histories share no ancestor, so which policy governs this commit cannot be decided.
+          || fail "A merge is in progress, and which policy governs this commit cannot be
+  decided: the merge does not name exactly one head, the branch it brings in shares no
+  history with the default branch, or the two bases do not descend one from the other.
   Nothing narrower than the full suite can be justified. Verify again:
   scripts/harness/verify --full" ;;
       *)
@@ -198,17 +200,19 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
     esac
   fi
 
-  # 2c. a dash, once the merge that could have justified it is gone. Rule 2b accepts
-  # `base=-` for a merge whose two histories share no ancestor, and that is the only
-  # run that writes one. With no merge in progress, a default branch that could have
-  # named a base means the stamp was made somewhere this checkout no longer sees - a
-  # MERGE_HEAD planted by hand and then removed, say - and a dash vouches for no
-  # policy at all. A checkout that knows no default branch has nothing to name, so the
-  # dash stays the honest answer there.
+  # 2c. a dash, once every reason for one is ruled out. A run writes `base=-` when no
+  # base can be named for it - this branch shares no history with a default branch this
+  # checkout knows, the checkout knows none, or git cannot compute the merge base, as on
+  # an unborn or shallow branch - and also when the merge it records brings a policy
+  # that cannot be decided (rule 2b). No merge in progress and a base nameable now rules
+  # every one of them out: such a stamp was made somewhere this checkout no longer sees -
+  # a MERGE_HEAD planted by hand and then removed, say - and a dash vouches for no policy
+  # at all. Where no base can be named at commit time the rule does not fire, and the
+  # dash stays the honest answer.
   if [ -z "$MERGING" ] && [ "$S_BASE" = - ] && [ -n "$MA" ]; then
-    fail "The last verification names no base, and this checkout has a default branch to name one against.
-  Only a merge whose policy cannot be decided writes a stamp with no base, and no
-  merge is in progress: such a stamp vouches for no policy here. Verify again:
+    fail "A stamp with no base was made when no base could be named for it, or during a
+  merge whose policy could not be decided. A base can be named now and no merge is in
+  progress, so neither holds. Verify again:
   $HINT"
   fi
 
