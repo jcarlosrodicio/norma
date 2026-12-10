@@ -13,6 +13,15 @@ HARNESS_CODE_PATHS="bin core profiles skills templates test scripts install.sh"
 # the loop, the agents' files and the workflows too. The owner's call, 2026-10-30.
 HARNESS_LAND_FIXED_PATHS=all
 
+# GitHub CI is switched off, so no pull request ever gets a check to wait for. The
+# verification that counts is the local gate - the stamp and the pre-commit hook
+# that makes it binding - and the ruleset requires norma/review, bound to the head
+# SHA, in place of the `gate` check, keeping the strict up-to-date policy. The
+# owner's call, 2026-12-10. An interim step towards mode B
+# (docs/proposals/0.30.0-evidence-based-integration.md), whose protections (#57,
+# #59) are not built yet.
+HARNESS_LAND_NO_CI="**"
+
 # Review tiers (0.29.0): land sets the minimum review tier from the paths, and
 # derives the round count from the norma/review statuses. The owner's call,
 # 2026-12-04. core/ is the gate, hook and landing script every consumer runs, so
