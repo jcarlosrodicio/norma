@@ -687,6 +687,15 @@ if [ -n "$ASKING" ]; then
   exit 0
 fi
 
+# `--json` on `gh pr checks` arrived in gh 2.50.0, and Ubuntu 24.04 ships gh 2.45.
+# Asked at the start of the merge path - before the wait, before anything is
+# written - because a gh that cannot read the buckets at all would otherwise spend
+# the wait and update the branch, a write, only to fail after it: a refusal nobody
+# can act on, made after a head nobody asked for had been made.
+if ! gh pr checks --help 2>&1 | grep -q -- '--json'; then
+  fail "land needs gh 2.50.0 or newer (gh pr checks --json) - nothing merged"
+fi
+
 [ "$(field "$PR" "$REPO" state)" = OPEN ] || fail "$REPO#$PR is not open - nothing merged"
 if [ -n "$CO_PR" ]; then
   [ "$(field "$CO_PR" "$CO_REPO" state)" = OPEN ] || fail "$CO_REPO#$CO_PR is not open - nothing merged"
@@ -844,8 +853,14 @@ wait_for_ci() {
     # reported - as a failure, so a pull request whose only check ran out of time
     # left the watch green with nothing that passed. What each check ended as is read
     # from its bucket instead: `pass` and `skipping` are green - GitHub itself treats
-    # a skipped required check as satisfied - `pending` is what this loop is for, and
-    # `fail` or `cancel` stops the merge, naming the checks.
+    # a skipped required check as satisfied, and a `neutral` conclusion is filed in
+    # `skipping` - `pending` is what this loop is for, and `fail`, `cancel` or any
+    # other bucket stops the merge, naming the checks.
+    #
+    # The answer is a word rather than an empty line for green: `""` is also what an
+    # empty list and a read that answered nothing would leave behind, and silence is
+    # never green. So a list with no check in it says `none`, and only `green` is
+    # taken as one.
     green=""
     for _ in 1 2 3 4 5; do
       gh pr checks "$PR" -R "$REPO" --watch --fail-fast --interval 20 \
@@ -855,15 +870,19 @@ wait_for_ci() {
       notgreen=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq '
         [.[] | select(.bucket != "pass" and .bucket != "skipping")] as $bad
         | [$bad[] | select(.bucket != "pending")] as $done
-        | if ($done | length) > 0 then $done | map("\(.name) (\(.bucket))") | join(", ")
+        | if length == 0 then "none"
+          elif ($done | length) > 0 then $done | map("\(.name) (\(.bucket))") | join(", ")
           elif ($bad | length) > 0 then "pending"
-          else "" end') ; rc=$?
+          else "green" end') ; rc=$?
       set -e
       [ $rc -eq 0 ] || fail "could not read the checks of $REPO#$PR - nothing merged"
       case $notgreen in
-        '') green=yes; break ;;
-        # Never a check's name: a name is always followed by its bucket.
+        green) green=yes; break ;;
         pending) ;;
+        # No check at all: a list that came back empty, or a read that answered
+        # nothing. Neither is a check that passed.
+        ''|none) fail "CI is not green on $REPO#$PR - no check was listed - nothing merged" ;;
+        # Never a check's name: a name is always followed by its bucket.
         *) fail "CI is not green on $REPO#$PR - $notgreen - nothing merged" ;;
       esac
     done

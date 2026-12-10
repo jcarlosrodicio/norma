@@ -1109,12 +1109,15 @@ The decisions inside it:
   `gh pr checks <pr> -R <repo> --json name,bucket` - and refuses, naming them, on
   any bucket that is neither `pass` nor `skipping`. **`skipping` counts as
   passing**: GitHub itself treats a skipped required check as satisfied, so a
-  workflow that skips a job by design is not a red one. `fail` and `cancel` stop
-  the merge, `pending` is what the loop above is for, and a read that fails or an
-  answer `jq` cannot parse refuses: an exit status with no readable answer behind
-  it is not green either. The cost is a version: `--json` on `gh pr checks` arrived
-  in gh 2.50.0, so `land` needs that or newer - below it the read fails and
-  nothing merges.
+  workflow that skips a job by design is not a red one. `neutral` falls in that
+  same bucket - `gh` files a check with a `neutral` conclusion under `skipping` -
+  so it counts as green, as it does for GitHub itself. `fail` and `cancel` stop
+  the merge, `pending` is what the loop above is for, and a read that fails, an
+  answer `jq` cannot parse or a list that comes back empty refuses: an exit
+  status with no readable answer behind it is not green either, and neither is
+  an empty list. The cost is a version: `--json` on `gh pr checks` arrived
+  in gh 2.50.0, so `land` needs that or newer - below it it refuses at the start
+  of the merge path, before the wait and before any write, and nothing merges.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
