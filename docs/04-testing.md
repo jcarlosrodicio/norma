@@ -10,12 +10,14 @@ test/run.sh --list                                 # the group names, one per li
 One suite, currently 2469 tests, about nine minutes locally. It is split into 22
 section groups plus `partition`, a static check of the split itself. Each test
 belongs to exactly one group, and no assertion sits outside a guard. With no
-argument every group runs in file order, which is what the gate does: **until F2
-wires the impact map into `config.sh`, `scripts/harness/verify` still runs the
-whole suite for every change.** Naming groups runs only those, in file order
-whatever the order of the arguments; an unknown group, or an empty one, exits 2
-with a message and runs nothing. The shared helpers at the top always load, and
-so does the selector's fixture block, which `trusted` and `reuse` read too.
+argument every group runs in file order, which is what the gate does after
+parsing every shell file: **until F2 wires the impact map into `config.sh`,
+`scripts/harness/verify` still runs the whole suite for every change.** Naming
+groups runs only those, in file order whatever the order of the arguments; a
+name must match exactly, `--list` takes no other argument, and an unknown,
+malformed or empty one exits 2 with a message and runs nothing. The shared
+helpers at the top always load, and so does the selector's fixture block, which
+`trusted` and `reuse` read too.
 
 `test/run.sh --list` prints, in file order: `gate`, `stamp`, `lifecycle`,
 `contract`, `run`, `records`, `clock`, `floor`, `hook`, `selector`, `trusted`,

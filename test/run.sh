@@ -197,21 +197,29 @@ for arg in "$@"; do
       printf 'groups: %s\n' "$SUITE_GROUPS" >&2
       exit 2 ;;
     *)
-      case " $SUITE_GROUPS " in
-        *" $arg "*)
-          case "$SELECTED" in
-            *" $arg "*) ;;
-            *) SELECTED="$SELECTED $arg " ;;
-          esac ;;
-        *)
-          printf 'norma test suite: unknown group %s\n' "$arg" >&2
-          printf 'groups: %s\n' "$SUITE_GROUPS" >&2
-          exit 2 ;;
+      # Exact name only: a padded-substring test would accept "gate stamp" as
+      # one argument, because the two names are adjacent in the padded list.
+      valid=0
+      for cand in $SUITE_GROUPS; do
+        if [ "$cand" = "$arg" ]; then valid=1; break; fi
+      done
+      if [ "$valid" -eq 0 ]; then
+        printf 'norma test suite: unknown group %s\n' "$arg" >&2
+        printf 'groups: %s\n' "$SUITE_GROUPS" >&2
+        exit 2
+      fi
+      case "$SELECTED" in
+        *" $arg "*) ;;
+        *) SELECTED="$SELECTED $arg " ;;
       esac ;;
   esac
 done
 
 if [ "$list_only" -eq 1 ]; then
+  if [ "$#" -ne 1 ]; then
+    printf 'norma test suite: --list takes no other argument\n' >&2
+    exit 2
+  fi
   printf '%s\n' $SUITE_GROUPS
   exit 0
 fi
@@ -6658,17 +6666,34 @@ guarded=$(sed -n 's/^if want \([a-z][a-z]*\); then$/\1/p' "$SUITE" | sort -u)
 listed=$(printf '%s\n' $LIST | sort -u)
 assert_eq "the guards name exactly the groups --list prints" "$guarded" "$listed"
 
-unbalanced=$(awk '
-  /^if want [a-z][a-z]*; then$/ { if (++depth > 1) print NR; next }
-  /^fi # want [a-z][a-z]*$/     { if (--depth < 0) print NR; next }
-  END { if (depth != 0) print "end:" depth }
+balanced=$(awk '
+  /^if want [a-z][a-z]*; then$/ {
+    name = $0; sub(/^if want /, "", name); sub(/; then$/, "", name)
+    stack[++depth] = name; next
+  }
+  /^fi # want [a-z][a-z]*$/ {
+    name = $0; sub(/^fi # want /, "", name)
+    if (depth == 0) print NR ": closes " name " with nothing open"
+    else if (stack[depth] != name) print NR ": closes " stack[depth] " as " name
+    depth--; next
+  }
+  END { if (depth != 0) print "end: " depth " guards left open" }
 ' "$SUITE")
-assert_eq "every guard opens once and closes once, in order" "$unbalanced" ""
+assert_eq "every guard opens and closes once, under its own name" "$balanced" ""
 
+# Assertions can follow `;`, `&&`, `||`, `(` and `)` (a case arm), or come after
+# `then`/`else`. The scan starts at the first guard, so the preamble's own
+# `ok`/`no` definitions are not counted.
 outside=$(awk '
-  /^if want [a-z][a-z]*; then$/ { depth++; next }
+  /^if want [a-z][a-z]*; then$/ { depth++; started = 1; next }
   /^fi # want [a-z][a-z]*$/     { depth--; next }
-  depth == 0 && /^[[:space:]]*(assert_eq|assert_has|assert_no|assert_file|assert_nofile|ok|no)[[:space:]]/ { print NR ": " $0 }
+  {
+    if (!started || depth != 0) next
+    if ($0 ~ /^[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+        $0 ~ /(&&|\|\||[;&|()])[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+        $0 ~ /(then|else)[[:space:]]+(assert_[a-z_]*|ok|no)[[:space:]]/)
+      print NR ": " $0
+  }
 ' "$SUITE")
 assert_eq "no assertion sits outside a group" "$outside" ""
 fi # want partition
