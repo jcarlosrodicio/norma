@@ -23,8 +23,15 @@ HARNESS_LAND_FIXED_PATHS=all
 # lasts, a change to bin/ or core/ wants a hand check under dash (dash -n, and the
 # parts of the suite that run there). An interim step towards mode B
 # (docs/proposals/0.30.0-evidence-based-integration.md), whose protections (#57,
-# #59) are not built yet.
+# #59) are not built yet. It took two things with it: master is no longer
+# re-verified after a merge - CI ran on the push to master - and nothing runs on
+# a clean runner any more, outside the local $HOME, tools and config.
 HARNESS_LAND_NO_CI="**"
+
+# With CI off the hook is the only gate that binds, so a change that weakens it is
+# the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over. The owner's
+# call, 2026-12-10; interim until mode B.
+HARNESS_LAND_OWNER_PATHS=".githooks/**"
 
 # Review tiers (0.29.0): land sets the minimum review tier from the paths, and
 # derives the round count from the norma/review statuses. The owner's call,
