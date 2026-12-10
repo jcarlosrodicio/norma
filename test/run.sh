@@ -1942,7 +1942,7 @@ merge_repo() {
   echo 'b' > src/b.ts
   git add src/b.ts && git -c core.hooksPath=/dev/null commit -qm branch
   git switch -q master
-  printf '%s\n' "$POLICY_CFG" > scripts/harness/config.sh
+  printf '%s\n' "${1:-$POLICY_CFG}" > scripts/harness/config.sh
   git add scripts/harness/config.sh && git -c core.hooksPath=/dev/null commit -qm policy
   M1=$(git rev-parse HEAD)
   git config core.hooksPath .githooks
@@ -2038,6 +2038,89 @@ mv .harness/stamp.new .harness/stamp
 commit -m merge
 assert_eq "a merge with no default branch still judges the base by ancestry" "$RC" 1
 assert_has "naming the base it does not contain" "$OUT" "which this branch no longer contains"
+done_repo
+
+# A stamp taken during a merge names the authority the merge brings in, and that
+# commit is not an ancestor of HEAD until the merge commit exists: reuse read the
+# ancestry rule literally and refused the gate's own evidence. The authority's
+# config here declares inert paths and answers the selection, so reuse has
+# everything it needs but the base.
+MERGE_REUSE_CFG='HARNESS_CODE_PATHS="src spec"
+HARNESS_REUSE_INERT_PATHS="docs/**"
+harness_select() { echo unit; }
+harness_gates() { echo "STUB gates"; }
+harness_test_selected() { echo "STUB selected: $*"; }
+harness_test_all() { echo "STUB all"; }'
+
+merge_repo "$MERGE_REUSE_CFG"
+git merge -q --no-commit --no-edit origin/master
+gate unit
+assert_eq "a selection during a merge verifies" "$RC" 0
+assert_eq "against the authority the merge brings in" "$(stamp_field base)" "$M1"
+mkdir -p docs && echo 'note' > docs/note.md
+gate --reuse
+assert_eq "and reuse accepts that base while the merge is in progress" "$RC" 0
+assert_eq "publishing the same base it judged" "$(stamp_field base)" "$M1"
+assert_eq "as a reuse" "$(stamp_field mode)" "reused"
+done_repo
+
+# The pre-merge base is the other half of that rule, and it stays refused: it is
+# the policy this merge replaces, and being an ancestor of HEAD is exactly what it
+# is.
+merge_repo "$MERGE_REUSE_CFG"
+git merge -q --no-commit --no-edit origin/master
+mv .git/MERGE_HEAD .git/MERGE_HEAD.hidden
+gate unit
+mv .git/MERGE_HEAD.hidden .git/MERGE_HEAD
+assert_eq "the stamp names the pre-merge authority" "$(stamp_field base)" "$M0"
+mkdir -p docs && echo 'note' > docs/note.md
+gate --reuse
+assert_eq "reuse still refuses a base the merge replaces" "$RC" 2
+assert_has "saying the base moved" "$OUT" "the base moved"
+done_repo
+
+# A `base=-` stamp is the one run that can write it: a merge whose two histories
+# share no ancestor. With no merge in progress and a default branch that could have
+# named a base, no run writes one - and the hook skipped ancestry for a dash, so a
+# hand-planted MERGE_HEAD left a stamp behind that it accepted.
+new_repo; with_gate; gate_committed
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+printf '.harness/\n' > .gitignore
+git add .gitignore .githooks && git -c core.hooksPath=/dev/null commit -qm ignore
+git update-ref refs/remotes/origin/master master
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+git config core.hooksPath .githooks
+git switch -qc feature
+mkdir -p docs && echo 'note' > docs/note.md
+git add docs
+# Two heads in MERGE_HEAD: no authority can be named, so the run names no base.
+printf '%s\n%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD)" > .git/MERGE_HEAD
+gate --docs-only
+assert_eq "an undecidable merge authority still verifies" "$RC" 0
+assert_eq "and its stamp names no base" "$(stamp_field base)" "-"
+rm .git/MERGE_HEAD
+commit -m docs
+assert_eq "the hook refuses that stamp once the merge is gone" "$RC" 1
+assert_has "naming why a dash cannot vouch for anything here" "$OUT" "names no base"
+assert_has "and the verification to run instead" "$OUT" "scripts/harness/verify --docs-only"
+done_repo
+
+# A checkout that knows no default branch keeps accepting it: there nothing could
+# have named a base, so the dash is the honest answer rather than a leftover.
+new_repo; with_gate; gate_committed
+git branch -m trunk
+mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+git config core.hooksPath .githooks
+printf '.harness/\n' > .gitignore
+git add .gitignore && git -c core.hooksPath=/dev/null commit -qm ignore
+git switch -qc feature
+mkdir -p docs && echo 'note' > docs/note.md
+gate unit
+assert_eq "with no default branch the base is a dash" "$(stamp_field base)" "-"
+git add docs && commit -m docs
+assert_eq "and the hook accepts it there" "$RC" 0
 done_repo
 
 # ------------------------------------------------ the project's selector (P2) ----

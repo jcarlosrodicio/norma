@@ -1116,8 +1116,19 @@ if [ "$1" = "--reuse" ]; then
     || reuse_refused "the verification on record was made on '$rj_branch', and this is '$(current_branch)'."
   [ "$rj_base" != - ] \
     || reuse_refused "the verification on record has no base: it was made with no authority commit, so no trusted policy covers it."
-  git merge-base --is-ancestor "$rj_base" HEAD 2>/dev/null \
-    || reuse_refused "the verification on record was made against $rj_base, which this branch does not contain (or git could not tell)."
+  # A merge in progress is the one case where the base need not be in HEAD's
+  # history: the stamp was taken against the authority the merge brings in, and
+  # that commit does not become an ancestor of HEAD until the merge commit exists.
+  # Asking either history is the same question the hook asks, and the base-moved
+  # rule below still refuses the one this merge replaces - which is an ancestor of
+  # HEAD, and exactly why ancestry alone cannot be the test.
+  if git merge-base --is-ancestor "$rj_base" HEAD 2>/dev/null; then
+    :
+  else
+    rj_mh=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || rj_mh=""
+    [ -n "$rj_mh" ] && [ -f "$rj_mh" ] && git merge-base --is-ancestor "$rj_base" MERGE_HEAD 2>/dev/null \
+      || reuse_refused "the verification on record was made against $rj_base, which this branch does not contain (or git could not tell)."
+  fi
   [ "$rj_base" = "$VERIFY_AUTH" ] \
     || reuse_refused "the base moved: the verification on record was made against $(printf '%.7s' "$rj_base"), and the authority commit is now $(printf '%.7s' "$VERIFY_AUTH") - the default branch came in, and its policy with it."
   [ "$rj_tree" != "$VERIFY_T0" ] \

@@ -142,6 +142,7 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   case $S_MODE in
     full) HINT="scripts/harness/verify --full" ;;
     changed) HINT="scripts/harness/verify --changed" ;;
+    docs-only) HINT="scripts/harness/verify --docs-only" ;;
     selected)
       HINT="scripts/harness/verify$(printf '%s\n' "$STAMP_TEXT" | sed -n 's/^target=/ /p' | tr -d '\n')"
       [ "$HINT" != scripts/harness/verify ] || HINT="scripts/harness/verify <the tests that touch this task>" ;;
@@ -157,14 +158,13 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   # Rule 2b below compares the stamp's base with that authority exactly, which is
   # stronger than ancestry, so the ancestry rule stands aside while a merge is
   # committed - and only while there is an authority to compare against: a checkout
-  # that knows no default branch keeps the rule it had.
+  # that knows no default branch keeps the rule it had. The authority is read either
+  # way: rule 2c needs it to tell a stamp no run here could have written from the one
+  # only a default branch can explain.
   MERGING=""
-  MA=""
+  MA=$(authority_base 2>/dev/null) || MA=""
   MA_FILE=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || MA_FILE=""
-  if [ -n "$MA_FILE" ] && [ -f "$MA_FILE" ]; then
-    MERGING=yes
-    MA=$(authority_base 2>/dev/null) || MA=""
-  fi
+  if [ -n "$MA_FILE" ] && [ -f "$MA_FILE" ]; then MERGING=yes; fi
   if [ "$S_BASE" != - ] && { [ -z "$MERGING" ] || [ -z "$MA" ]; }; then
     set +e
     git merge-base --is-ancestor "$S_BASE" HEAD 2>/dev/null
@@ -196,6 +196,20 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
   it. Verify again: this merge brings in $(printf '%.7s' "$MA")'s policy.
   $HINT" ;;
     esac
+  fi
+
+  # 2c. a dash, once the merge that could have justified it is gone. Rule 2b accepts
+  # `base=-` for a merge whose two histories share no ancestor, and that is the only
+  # run that writes one. With no merge in progress, a default branch that could have
+  # named a base means the stamp was made somewhere this checkout no longer sees - a
+  # MERGE_HEAD planted by hand and then removed, say - and a dash vouches for no
+  # policy at all. A checkout that knows no default branch has nothing to name, so the
+  # dash stays the honest answer there.
+  if [ -z "$MERGING" ] && [ "$S_BASE" = - ] && [ -n "$MA" ]; then
+    fail "The last verification names no base, and this checkout has a default branch to name one against.
+  Only a merge whose policy cannot be decided writes a stamp with no base, and no
+  merge is in progress: such a stamp vouches for no policy here. Verify again:
+  $HINT"
   fi
 
   # 3. verified content only. C is the tree about to be committed - under

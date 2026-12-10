@@ -527,8 +527,10 @@ turns a wrong target into a silent pass - `cargo test <filter>` does, and the
 profiles say so. A selector should end in `FULL unknown:<path>` for anything it
 does not recognise: norma enforces the triggers it can know and the shape of the
 answer, not the mapping. Local and CI runs can differ in their base (a stale local
-origin only widens the set) and in untracked files (CI has none); both are
-recorded.
+origin only widens the change set) and in untracked files (CI has none); both are
+recorded. The widening is about the change set, not the policy: a stale origin also
+makes the authority commit older, and with it the policy applied. Fetch before
+verifying a merge.
 
 **A change that weakens what "full" means.** Running `--full` proves a change
 passes **its own** full suite. A change to `harness_gates`, `harness_test_all`,
@@ -579,9 +581,12 @@ starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorde
   evidence tree must still be in the repository's objects: `git gc` removes
   unreachable trees.
 - **Same branch, same base.** The stamp's `branch` is the current branch. Its
-  `base` is not `-`, is an ancestor of `HEAD`, and **is the authority commit now**.
-  The authority's `config.sh` is the policy, so an unchanged base is an unchanged
-  policy; a merge or a rebase onto the default branch moves it and refuses.
+  `base` is not `-`, is an ancestor of `HEAD` - or, while a merge is in progress,
+  of `MERGE_HEAD`, because the authority the merge brings in is in neither `HEAD`
+  nor this branch until the merge commit exists - and **is the authority commit
+  now**. The authority's `config.sh` is the policy, so an unchanged base is an
+  unchanged policy; a merge or a rebase onto the default branch moves it and
+  refuses.
 - **Trust.** The inert list is read only from the authority's `config.sh`, in the
   trusted read's shell - never from the working tree, which can neither declare
   nor widen it. With no authority commit, or after a trust error, there is no
@@ -678,7 +683,10 @@ depends on which stamp there is:
 same `git symbolic-ref -q --short HEAD` the gate uses, `HEAD` when detached, so the
 two cannot disagree. Its `base`, when not `-`, must be an ancestor of `HEAD`: a
 stamp made on another branch, or against a history this branch no longer
-contains, vouches for nothing here. The 0.28.0 hook recorded the branch and never
+contains, vouches for nothing here. A `base` of `-` is accepted only where the
+checkout knows no default branch: with one, every run names a base, so a dash means
+the stamp was written elsewhere - a `MERGE_HEAD` planted by hand and removed again -
+and it vouches for no policy. The 0.28.0 hook recorded the branch and never
 read it; these are new refusals, and the one they cost in practice is verifying on
 `master` and then `git switch -c`, which is the order the loop already forbids.
 
@@ -695,6 +703,15 @@ is refused. A checkout that knows no default branch has no authority to compare
 against, so the ancestry rule above still applies there. A merge that brings in no
 newer policy has both bases equal, so nothing changes for it, and no other commit
 is affected: the rule is only read while `MERGE_HEAD` exists.
+
+**Which merges this reaches.** Only the ones git completes with `git commit`: a
+merge whose conflicts were resolved, or one started with `--no-commit`. A merge that
+completes without conflict - plain `git merge`, `git pull` - commits without running
+`pre-commit` at all; git runs `pre-merge-commit` for it, which norma does not
+install. Such a merge is not judged by the rule above, and the stamp that was in
+place still describes the policy of the branch rather than the one the merge brings
+in. That is a known limitation, tracked in a follow-up issue, and installing the
+other hook is what would close it.
 
 **The content rule - verified content only.** C is `git write-tree` in the hook:
 the tree about to be committed (under `git commit -a` or `commit <paths>` git

@@ -370,6 +370,10 @@ The local and the CI run can differ: the local origin may be stale, which only
 widens the set, and CI has no untracked files. Both runs record their `base` and
 `tree`, so a difference can be told from a defect.
 
+That widening is about the change set, not the policy: a stale origin also makes
+the authority commit older, and the policy applied is the one at that commit. Fetch
+before verifying a merge, so the merge brings in the policy it will be judged by.
+
 ## Every refusal, and why it exists
 
 ### The gate
@@ -388,7 +392,7 @@ widens the set, and CI has no untracked files. Both runs record their `base` and
 | *(new in 0.29.0)* `--files` with no authority commit | 2 | There is no change set without a base. Fetch the default branch; if it has another name, `git remote set-head origin <name>`. |
 | *(new in 0.29.0)* `--reuse` with no authority commit, after a trust error, or with no `HARNESS_REUSE_INERT_PATHS` in the default branch's `config.sh` | 2 | The inert list lowers the bar, so only the default branch may declare it; a change that declares or widens its own changes nothing. Empty is the default: reuse is off until the project adopts it. |
 | *(new in 0.29.0)* `--reuse` with no stamp on record, or only a 0.28.0 one | 2 | A run that starts removes the stamp and a failed one leaves none, so there is no evidence to reuse; a 0.28.0 stamp names no tree. |
-| *(new in 0.29.0)* `--reuse` whose evidence does not hold: a stamp a gate did not write, or whose `evidence` is not its own tree; a `docs-only` stamp; another branch; a base that is `-`, not in `HEAD`'s history, or not the authority commit now; an evidence tree git no longer has; no difference since it, or the stamp already naming this tree; a changed path that is not in the list, or is code, the harness, the hook, `config.sh`, a full trigger or named like a test, whatever the list says; a selection the selector now asks more of, or asks `FULL` of; a named selection with no selector enabled | 2 | Each is a way the tests on record would vouch for something they never covered. The refusal names the cause - every offending path - and prints the ordinary verification to run instead. The stamp is left as it was: it is still a true claim about its own tree. |
+| *(new in 0.29.0)* `--reuse` whose evidence does not hold: a stamp a gate did not write, or whose `evidence` is not its own tree; a `docs-only` stamp; another branch; a base that is `-`, in neither `HEAD`'s history nor - while a merge is in progress - `MERGE_HEAD`'s, or not the authority commit now; an evidence tree git no longer has; no difference since it, or the stamp already naming this tree; a changed path that is not in the list, or is code, the harness, the hook, `config.sh`, a full trigger or named like a test, whatever the list says; a selection the selector now asks more of, or asks `FULL` of; a named selection with no selector enabled | 2 | Each is a way the tests on record would vouch for something they never covered. The refusal names the cause - every offending path - and prints the ordinary verification to run instead. The stamp is left as it was: it is still a true claim about its own tree. |
 | *(new in 0.29.0)* A `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern that cannot be matched | 2 | A trigger list nobody can read would let the run narrow past it. |
 | `config.sh` missing, or missing a contract function or `HARNESS_CODE_PATHS` | 2 | A gate that silently runs nothing is worse than no gate. |
 | Not a git checkout | 2 | The stamp names the tree it verified, and only git can compute one. In 0.28.0 a run with no repository could still stamp. |
@@ -457,7 +461,8 @@ path - is in "Reuse after inert-only changes", in
 | `.harness/stamp` unreadable, not `norma.stamp/2`, a key missing or repeated, or a `tree` that is not a tree | A stamp that cannot say what it verified vouches for nothing. **It never falls back to file times**, even with a 0.28.0 stamp beside it. |
 | *(new in 0.29.0)* The stamp was made on another branch | A stamp vouches for the branch it was made on. The case it costs is verifying on `master` and then `git switch -c` - the order the loop already forbids. |
 | *(new in 0.29.0)* The stamp's base is not an ancestor of `HEAD` | It was verified against a history this branch no longer contains. Not read while a merge whose authority can be computed is being committed - the rule below is stronger there - and a checkout with no default branch keeps it. |
-| *(new in 0.30.0)* A merge is being committed and the stamp's base is not the authority the merge brings in | A merge commit is the one commit that cannot be verified under the policy it introduces: its authority is the newer of the two bases the merge joins, so a stamp made against the pre-merge one is evidence for a policy this commit replaces - and being an ancestor of `HEAD` is exactly what it is. The message names the authority and says to verify again, "this merge brings in `<B>`'s policy". When the two histories share no ancestor only the full-suite run is accepted, with no base - the `FULL merge_undetermined` stamp; a docs-only one is refused, it vouches for no test. A merge bringing in no newer policy has both bases equal and passes. |
+| *(new in 0.30.0)* A merge is being committed and the stamp's base is not the authority the merge brings in | A merge commit is the one commit that cannot be verified under the policy it introduces: its authority is the newer of the two bases the merge joins, so a stamp made against the pre-merge one is evidence for a policy this commit replaces - and being an ancestor of `HEAD` is exactly what it is. The message names the authority and says to verify again, "this merge brings in `<B>`'s policy". When the two histories share no ancestor only the full-suite run is accepted, with no base - the `FULL merge_undetermined` stamp; a docs-only one is refused, it vouches for no test. A merge bringing in no newer policy has both bases equal and passes. This reaches only a merge git completes with `git commit` - see what the hook cannot see, below. |
+| *(new in 0.30.0)* The stamp's base is `-`, no merge is in progress, and the checkout has a default branch | Only a merge whose two histories share no ancestor writes a stamp with no base, so with no merge to explain it the stamp was made somewhere this checkout no longer sees - a `MERGE_HEAD` planted by hand and removed before the commit - and a dash vouches for no policy at all. A checkout that knows no default branch has nothing to name against and keeps accepting it. |
 | The commit holds content that is not in the verified tree | Edited after verifying, staged by hunks into a version nobody verified, or brought in by an amend - new relative to `HEAD`, not to the commit the amend replaces. A moved submodule counts, `ignore = all` notwithstanding. Judged on content, not file times: a `touch` with no change passes. The refusal prints the previous selection, ready to paste. |
 | `docs-only` stamp with a path that needs tests among the committed paths | A docs-only run with something staged judges only what is staged, so code edited before it can sit in its tree, and it vouches for no test at all. *(New in 0.29.0)* The set is the gate's: code, `scripts/harness/**`, `.githooks/**`, and the `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS` lists - read with `sed` from the working tree's `config.sh` and the stamp base's, never sourced. |
 | A git error computing the tree being committed, or comparing it | The comparison is the evidence; without it there is none. |
@@ -470,8 +475,11 @@ unverified, but an intermediate commit of a series can hold a file without the o
 it needs. The pull request's CI verifies the final head.
 
 What the hook cannot see: a commit made with `--no-verify`, the operations that
-run no pre-commit hook (`cherry-pick`, `rebase`, a `merge` without conflict), and
-an amend of a commit that entered either way - it is judged only on what is new
+run no `pre-commit` hook (`cherry-pick`, `rebase`, and a merge that completes
+without conflict - git runs `pre-merge-commit` for that one, and norma installs
+only the other hook, so the merge rule above reaches only merges completed with
+`git commit`, which is a known limitation tracked in a follow-up issue), and an
+amend of a commit that entered either way - it is judged only on what is new
 relative to `HEAD`, so it keeps the unverified content it already had.
 
 ### `install.sh`
