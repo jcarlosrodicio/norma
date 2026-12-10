@@ -198,17 +198,18 @@ if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
     esac
   fi
 
-  # 2c. a dash, once the merge that could have justified it is gone. Rule 2b accepts
-  # `base=-` for a merge whose two histories share no ancestor, and that is the only
-  # run that writes one. With no merge in progress, a default branch that could have
-  # named a base means the stamp was made somewhere this checkout no longer sees - a
-  # MERGE_HEAD planted by hand and then removed, say - and a dash vouches for no
-  # policy at all. A checkout that knows no default branch has nothing to name, so the
-  # dash stays the honest answer there.
+  # 2c. a dash, once both runs that write one are ruled out. Two write `base=-`: a
+  # merge whose two histories share no ancestor, which rule 2b accepts, and a run made
+  # in a checkout that knew no default branch at the time - a `trunk` checkout before
+  # `origin/HEAD` appeared, say. Neither can have happened here if no merge is in
+  # progress and a default branch can be named now: the stamp was made somewhere this
+  # checkout no longer sees - a MERGE_HEAD planted by hand and then removed, say - and
+  # a dash vouches for no policy at all. A checkout that knows no default branch has
+  # nothing to name, so the dash stays the honest answer there.
   if [ -z "$MERGING" ] && [ "$S_BASE" = - ] && [ -n "$MA" ]; then
-    fail "The last verification names no base, and this checkout has a default branch to name one against.
-  Only a merge whose policy cannot be decided writes a stamp with no base, and no
-  merge is in progress: such a stamp vouches for no policy here. Verify again:
+    fail "A stamp with no base was made either during a merge whose policy could not be
+  decided, or before this checkout knew a default branch; neither holds now - verify
+  again.
   $HINT"
   fi
 
