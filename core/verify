@@ -26,6 +26,7 @@ harness: name the tests that touch this task.
   scripts/harness/verify --reuse           # only inert paths changed since the last verification
   scripts/harness/verify --floor           # only report what may lower the bar
   scripts/harness/verify --files           # only print the change set a selector reads
+scripts/harness/verify --explain         # only say what --changed would select, and why
 
 Naming the selection is part of the step: a reviewer must be able to tell
 whether you picked the right subset. A target is a target: it cannot start with
@@ -584,7 +585,7 @@ bad_target() {
 # as it was. There is no --base: the change set is computed against the
 # authority commit, and an argument the agent chooses could narrow it.
 case $1 in
-  --files|--changed|--reuse) [ $# -eq 1 ] || usage ;;
+  --files|--changed|--reuse|--explain) [ $# -eq 1 ] || usage ;;
   --full|--docs-only|--floor) ;;
   -*) usage ;;
   *)
@@ -599,7 +600,7 @@ esac
 # A verification nothing binds to a commit is worth saying out loud, once, and
 # it never changes the verdict: the gate verifies whatever the hook's state.
 case $1 in
-  --floor|--files) ;;
+  --floor|--files|--explain) ;;
   *) check_hook >/dev/null 2>&1 || { echo "harness: the pre-commit hook is not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 || :; } ;;
 esac
 
@@ -653,6 +654,7 @@ if [ -n "$VERIFY_AUTH" ]; then
         printf "full=%s\n" "$(printf "%s " ${HARNESS_FULL_PATHS-})"
         printf "select=%s\n" "$(printf "%s " ${HARNESS_SELECT_PATHS-})"
         printf "inert=%s\n" "$(printf "%s " ${HARNESS_REUSE_INERT_PATHS-})"
+        printf "map=%s\n" "${HARNESS_IMPACT_MAP-impact.map}"
         case $(command -v harness_select 2>/dev/null || :) in
           harness_select) echo selector=yes ;;
           *) echo selector=no ;;
@@ -696,6 +698,26 @@ case $VERIFY_TRUST in
   error) VERIFY_ENABLED=unknown ;;
   *) VERIFY_ENABLED=no ;;
 esac
+
+# The impact map (D1, D2): a project with no harness_select of its own whose
+# default branch holds the map - impact.map at the root, or where the authority's
+# HARNESS_IMPACT_MAP says - gets its selection from it, through the same contract
+# a harness_select answers. Only the authority's word enables it, as for any
+# selector. With no map there, nothing changes. The map is then a relevant path
+# too: a change to it is never documentation, and what it touches is selected.
+VERIFY_MAP=""
+if [ "$VERIFY_TRUST" = authority ] && [ "$(trusted selector)" = no ]; then
+  vt_map=$(trusted map)
+  case $vt_map in
+    ''|/*|*[!A-Za-z0-9._/-]*) ;;
+    *)
+      if [ "$(git cat-file -t "$VERIFY_AUTH:$vt_map" 2>/dev/null)" = blob ]; then
+        VERIFY_MAP=$vt_map
+        VERIFY_ENABLED=yes
+        VERIFY_CODE_PATHS="$VERIFY_CODE_PATHS $VERIFY_MAP"
+      fi ;;
+  esac
+fi
 
 # The paths whose change leaves a verification standing (--reuse). A longer list
 # lowers the bar, so it is the authority's alone: never the working tree's, and
@@ -982,6 +1004,14 @@ undetermined_refused() {
 # question for the selector.
 case $1 in
   --floor) ;;
+  --explain)
+    [ -z "$VERIFY_UNDETERMINED" ] || undetermined_refused --explain
+    if [ -z "$VERIFY_AUTH" ]; then
+      echo "harness: --explain - no authority commit: no default branch (origin/HEAD, origin/main," >&2
+      echo "  origin/master, main, master) shares history with HEAD, so there is no change set to" >&2
+      echo "  explain. Fetch the default branch; if it has another name: git remote set-head origin <name>." >&2
+      exit 2
+    fi ;;
   --files)
     [ -z "$VERIFY_UNDETERMINED" ] || undetermined_refused --files
     if [ -z "$VERIFY_AUTH" ]; then
@@ -1001,7 +1031,8 @@ case $1 in
     fi
     if [ "$VERIFY_ENABLED" = no ]; then
       echo "harness: --changed needs a selector, and none is enabled: define harness_select in" >&2
-      echo "  scripts/harness/config.sh. It takes effect once it is on the default branch - a change" >&2
+      echo "  scripts/harness/config.sh, or commit an impact.map (its format is in this script). Either" >&2
+      echo "  takes effect once it is on the default branch - a change" >&2
       echo "  cannot switch on what narrows its own run. Meanwhile name the tests:" >&2
       echo "  scripts/harness/verify <test target>..." >&2
       exit 2
@@ -1052,7 +1083,7 @@ esac
 # failed: no stamp, and the reason recorded.
 case $1 in
   --floor) ;;
-  --files) arm_cleanup; tree_of_worktree || identity_failed; VERIFY_T0=$VERIFY_TREE ;;
+  --files|--explain) arm_cleanup; tree_of_worktree || identity_failed; VERIFY_T0=$VERIFY_TREE ;;
   --full) measure_t0 full --full ;;
   --docs-only) measure_t0 docs-only docs-only ;;
   --changed) measure_t0 changed --changed ;;
@@ -1219,7 +1250,7 @@ if [ -n "$VERIFY_UNDETERMINED" ]; then
   # out to be, and only the full suite is. Recorded with its reason, like any other
   # selection that cannot be trusted.
   VERIFY_TRIGGER=merge_undetermined
-elif [ "$1" = "--changed" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; } \
+elif [ "$1" = "--changed" ] || [ "$1" = "--explain" ] || { [ "$VERIFY_ENABLED" != no ] && [ -n "$VERIFY_AUTH" ] && case $1 in -*) false ;; *) true ;; esac; } \
   || { [ "$1" = "--reuse" ] && [ "$VERIFY_EV_OF" != full ]; }; then
   VERIFY_SELECTING=yes
   patterns_readable
@@ -1250,7 +1281,7 @@ fi
 readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
   VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING \
   VERIFY_INERT VERIFY_EV_TEXT VERIFY_EV_OF VERIFY_EV_EVIDENCE VERIFY_EV_SELECTION VERIFY_EV_TARGETS VERIFY_EV_DELTA \
-  VERIFY_EV_HINT VERIFY_UNDETERMINED
+  VERIFY_EV_HINT VERIFY_UNDETERMINED VERIFY_MAP
 
 # Sourced with the policy lists unset: a value the caller exported is not the
 # project's, and would read differently here and in the hook.
@@ -1328,13 +1359,156 @@ begin() {
 }
 
 
+# The declarative selector: the impact map, read on both sides - the authority's
+# (base) and this tree's (head) - and asked about every relevant path of the
+# change. Three kinds of line, `#` to the end of a line a comment:
+#
+#   uc    <id> <target>...     a use case and the targets that prove it
+#   path  <glob> <id>...       a changed path matching <glob> selects those use cases
+#   path  <glob> FULL          ... or the full suite
+#   path  <glob> NONE          ... or reaches no use case, and runs the floor
+#   floor <target>...          what a NONE path runs
+#
+# A glob reads as HARNESS_FULL_PATHS does - `**` any depth, `*` and `?` within a
+# directory - matched case-sensitively against the whole path. The selection is the
+# union of what each side selects, so the head can only add to the base:
+#
+#   - a relevant path no rule classifies is `FULL unmapped:<path>`; a head rule
+#     naming use cases classifies a new path, a head NONE never does - only the
+#     base can declare that code reaches no use case;
+#   - a NONE path runs the floor, and with no floor in the base it is
+#     `FULL floor:<path>`;
+#   - a map that cannot be read whole - an unknown kind, a use case undefined on
+#     its side or defined twice, a uc or floor with no target, a glob holding
+#     `[`, `]`, `\` or `^` - is `FULL invalid_map:<side>:<line>`;
+#   - a change to the map itself selects what its touched lines name, on the side
+#     that holds them, and a touched FULL or NONE rule is `FULL impact_map:<line>`.
+#
+# Prints the answer a harness_select gives - targets, or one `FULL <reason>` - or,
+# with `explain`, why each path selects what it does, then that answer.
+IMPACT_AWK='
+function bad(why) { if (full == "") full = why }
+function glob_re(g,   i, n, c, r) {
+  r = ""
+  n = length(g)
+  for (i = 1; i <= n; i++) {
+    c = substr(g, i, 1)
+    if (c == "*" && substr(g, i + 1, 2) == "*/") { r = r "(.*/)?"; i += 2 }
+    else if (c == "*" && substr(g, i + 1, 1) == "*") { r = r ".*"; i++ }
+    else if (c == "*") r = r "[^/]*"
+    else if (c == "?") r = r "[^/]"
+    else if (index(".+(){}|$", c)) r = r "[" c "]"
+    else r = r c
+  }
+  return "^" r "$"
+}
+function addt(list,   n, k, t) {
+  n = split(list, t, " ")
+  for (k = 1; k <= n; k++) if (!(t[k] in sel)) { sel[t[k]] = 1; order[++ns] = t[k] }
+}
+function say(text) { if (mode == "explain") print "  " text }
+BEGIN { mode = ENVIRON["VERIFY_IM_MODE"]; mapf = ENVIRON["VERIFY_IM_MAP"]; side_name["A"] = "base"; side_name["W"] = "head" }
+{
+  s = substr($0, 1, 1)
+  line = substr($0, 3)
+  where = side_name[s] ":" (++ln[s])
+  sub(/#.*/, "", line)
+  nf = split(line, f, " ")
+  if (nf == 0) next
+  norm = f[1]
+  for (k = 2; k <= nf; k++) norm = norm " " f[k]
+  LINE[s, norm] = 1
+  LN[s, ++nl[s]] = norm
+  LW[s, nl[s]] = where
+  rest = ""
+  for (k = 3; k <= nf; k++) rest = rest " " f[k]
+  rest = substr(rest, 2)
+  if (f[1] == "uc") {
+    if (nf < 3 || f[2] !~ /^[a-z0-9._\/-]+$/ || ((s, f[2]) in T) || rest ~ /(^| )(-|FULL( |$))/) { bad("invalid_map:" where); next }
+    T[s, f[2]] = rest
+  } else if (f[1] == "path") {
+    if (nf < 3 || index(f[2], "[") || index(f[2], "]") || index(f[2], "\\") || index(f[2], "^") || ((rest ~ /(^| )(FULL|NONE)( |$)/) && nf != 3)) { bad("invalid_map:" where); next }
+    r = ++nr[s]
+    RG[s, r] = f[2]; RR[s, r] = glob_re(f[2]); RI[s, r] = rest; RW[s, r] = where
+  } else if (f[1] == "floor") {
+    if (nf < 2 || (s in FL) || line ~ /(^| )(-|FULL( |$))/) { bad("invalid_map:" where); next }
+    FL[s] = substr(norm, 7)
+  } else bad("invalid_map:" where)
+}
+END {
+  for (si = 1; si <= 2; si++) {
+    s = si == 1 ? "A" : "W"
+    for (r = 1; r <= nr[s]; r++) {
+      if (RI[s, r] == "FULL" || RI[s, r] == "NONE") continue
+      n = split(RI[s, r], u, " ")
+      for (k = 1; k <= n; k++) if (!((s, u[k]) in T)) bad("invalid_map:" RW[s, r])
+    }
+  }
+  if (full != "") { say("the map cannot be read: " full); if (mode != "explain") print "FULL " full; exit 0 }
+  np = split(ENVIRON["VERIFY_IM_NAMES"], P, "\n")
+  for (i = 1; i <= np; i++) {
+    p = P[i]
+    if (p == "") continue
+    if (p == mapf) {
+      for (si = 1; si <= 2; si++) {
+        s = si == 1 ? "A" : "W"; o = si == 1 ? "W" : "A"
+        for (k = 1; k <= nl[s]; k++) {
+          if ((o, LN[s, k]) in LINE) continue
+          n = split(LN[s, k], f, " ")
+          got = ""
+          if (f[1] == "uc") { addt(T[s, f[2]]); got = " " f[2] }
+          else if (f[1] == "floor") { addt(FL[s]); got = " the floor" }
+          else if (f[3] == "FULL" || f[3] == "NONE") { bad("impact_map:" LW[s, k]); got = " FULL" }
+          else { for (m = 3; m <= n; m++) { addt(T[s, f[m]]); got = got " " f[m] } }
+          say(p ": " LW[s, k] " touched (" LN[s, k] ") ->" got)
+        }
+      }
+      continue
+    }
+    got = ""; none = 0; fullhit = ""
+    for (si = 1; si <= 2; si++) {
+      s = si == 1 ? "A" : "W"
+      for (r = 1; r <= nr[s]; r++) {
+        if (p !~ RR[s, r]) continue
+        if (RI[s, r] == "FULL") { fullhit = "full:" RG[s, r]; continue }
+        if (RI[s, r] == "NONE") { if (s == "A") none = 1; continue }
+        n = split(RI[s, r], u, " ")
+        for (k = 1; k <= n; k++) { addt(T[s, u[k]]); got = got " " side_name[s] ":" u[k] }
+      }
+    }
+    # A base NONE always runs the base floor: a head rule adds to it, never replaces it.
+    if (fullhit != "") { bad(fullhit); say(p ": FULL " fullhit) }
+    else {
+      if (got != "") say(p ":" got)
+      if (none && !("A" in FL)) { bad("floor:" p); say(p ": NONE in the base, which has no floor -> FULL floor:" p) }
+      else if (none) { addt(FL["A"]); addt(FL["W"]); say(p ": NONE in the base -> the floor") }
+      if (got == "" && !none) { bad("unmapped:" p); say(p ": no rule of the base classifies it -> FULL unmapped:" p) }
+    }
+  }
+  if (mode == "explain") exit 0
+  if (full != "") { print "FULL " full; exit 0 }
+  for (k = 1; k <= ns; k++) print order[k]
+}'
+impact_select() {
+  is_names=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || return 1
+  is_names=$(printf '%s\n' "$is_names" | code_names) || return 1
+  is_base=$(git show "$VERIFY_AUTH:$VERIFY_MAP") || return 1
+  {
+    printf '%s\n' "$is_base" | sed 's/^/A /'
+    if [ -f "$ROOT/$VERIFY_MAP" ]; then sed 's/^/W /' "$ROOT/$VERIFY_MAP"; fi
+  } | VERIFY_IM_NAMES=$is_names VERIFY_IM_MAP=$VERIFY_MAP VERIFY_IM_MODE=$1 awk "$IMPACT_AWK"
+}
+
 # Asks the selector, when the verdict above left it the question. Sets
 # VERIFY_FULL to a reason, or VERIFY_COMPUTED to the targets, one per line.
 run_selector() {
+  # The map's answer goes through the same checks as a harness_select's.
+  if [ -n "$VERIFY_MAP" ]; then
+    rs_out=$(impact_select select) || { VERIFY_FULL=selector_failed; return 0; }
   # Enabled by the authority, gone from the working tree without touching
   # config.sh: defined in a file HARNESS_SELECT_PATHS should have listed.
-  if [ "$VERIFY_HAS_SELECTOR" != yes ]; then VERIFY_FULL=selector_missing; return 0; fi
-  if rs_out=$(printf '%s\n' "$VERIFY_CS" | harness_select); then :; else
+  elif [ "$VERIFY_HAS_SELECTOR" != yes ]; then VERIFY_FULL=selector_missing; return 0
+  elif rs_out=$(printf '%s\n' "$VERIFY_CS" | harness_select); then :; else
     VERIFY_FULL=selector_failed
     return 0
   fi
@@ -1362,6 +1536,37 @@ RS_OUT
   if [ -n "$rs_bad" ]; then VERIFY_FULL=selector_invalid; return 0; fi
   VERIFY_COMPUTED=$rs_out
 }
+
+# What --changed would select for this change, and why: no gates, no tests, no
+# record, and the stamp left as it is.
+explain() {
+  echo "harness: --explain - the change against $(printf '%.7s' "$VERIFY_AUTH"); nothing runs and nothing is recorded"
+  if [ -n "$VERIFY_TRIGGER" ]; then
+    echo "harness: selection: FULL $VERIFY_TRIGGER - a mandatory trigger, before any selector"
+  elif [ "$VERIFY_NEEDS" != tests ]; then
+    echo "harness: selection: docs-only - nothing that needs tests changed"
+  elif [ "$VERIFY_ENABLED" = no ]; then
+    echo "harness: selection: none - no selector is enabled on the default branch, so a named run"
+    echo "  runs what it names and --full the suite"
+  else
+    if [ -n "$VERIFY_MAP" ]; then
+      echo "harness: the impact map, $VERIFY_MAP, base and head:"
+      impact_select explain || echo "  (the map could not be read)"
+    fi
+    VERIFY_FULL=""
+    VERIFY_COMPUTED=""
+    run_selector
+    if [ -n "$VERIFY_FULL" ]; then
+      echo "harness: selection: FULL $VERIFY_FULL"
+    else
+      echo "harness: selection: $(printf '%s\n' "$VERIFY_COMPUTED" | tr '\n' ' ' | sed 's/ $//')"
+    fi
+  fi
+}
+if [ "$1" = "--explain" ]; then
+  explain
+  exit_ok
+fi
 
 # The identity measured again (T1), after the gates, the tests and the floor
 # guard. A different tree means something in the run wrote a non-ignored file,

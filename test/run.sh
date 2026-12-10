@@ -2661,6 +2661,187 @@ gate --full
 assert_eq "--full verifies it" "$RC" 0
 done_repo
 
+# ---- the impact map: a declarative selector (0.30.0, D1/D2) ----
+# The authority (master) holds a map and no harness_select: the map selects.
+IMPACT_BASE='uc pay   spec/pay.test.ts
+uc price spec/price.test.ts spec/p2.test.ts
+path src/pay/**    pay
+path src/shared/** pay price
+path src/kernel/** FULL
+path lib/**        NONE'
+map_repo() {
+  new_repo; with_gate; with_run
+  set_list HARNESS_CODE_PATHS "src spec lib"
+  printf '.harness/\n' > .gitignore
+  printf '%s\n' "${1:-$IMPACT_BASE}" > impact.map
+  mkdir -p src/pay src/shared src/kernel lib
+  echo a > src/pay/a.ts; echo b > src/shared/b.ts; echo k > src/kernel/k.ts; echo l > lib/l.ts
+  git add -A && git -c core.hooksPath=/dev/null commit -qm harness
+  git switch -qc feature
+  with_ctx
+}
+
+map_repo
+echo x >> src/shared/b.ts
+gate --changed
+assert_eq "a map on the default branch enables --changed with no harness_select" "$RC" 0
+assert_has "a shared component selects every use case it belongs to" "$OUT" \
+  "STUB selected: spec/pay.test.ts spec/price.test.ts spec/p2.test.ts"
+assert_eq "recorded as a selection" "$(stamp_field mode)" "changed"
+assert_has "the event counts what the map computed" "$(last_event)" '"computed": 3'
+gate unit
+assert_has "a named run gets the map's targets too" "$OUT" \
+  "STUB selected: unit spec/pay.test.ts spec/price.test.ts spec/p2.test.ts"
+done_repo
+
+map_repo
+echo x >> src/pay/a.ts
+BEFORE=$(cat .harness/run-events.jsonl 2>/dev/null || :)
+gate --explain
+assert_eq "--explain answers" "$RC" 0
+assert_has "it names each path's use cases and the map they come from" "$OUT" "src/pay/a.ts: base:pay head:pay"
+assert_has "and the selection" "$OUT" "selection: spec/pay.test.ts"
+assert_no "it runs nothing" "$OUT" "STUB"
+assert_nofile "and leaves no stamp" .harness/stamp
+assert_eq "nor an event" "$(cat .harness/run-events.jsonl 2>/dev/null || :)" "$BEFORE"
+mkdir -p src/new && echo n > src/new/n.ts
+gate --explain
+assert_has "it says why a path goes full" "$OUT" "src/new/n.ts: no rule of the base classifies it -> FULL unmapped:src/new/n.ts"
+assert_has "and the answer" "$OUT" "selection: FULL unmapped:src/new/n.ts"
+gate --changed
+assert_eq "a code path no rule maps runs the full suite" "$(stamp_field selection)" "FULL unmapped:src/new/n.ts"
+assert_has "the full suite, said" "$OUT" "STUB all"
+done_repo
+
+map_repo
+echo x >> src/kernel/k.ts
+gate --changed
+assert_eq "a FULL rule runs the full suite" "$(stamp_field selection)" "FULL full:src/kernel/**"
+done_repo
+
+# NONE: the base's floor, and with no floor, the full suite. Never an empty run.
+map_repo
+echo x >> lib/l.ts
+gate --changed
+assert_eq "a NONE path with no floor in the base runs the full suite" "$(stamp_field selection)" "FULL floor:lib/l.ts"
+done_repo
+map_repo "$IMPACT_BASE
+floor spec/smoke.test.ts"
+echo x >> lib/l.ts
+gate --changed
+assert_has "with a floor, a NONE path runs the floor" "$OUT" "STUB selected: spec/smoke.test.ts"
+done_repo
+
+# Only the base can say code reaches no use case: a NONE the change adds for its
+# own new code classifies nothing.
+map_repo "$IMPACT_BASE
+floor spec/smoke.test.ts"
+mkdir -p src/new && echo n > src/new/n.ts
+printf 'path src/new/** NONE\n' >> impact.map
+gate --explain
+assert_has "a head NONE does not classify a path the base does not" "$OUT" "FULL unmapped:src/new/n.ts"
+gate --changed
+assert_has "and the change runs the full suite" "$(stamp_field selection)" "FULL "
+done_repo
+
+# A head rule naming use cases for a path the base declares NONE adds them to the
+# base's floor; it never takes the floor away.
+map_repo "$IMPACT_BASE
+floor spec/smoke.test.ts"
+echo x >> lib/l.ts
+printf 'path lib/** pay\n' >> impact.map
+gate --changed
+assert_has "a head rule on a base NONE path keeps the base's floor" "$OUT" "spec/smoke.test.ts"
+assert_has "and adds its own use cases" "$OUT" "spec/pay.test.ts"
+done_repo
+
+# A head rule naming use cases does classify a new component: it raises the bar.
+map_repo
+mkdir -p src/new && echo n > src/new/n.ts
+printf 'path src/new/** price\n' >> impact.map
+gate --changed
+assert_has "a new component the change maps runs its use cases, not the suite" "$OUT" \
+  "STUB selected: spec/price.test.ts spec/p2.test.ts"
+done_repo
+
+# A map the change edits never lowers its own obligations: the base's selection
+# stands whatever the head says.
+map_repo
+echo x >> src/shared/b.ts
+sed 's|^uc price.*|uc price spec/price.test.ts|; s|^path src/shared/\*\*.*|path src/shared/** pay|' \
+  impact.map > impact.new && mv impact.new impact.map
+gate --explain
+assert_has "the head's narrower rule is read" "$OUT" "src/shared/b.ts: base:pay base:price head:pay"
+gate --changed
+assert_has "and the base's targets still run" "$OUT" "spec/p2.test.ts"
+assert_has "with the rest of the selection" "$OUT" "spec/pay.test.ts"
+done_repo
+map_repo
+echo x >> src/shared/b.ts
+printf 'path src/shared/** NONE\nfloor spec/smoke.test.ts\n' > impact.map
+gate --changed
+assert_has "a head that rewrites the map cannot drop the base's rules" "$(stamp_field selection)" "FULL"
+done_repo
+map_repo
+echo x >> src/pay/a.ts
+git rm -q impact.map
+gate --changed
+assert_has "nor delete it" "$(stamp_field selection)" "FULL impact_map:base:"
+done_repo
+
+# A change to the map is not documentation.
+map_repo
+printf 'uc audit spec/audit.test.ts\n' >> impact.map
+gate --docs-only
+assert_eq "--docs-only refuses a change to the map" "$RC" 2
+assert_has "naming it" "$OUT" "impact.map"
+gate --changed
+assert_has "and what its added lines name is selected" "$OUT" "STUB selected: spec/audit.test.ts"
+done_repo
+
+# A map that cannot be read whole selects nothing narrower than the suite.
+map_repo
+echo x >> src/pay/a.ts
+printf 'depends pay price\n' >> impact.map
+gate --changed
+assert_eq "an unknown kind of line in the head is an invalid map" "$(stamp_field selection)" "FULL invalid_map:head:7"
+done_repo
+for IMPACT_BAD in 'uc pay' 'path src/pay/** nobody' 'uc pay spec/x.test.ts' 'floor' 'path src/[ab]/** pay' 'path src/pay/** FULL pay'; do
+  map_repo "$IMPACT_BASE
+$IMPACT_BAD"
+  echo x >> src/pay/a.ts
+  gate --changed
+  assert_eq "an invalid base map runs the full suite: $IMPACT_BAD" "$(stamp_field selection)" "FULL invalid_map:base:7"
+  done_repo
+done
+
+# The map's place is the authority's word.
+map_repo
+git switch -q master
+git mv impact.map deps.map
+set_list HARNESS_IMPACT_MAP deps.map
+git add -A && git -c core.hooksPath=/dev/null commit -qm moved
+git switch -q feature && git reset -q --hard master
+echo x >> src/pay/a.ts
+gate --changed
+assert_has "HARNESS_IMPACT_MAP on the default branch says where the map is" "$OUT" "STUB selected: spec/pay.test.ts"
+done_repo
+
+# A map only the change adds enables nothing: a project without one is as before.
+new_repo; with_gate
+set_list HARNESS_CODE_PATHS "src spec lib"
+printf '.harness/\n' > .gitignore
+git add -A && git -c core.hooksPath=/dev/null commit -qm harness
+git switch -qc feature
+printf '%s\n' "$IMPACT_BASE" > impact.map
+mkdir -p src/pay && echo a > src/pay/a.ts
+gate --changed
+assert_eq "a map the change itself adds enables no selector" "$RC" 2
+assert_has "saying so" "$OUT" "define harness_select"
+gate unit
+assert_has "and a named run runs what it names" "$OUT" "STUB selected: unit"
+done_repo
+
 fi # want selector
 if want trusted; then
 # ---- the trusted read, fail-closed ----
@@ -6703,6 +6884,18 @@ outside=$(awk '
   }
 ' "$SUITE")
 assert_eq "no assertion sits outside a group" "$outside" ""
+# norma's own impact map selects only groups --list prints, and the adapter runs
+# what it selects - or the whole suite for anything named that is not a group.
+map_unknown=$(awk '$1 == "uc" { for (i = 3; i <= NF && $i !~ /^#/; i++) print $i }' "$HOME_DIR/impact.map" \
+  | awk -v list="$(printf '%s ' $LIST)" 'BEGIN { n = split(list, g, " "); for (i = 1; i <= n; i++) ok[g[i]] = 1 } !($0 in ok)')
+assert_eq "every target in impact.map is a group --list prints" "$map_unknown" ""
+ADAPTER=$(cd "$HOME_DIR" && sh -c '. scripts/harness/config.sh; run() { echo "RUN $*"; }
+  harness_test_selected land trusted; harness_test_selected land "what I verified"; harness_test_selected' 2>&1)
+assert_eq "the adapter runs the groups selected, and the suite otherwise" "$ADAPTER" "RUN ./test/run.sh land trusted
+harness: 'what I verified' is not a test group - the whole suite runs
+RUN ./test/run.sh
+RUN ./test/run.sh"
+
 
 # A prefix assignment to a command leaks: under macOS sh (bash 3.2 in sh mode) the
 # variable outlives the call, so the groups after it run their gate under a shell
