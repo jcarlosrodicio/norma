@@ -726,6 +726,7 @@ set +e; wait "$PID"; RC=$?; set -e
 assert_eq "a run killed during its tests fails" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
 assert_nofile "and leaves no stamp" .harness/stamp
 assert_eq "no draft" "$(ls .harness | grep -c 'stamp.draft' || :)" "0"
+assert_nofile "and releases the lock it took" .harness/verify.lock
 rm -rf "$SIG"
 done_repo
 
@@ -774,20 +775,80 @@ git switch -qc p1-demo
 sh scripts/harness/run start p1-demo >/dev/null
 sh scripts/harness/verify slow >/dev/null 2>&1 &
 P1=$!
-sh scripts/harness/verify slow >/dev/null 2>&1 &
-P2=$!
 wait_for "$SIG/started.$P1"
-wait_for "$SIG/started.$P2"
+# One gate run per worktree (#59): the second is refused instead of racing the
+# first on the same stamp, and the refusal says who holds the lock and where.
+gate slow
+assert_eq "a second run in the same worktree is refused" "$RC" 2
+assert_has "naming the holder's pid" "$OUT" "held by pid $P1"
+assert_has "and the lock's path" "$OUT" ".harness/verify.lock"
+assert_eq "leaving the holder's lock intact" "$(cat .harness/verify.lock/pid 2>/dev/null)" "$P1"
+assert_nofile "and starting nothing, so no stamp is removed" .harness/stamp
 : > "$SIG/go"
-set +e; wait "$P1"; RC1=$?; wait "$P2"; RC2=$?; set -e
-assert_eq "two runs at once on the same tree both pass" "$RC1$RC2" "00"
+set +e; wait "$P1"; RC1=$?; set -e
+assert_eq "the run that held the lock passes" "$RC1" 0
 assert_eq "leaving one stamp, naming that tree" "$(stamp_field tree)" "$(git add -A && git write-tree)"
-assert_eq "and both events are recorded" "$(grep -c '"outcome": "pass"' .harness/run-events.jsonl)" "2"
+assert_eq "and one event, because the other never started" \
+  "$(grep -c '"outcome": "pass"' .harness/run-events.jsonl)" "1"
+assert_nofile "and the lock released with it" .harness/verify.lock
 rm -rf "$SIG"
 done_repo
 
-# The tree changes under a slow run while a fast one verifies the new tree: the
-# fast run's stamp is the true one, and the slow run must not touch it.
+# A lock left by a run that was killed outright is recovered, on the rule the
+# sweep uses: `kill -0` answering "No such process", and nothing else.
+new_repo; with_gate
+mkdir -p .harness/verify.lock
+sh -c 'exit 0' &
+DEAD=$!
+wait "$DEAD"
+printf '%s\n' "$DEAD" > .harness/verify.lock/pid
+gate unit
+assert_eq "a lock whose holder is gone is recovered" "$RC" 0
+assert_file "and the run stamps" .harness/stamp
+assert_nofile "taking the lock with it" .harness/verify.lock
+done_repo
+
+# Any other holder is never displaced: a live pid, or a lock with no pid to read.
+new_repo; with_gate
+mkdir -p .harness/verify.lock
+# pid 1 is alive and not ours: kill -0 fails with "not permitted", not "no such
+# process", so it must be left alone.
+printf '1\n' > .harness/verify.lock/pid
+gate unit
+assert_eq "a lock held by a live pid is never taken" "$RC" 2
+assert_has "the refusal names the pid" "$OUT" "held by pid 1"
+assert_has "and the path a human can remove" "$OUT" "/.harness/verify.lock is held by pid 1"
+assert_file "leaving the lock where it is" .harness/verify.lock
+rm -f .harness/verify.lock/pid
+gate unit
+assert_eq "nor is a lock with no pid to read" "$RC" 2
+assert_has "saying so" "$OUT" "holds no pid"
+assert_file "and naming the path" .harness/verify.lock
+done_repo
+
+# Two worktrees keep their runtime state apart, so they never wait on each other.
+new_repo; with_gate; slow_config
+printf '.harness/\n' > .gitignore
+git add -A && git -c core.hooksPath=/dev/null commit -qm worktree-base
+WT=$(mktemp -d)/wt
+git worktree add -q "$WT" -b other HEAD
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+P1=$!
+wait_for "$SIG/started.$P1"
+( cd "$WT" && sh scripts/harness/verify slow >/dev/null 2>&1 ) &
+P2=$!
+wait_for "$SIG/started.$P2"
+assert_file "each worktree has its own lock" "$WT/.harness/verify.lock"
+: > "$SIG/go"
+set +e; wait "$P1"; RC1=$?; wait "$P2"; RC2=$?; set -e
+assert_eq "two worktrees verify at the same time, neither waiting" "$RC1$RC2" "00"
+assert_file "each keeps its own stamp" "$WT/.harness/stamp"
+assert_file "and the first keeps its own" .harness/stamp
+rm -rf "$(dirname "$WT")" "$SIG"
+done_repo
+
+# The tree changes under a slow run. A second run cannot start to verify the new
+# tree - the lock says so - and the first one fails on the tree it did not test.
 new_repo; with_gate; slow_config
 printf '.harness/\n' > .gitignore
 mkdir -p src && echo 'one' > src/a.ts
@@ -796,12 +857,54 @@ PID=$!
 wait_for "$SIG/started.$PID"
 echo 'two' > src/a.ts
 gate fast
-FAST=$(stamp_field tree)
+assert_eq "a run that would verify the new tree cannot start while the old one runs" "$RC" 2
+assert_has "because the first run holds the lock" "$OUT" "another verification is still running"
 : > "$SIG/go"
 set +e; wait "$PID"; RC=$?; set -e
 assert_eq "the slow run, whose tree changed under it, fails" "$RC" 1
-assert_eq "and the fast run's stamp holds" "$(stamp_field tree)" "$FAST"
-assert_eq "naming the tree as it is now" "$FAST" "$(git add -A && git write-tree)"
+assert_nofile "and leaves no stamp" .harness/stamp
+assert_nofile "and releases its lock" .harness/verify.lock
+rm -rf "$SIG"
+done_repo
+
+# The authority is recomputed at the end: a policy that moved while the tests ran
+# is not the one they were chosen under, whatever the tree says.
+new_repo; with_gate; with_run
+printf '.harness/\n' > .gitignore
+cat > scripts/harness/config.sh <<'CFG'
+HARNESS_CODE_PATHS="src spec"
+harness_gates() { git commit -q --allow-empty -m moved; }
+harness_test_selected() { echo "STUB selected: $*"; }
+harness_test_all() { echo "STUB all"; }
+CFG
+git add -A && git -c core.hooksPath=/dev/null commit -qm harness
+# On the default branch the authority is HEAD, so a commit there moves it - which
+# is what a checkout with no remote looks like.
+sh scripts/harness/run start authority-demo >/dev/null
+gate unit
+assert_eq "a gate that moves the authority fails the run" "$RC" 1
+assert_has "recorded as authority_changed" \
+  "$(tail -n 1 .harness/run-events.jsonl)" '"reason": "authority_changed"'
+assert_nofile "and publishes nothing" .harness/stamp
+done_repo
+
+# The task run is read once, at the start: a run closed and started in between is
+# a different task, and this evidence is not its.
+new_repo; with_gate; with_run; slow_config
+printf '.harness/\n' > .gitignore
+git switch -qc p1-demo
+sh scripts/harness/run start p1-demo >/dev/null
+sh scripts/harness/verify slow >/dev/null 2>&1 &
+PID=$!
+wait_for "$SIG/started.$PID"
+sh scripts/harness/run close >/dev/null
+sh scripts/harness/run start p1-demo >/dev/null
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a task run closed and started during a verification fails it" "$RC" 1
+assert_has "recorded as run_changed" \
+  "$(tail -n 1 .harness/run-events.jsonl)" '"reason": "run_changed"'
+assert_nofile "and publishes nothing" .harness/stamp
 rm -rf "$SIG"
 done_repo
 
@@ -2206,6 +2309,88 @@ git add docs && commit -m docs
 assert_eq "and the hook accepts it there" "$RC" 0
 done_repo
 
+# ------------------------------------------------- a merge commits the hook ----
+# Git runs `pre-merge-commit` - not `pre-commit` - when a merge succeeds without
+# conflicts and is about to make the merge commit. Norma installs one that always
+# refuses (#57): the index already holds the merge result and no stamp names it.
+# Git leaves the merge in progress, so the covered route finishes it - verify the
+# merged tree, then `git commit`, which runs `pre-commit` with MERGE_HEAD.
+echo ""
+echo "the merge hook"
+
+merge_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks
+  cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  cp "$HOME_DIR/core/pre-merge-commit" .githooks/pre-merge-commit
+  chmod +x .githooks/pre-commit .githooks/pre-merge-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src && echo one > src/a.ts
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  # A default branch the feature branch will merge in. `origin/master` names the
+  # authority, and the merge brings in no newer policy, so a stamp taken before it
+  # is the one the merge commit is judged against.
+  git update-ref refs/remotes/origin/master master
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+  git switch -qc feature
+  echo two > src/b.ts && git add src/b.ts
+  git -c core.hooksPath=/dev/null commit -qm feature
+  git switch -q master
+  echo three > src/c.ts && git add src/c.ts
+  git -c core.hooksPath=/dev/null commit -qm master-moves
+  git switch -q feature
+}
+
+merge_repo
+gate unit
+MERGED_BEFORE=$(git rev-parse HEAD)
+set +e
+OUT=$(git merge --no-ff --no-edit master 2>&1)
+RC=$?
+set -e
+assert_eq "a merge without conflicts is refused" "$RC" 1
+assert_has "saying the merge commits only after verification" "$OUT" "a merge is committed only after verification"
+assert_has "and how to finish it" "$OUT" "git commit"
+assert_eq "and creates no commit" "$(git rev-parse HEAD)" "$MERGED_BEFORE"
+assert_file "leaving the merge in progress" .git/MERGE_HEAD
+gate unit
+assert_eq "the merged tree verifies" "$RC" 0
+git commit -q --no-edit
+assert_eq "and git commit completes the merge" "$(git rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" "3"
+done_repo
+
+# A fast-forward makes no commit, so git never asks the hook. It must keep working.
+merge_repo
+git switch -qc behind master~1
+set +e
+OUT=$(git merge --ff-only master 2>&1)
+RC=$?
+set -e
+assert_eq "a fast-forward is not affected" "$RC" 0
+assert_eq "and it does make the --no-commit route unnecessary" \
+  "$(git rev-parse HEAD)" "$(git rev-parse master)"
+done_repo
+
+# The always-refusing hook is written once. A project may have its own, and the
+# harness never takes over a file it did not write.
+new_repo
+echo '{}' > package.json
+mkdir -p .githooks && printf '#!/bin/sh\nexit 0\n' > .githooks/pre-merge-commit
+cp .githooks/pre-merge-commit "$R.mine"
+"$NORMA" install --profile node >/dev/null
+if cmp -s .githooks/pre-merge-commit "$R.mine"; then
+  ok "install keeps a project's own pre-merge-commit"
+else
+  no "install keeps a project's own pre-merge-commit" "$(cat .githooks/pre-merge-commit)"
+fi
+rm -f .githooks/pre-merge-commit
+"$NORMA" upgrade >/dev/null 2>&1
+assert_file "upgrade writes it to a project installed before it existed" .githooks/pre-merge-commit
+assert_eq "executable, or git skips it" \
+  "$([ -x .githooks/pre-merge-commit ] && echo yes)" "yes"
+done_repo
+
 fi # want hook
 
 # The selector and trusted groups share this helper block, and reuse reads
@@ -3253,9 +3438,13 @@ HOLD=1 $VSH scripts/harness/verify unit >/dev/null 2>&1 &
 PID=$!
 wait_for "$SIG/gates.$PID"
 gate --reuse
-assert_eq "a run that started removed the stamp, and nothing is reused" "$RC" 2
+assert_eq "a second run in the worktree is refused while one holds the lock" "$RC" 2
+assert_has "naming the holder's pid and the lock's path" "$OUT" "held by pid $PID"
 : > "$SIG/go"
-set +e; wait "$PID"; set -e
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "and the run that held it passes" "$RC" 0
+assert_file "with its stamp" .harness/stamp
+assert_nofile "and gives the lock back" .harness/verify.lock
 done_reuse
 
 reuse_ready
@@ -3264,14 +3453,14 @@ PID=$!
 wait_for "$SIG/gates.$PID"
 assert_nofile "a reuse in progress holds the stamp, so none is on record" .harness/stamp
 gate bad
-assert_eq "a run that starts and fails while a reuse runs" "$RC" 1
+assert_eq "a run while a reuse holds the lock is refused" "$RC" 2
+assert_has "naming the holder" "$OUT" "held by pid $PID"
 : > "$SIG/go"
 set +e; wait "$PID"; RC=$?; set -e
-assert_eq "makes the reuse fail" "$RC" 1
-assert_has "saying another verification started" "$(cat "$SIG/reuse.out")" "another verification started"
-assert_nofile "and no stamp is resurrected" .harness/stamp
-assert_eq "nothing held is left" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
-assert_has "the reuse is recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
+assert_eq "and the reuse publishes untouched" "$RC" 0
+assert_file "so its evidence stands" .harness/stamp
+assert_eq "with nothing held left" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
+assert_has "recorded as reused, never withdrawn" "$(last_event)" '"mode": "reused"'
 done_reuse
 
 reuse_ready
@@ -3279,15 +3468,18 @@ HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
 PID=$!
 wait_for "$SIG/gates.$PID"
 gate unit
-FRESH=$(cat .harness/stamp)
+assert_eq "a run cannot replace the evidence a reuse is publishing" "$RC" 2
+assert_has "naming the holder" "$OUT" "held by pid $PID"
 : > "$SIG/go"
 set +e; wait "$PID"; RC=$?; set -e
-assert_eq "a reuse overtaken by a run that passes publishes nothing" "$RC" 1
-assert_eq "and the passing run's stamp stands" "$(cat .harness/stamp)" "$FRESH"
+assert_eq "so the reuse publishes" "$RC" 0
+assert_file "and the stamp is its own" .harness/stamp
 done_reuse
 
-# A run that starts after the reuse last saw what it holds, while it renames the
-# stamp into place: the check after the rename takes the stamp back.
+# What a reuse holds can still vanish while it renames the stamp into place. A
+# second run can no longer do it - that is what the lock closed - so the test
+# removes it itself: the condition is the same, and the check after the rename
+# takes the stamp back.
 reuse_ready
 pause_shims
 PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
@@ -3295,10 +3487,11 @@ PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
 PID=$!
 wait_for "$SIG/mv_waiting"
 gate bad
-assert_eq "a run that fails while a reuse renames its stamp" "$RC" 1
+assert_eq "a run during the reuse's rename is refused" "$RC" 2
+rm -f .harness/stamp.held.*
 : > "$SIG/go_mv"
 set +e; wait "$PID"; RC=$?; set -e
-assert_eq "makes the reuse fail after the rename" "$RC" 1
+assert_eq "a reuse whose held evidence went as it renames fails" "$RC" 1
 assert_nofile "which takes the stamp back" .harness/stamp
 assert_has "recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
 done_reuse
@@ -3312,11 +3505,13 @@ PATH="$SIG/bin:$PATH" PAUSE_MV='*stamp.draft.* */.harness/stamp' \
 PID=$!
 wait_for "$SIG/mv_waiting"
 gate bad
+assert_eq "a run during the rename is refused" "$RC" 2
 kill -TERM "$PID"
 : > "$SIG/go_mv"
 set +e; wait "$PID"; RC=$?; set -e
 assert_eq "a reuse interrupted as it renames its stamp fails" "$([ "$RC" -ne 0 ] && echo failed)" "failed"
 assert_nofile "and leaves no stamp" .harness/stamp
+assert_nofile "and releases its lock" .harness/verify.lock
 done_reuse
 
 # The same, with a second TERM while the trap cleans up - a double Ctrl-C. The
@@ -3339,26 +3534,24 @@ assert_eq "a reuse sent a second TERM as it cleans up exits 143" "$RC" 143
 assert_nofile "and leaves no stamp" .harness/stamp
 assert_eq "nor anything it held or drafted" "$(ls .harness | grep -c 'stamp\.' || :)" "0"
 assert_has "and its cleanup ran to the end: the run is recorded" "$(last_event)" '"exit_code": 143'
+assert_nofile "and the lock is released" .harness/verify.lock
 done_reuse
 
-# A reuse that publishes while a run is starting - after the run's first removal,
-# before it removes what others hold - loses its stamp to the run's last removal.
+# A reuse that publishes while a run starts used to be the race the held stamp
+# guarded against. With the lock, no second run starts: the reuse publishes its
+# own evidence and the run that would have taken it is refused.
 reuse_ready
 HOLD=1 $VSH scripts/harness/verify --reuse >/dev/null 2>&1 &
 PID=$!
 wait_for "$SIG/gates.$PID"
-pause_shims
-PATH="$SIG/bin:$PATH" PAUSE_RM='-f */.harness/stamp.held.*' \
-  $VSH scripts/harness/verify bad >/dev/null 2>&1 &
-PID2=$!
-wait_for "$SIG/rm_waiting"
+gate bad
+assert_eq "the run that would have removed what the reuse holds is refused" "$RC" 2
+assert_has "naming the holder" "$OUT" "held by pid $PID"
 : > "$SIG/go"
 set +e; wait "$PID"; RC=$?; set -e
-assert_eq "a reuse that publishes while a run is starting passes" "$RC" 0
-: > "$SIG/go_rm"
-set +e; wait "$PID2"; RC=$?; set -e
-assert_eq "and that run then fails" "$RC" 1
-assert_nofile "leaving no stamp: the run's last removal took it" .harness/stamp
+assert_eq "so the reuse publishes" "$RC" 0
+assert_file "and its stamp stands" .harness/stamp
+assert_eq "with nothing left held" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
 done_reuse
 
 # The stamp is judged, then taken: one replaced in between is not the one judged.
@@ -3393,6 +3586,7 @@ kill -TERM "$PID"
 set +e; wait "$PID"; set -e
 assert_nofile "an interrupted reuse leaves no stamp" .harness/stamp
 assert_eq "and holds nothing" "$(ls .harness | grep -c 'stamp.held' || :)" "0"
+assert_nofile "and gives the lock back" .harness/verify.lock
 done_reuse
 
 reuse_repo
@@ -3501,8 +3695,10 @@ echo "the hook check"
 
 hook_check_repo() {
   new_repo; with_gate
-  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
-  chmod +x .githooks/pre-commit
+  mkdir -p .githooks
+  cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  cp "$HOME_DIR/core/pre-merge-commit" .githooks/pre-merge-commit
+  chmod +x .githooks/pre-commit .githooks/pre-merge-commit
   git config core.hooksPath .githooks
 }
 
@@ -3545,6 +3741,17 @@ rm .githooks/pre-commit
 gate --check-hook
 assert_eq "a missing hook fails the check" "$RC" 1
 assert_has "saying so" "$OUT" "missing"
+cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+chmod +x .githooks/pre-commit
+rm .githooks/pre-merge-commit
+gate --check-hook
+assert_eq "a missing merge hook fails the check" "$RC" 1
+assert_has "saying a conflict-free merge would skip the gate" "$OUT" "a conflict-free merge commits with no hook"
+printf '#!/bin/sh\nexit 1\n' > .githooks/pre-merge-commit
+chmod -x .githooks/pre-merge-commit
+gate --check-hook
+assert_eq "a merge hook git cannot execute fails it too" "$RC" 1
+assert_has "saying git skips it" "$OUT" "pre-merge-commit is not executable"
 printf 'harness_test_selected() { return 1; }\n' >> scripts/harness/config.sh
 gate unit
 assert_eq "the notice never changes the verdict of a failing run" "$RC" 1
@@ -5243,6 +5450,9 @@ assert_eq "executable too, because the loop tells agents to run it" \
   "$([ -x scripts/harness/land ] && echo yes)" "yes"
 assert_file "writes a config from the profile" scripts/harness/config.sh
 assert_file "vendors the hook" .githooks/pre-commit
+assert_file "vendors the merge hook git would otherwise skip" .githooks/pre-merge-commit
+assert_eq "executable too, or git never runs it" \
+  "$([ -x .githooks/pre-merge-commit ] && echo yes)" "yes"
 assert_file "vendors run-task as a real directory" .agents/skills/run-task/SKILL.md
 # auto-run-task is a delta over run-task: it delegates every stage to that file by
 # path, so shipping one without the other leaves a procedure pointing at nothing.
@@ -5285,7 +5495,6 @@ echo "# MY LOOP" > docs/harness/mandatory-steps.md
 assert_eq "an existing config.sh is never overwritten" "$(cat scripts/harness/config.sh)" "# MINE"
 assert_eq "nor are the project's own documents" "$(cat docs/harness/mandatory-steps.md)" "# MY LOOP"
 done_repo
-
 # REVIEW.md holds the project's review decisions, so it is written once, at the
 # root, and from then on it is the project's - an install over an existing one,
 # even one with no trailing newline, must not change a byte of it.
@@ -6296,12 +6505,14 @@ echo '{}' > package.json
 echo "# MINE" > scripts/harness/config.sh
 echo "broken" > scripts/harness/verify
 printf '# Mine\n\n## Harness\n\nMy notes: run-task, scripts/harness/verify.\n' > AGENTS.md
-rm -f scripts/harness/run scripts/harness/land
+rm -f scripts/harness/run scripts/harness/land .githooks/pre-merge-commit
 "$NORMA" upgrade --force >/dev/null 2>&1
 assert_eq "upgrade restores the gate it owns" "$(head -1 scripts/harness/verify)" "#!/bin/sh"
 assert_file "and brings the run context to a project installed before it existed" \
   scripts/harness/run
 assert_file "and the land script to one installed before that" scripts/harness/land
+assert_file "and the merge hook to one installed before that" .githooks/pre-merge-commit
+assert_eq "which git can execute" "$([ -x .githooks/pre-merge-commit ] && echo yes)" "yes"
 assert_eq "and leaves config.sh alone" "$(cat scripts/harness/config.sh)" "# MINE"
 assert_has "and never touches an AGENTS.md that carries no markers" "$(cat AGENTS.md)" "My notes"
 assert_no "not even to append a block to it" "$(cat AGENTS.md)" "harness:begin"
@@ -6481,6 +6692,20 @@ assert_has "and says how to bring it back" "$OUT" "scripts/harness/land present 
 done_repo
 
 # The hook check is the gate's, and doctor asks it rather than keeping its own.
+# The merge hook is a warning, not a blocking problem: the covered route
+# (`--no-commit`, verify, `commit`) still works, and a project that keeps its own
+# hook is not wrong - but a conflict-free merge would then skip the gate.
+new_repo
+echo '{}' > package.json
+"$NORMA" install --profile node >/dev/null
+rm .githooks/pre-merge-commit
+set +e
+OUT=$("$NORMA" doctor 2>&1); RC=$?
+set -e
+assert_has "doctor warns when the merge hook is missing" "$OUT" "pre-merge-commit is missing"
+assert_eq "as a warning, not a blocking problem" "$RC" 0
+done_repo
+
 new_repo
 echo '{}' > package.json
 "$NORMA" install --profile node >/dev/null

@@ -50,8 +50,9 @@ use it first on a repository that already has content.
 2. Vendor `core/verify` → `scripts/harness/verify` (0755), `core/run` →
    `scripts/harness/run` (0755) and `core/land` → `scripts/harness/land` (0755).
 3. Write `profiles/<p>.sh` → `scripts/harness/config.sh` **only if absent**.
-4. Vendor `core/pre-commit` → `.githooks/pre-commit` (0755), and
-   `git config core.hooksPath .githooks`.
+4. Vendor `core/pre-commit` → `.githooks/pre-commit` (0755), `core/pre-merge-commit`
+   → `.githooks/pre-merge-commit` (0755, **only if absent** - a project may have
+   its own), and `git config core.hooksPath .githooks`.
 5. Stamp `VERSION` → `scripts/harness/VERSION`.
 6. Vendor each skill → `.agents/skills/<name>/` as a real directory, and create
    `.claude/skills/<name>` → `../../.agents/skills/<name>` (repository-relative,
@@ -87,12 +88,14 @@ and exit 2. A link that stays inside the repository, like `CLAUDE.md` ->
 ## `norma upgrade [--force]`
 
 Re-vendors only what the harness owns: the gate, the run context, the land
-script, the hook, the skills, the version stamp, and the `AGENTS.md` block **when the markers are
+script, the two hooks, the skills, the version stamp, and the `AGENTS.md` block
+**when the markers are
 there**. It never
 touches `config.sh`, the documents, `openspec/config.yaml` or `REVIEW.md` - not
 even to create a `REVIEW.md` the project does not have, `--force` included. A
 project installed before it existed gets one from `harness-setup`, which copies
-the template and interviews for it.
+the template and interviews for it. `pre-merge-commit` is written only when it is
+absent: the project owns one, if it has one.
 
 Three details that are each there for a reason:
 
@@ -203,7 +206,10 @@ Changes nothing; exits non-zero when something is blocking. It reports:
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`
-  and `core.hooksPath`, until the next upgrade;
+  and `core.hooksPath`, until the next upgrade. A missing or non-executable
+  `.githooks/pre-merge-commit` is a **warning** rather than a blocking problem:
+  the covered route (`--no-commit`, verify, `commit`) still works, but a
+  conflict-free merge would then skip the gate;
 - `CLAUDE.md` → `AGENTS.md`, and that `AGENTS.md` points at `run-task` and the gate;
 - the templates, warning while `TODO(harness)` remains and naming
   `harness-setup` as the way to fill them; `REVIEW.md` the same way, except that
@@ -399,6 +405,8 @@ before verifying a merge, so the merge brings in the policy it will be judged by
 | The tree's identity cannot be computed, before the gates or after the tests | 2 | A stamp that names no tree vouches for nothing, and file times are not a substitute. Event `reason=identity`. |
 | *(new in 0.29.0)* A nested git repository with no commit (`git init vendor/x`) | 2 | The identity case most likely to meet in practice: a tree names a nested repository by its commit, and this one has none, so `git add -A` fails on it. The gate names the directory and the remedy - ignore it in `.gitignore`, or commit in it. 0.28.0 never looked and stamped. Event `reason=identity`. |
 | The tree changed during the run - a gate or a test wrote a non-ignored file, or a git filter (clean/smudge, eol conversion) is not deterministic | 1 | The tests ran on a tree nobody is going to commit. The paths are listed, with both causes; make the output ignored, keep it, or make the filter deterministic, and verify again. Event `reason=tree_changed`. |
+| *(new in 0.30.0)* The authority commit, its `config.sh` or the task run changed while the tree was verified | 1 | The stamp would claim a policy and an identity it no longer has. The authority is recomputed, its `scripts/harness/config.sh` blob id and the `run_id` in `.harness/run.json` are compared with the values read at the start; a difference publishes nothing and records `reason=authority_changed`, `config_changed` or `run_changed`. |
+| *(new in 0.30.0)* Another verification is still running in this worktree | 2 | One gate run at a time, per worktree (#59). Two would race on the same stamp, the same events and the same evidence; the second is refused instead of waiting, naming the holder's pid and `.harness/verify.lock`. A lock whose holder `kill -0` answers "No such process" for is recovered; a live pid, a lock with no readable pid, or a probe that failed for another reason is never taken, and the path is named so a human can remove it. |
 | *(new in 0.29.0)* A `--reuse` that another run overtook: it started while the reuse ran, or the stamp changed as the reuse took it | 1 | That run may have failed on this very tree, and its start removed the evidence; publishing it again would resurrect it. Event `reason=withdrawn` or `reason=evidence_changed`. |
 
 `--docs-only` judges the **staged** change when something is staged - that is the
@@ -437,11 +445,13 @@ that happened, and a log that counted them would report a task as having verifie
 three times when it verified once. **Nor do they touch the stamp**: a run refused
 for its arguments leaves the existing one as it was.
 
-The last four are verifications that started, and they are recorded, with their
-reason. **A verification that starts removes the stamp first**, so these, a failing
+The rows from "The tree's identity cannot be computed" down are verifications
+that started, and they are recorded, with their reason. **A verification that
+starts removes the stamp first**, so these, a failing
 gate or test, and an interrupted run all leave no stamp of their own - never an
-older one that predates the failure. (An earlier run still in progress that
-finishes later does publish its own: a true claim about the tree it names.) In 0.28.0 the old stamp survived a failure.
+older one that predates the failure. Until 0.30.0 an earlier run still in progress
+could finish later and publish its own stamp; the per-worktree lock is what
+removed that case. In 0.28.0 the old stamp survived a failure.
 `--floor` never touches the stamp.
 
 *(New in 0.29.0)* **`--reuse`** is judged before it starts, so every refusal of its
@@ -474,12 +484,34 @@ that its combination was not verified as a whole: no content in it went
 unverified, but an intermediate commit of a series can hold a file without the one
 it needs. The pull request's CI verifies the final head.
 
+### `core/pre-merge-commit` - the merge commit
+
+Git commits a merge that succeeds **without conflicts** itself, and for that one
+it runs `pre-merge-commit` and never `pre-commit`. So norma installs
+`.githooks/pre-merge-commit`, which **always refuses** (#57): the index already
+holds the merge result, no stamp names that tree, and the message says what to do -
+verify the merged tree, then `git commit`, which runs `pre-commit` with
+`MERGE_HEAD` present and the merge rules above judge the authority it brings in.
+**Git leaves the merge in progress** after the refusal, which is what makes that
+route work; it is a test.
+
+It reimplements nothing. A copy of the hook's rules inside it would be a second
+thing to keep right, and the gate is the only place they belong.
+
+- `--no-verify` skips it, as it skips every hook.
+- A merge with `--no-commit`, or one whose conflicts were resolved, never runs it:
+  the later `git commit` runs `pre-commit`, which is the route it demands anyway.
+- A fast-forward creates no commit, so git never asks.
+- `rebase`, `cherry-pick` and `am` create no merge commit, so it never runs there.
+
+It is **written only if absent**; a project's own `pre-merge-commit` is kept, and
+an upgrade never replaces it. `doctor` warns while it is missing or not
+executable, and `verify --check-hook` reports it with the other hook findings; a
+finding never changes a verification's verdict.
+
 What the hook cannot see: a commit made with `--no-verify`, the operations that
-run no `pre-commit` hook (`cherry-pick`, `rebase`, and a merge that completes
-without conflict - git runs `pre-merge-commit` for that one, and norma installs
-only the other hook, so the merge rule above reaches only merges completed with
-`git commit`, which is a known limitation tracked in
-[#57](https://github.com/jcarlosrodicio/norma/issues/57)), and an
+run no `pre-commit` hook (`cherry-pick`, `rebase`, and a merge whose
+`pre-merge-commit` is the project's own or has not been installed yet), and an
 amend of a commit that entered either way - it is judged only on what is new
 relative to `HEAD`, so it keeps the unverified content it already had.
 
