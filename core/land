@@ -52,7 +52,8 @@
 #                         its paths-ignore, in GitHub's syntax: ** crosses directories,
 #                         * and ? do not; no ! negation. A pull request touching only
 #                         those has no checks and never will; one touching anything
-#                         else waits for them. Unset: every pull request waits for CI.
+#                         else waits for them, and a rename counts by both of its
+#                         names. Unset: every pull request waits for CI.
 #   HARNESS_LAND_OWNER_PATHS  patterns, in the same syntax, of the paths only the
 #                         owner lands under Landing: agent - added to the harness's
 #                         own, never replacing them. Unset: the harness's alone.
@@ -686,6 +687,15 @@ if [ -n "$ASKING" ]; then
   exit 0
 fi
 
+# `--json` on `gh pr checks` arrived in gh 2.50.0, and Ubuntu 24.04 ships gh 2.45.
+# Asked at the start of the merge path - before the wait, before anything is
+# written - because a gh that cannot read the buckets at all would otherwise spend
+# the wait and update the branch, a write, only to fail after it: a refusal nobody
+# can act on, made after a head nobody asked for had been made.
+if ! gh pr checks --help 2>&1 | grep -q -- '--json'; then
+  fail "land needs gh 2.50.0 or newer (gh pr checks --json) - nothing merged"
+fi
+
 [ "$(field "$PR" "$REPO" state)" = OPEN ] || fail "$REPO#$PR is not open - nothing merged"
 if [ -n "$CO_PR" ]; then
   [ "$(field "$CO_PR" "$CO_REPO" state)" = OPEN ] || fail "$CO_REPO#$CO_PR is not open - nothing merged"
@@ -802,9 +812,13 @@ fi
 # Succeeds when the pull request needs CI: no list of ignored paths, a file list
 # that came back empty, or one file outside the list. A list that cannot be read
 # refuses - silence from gh is not "nothing CI runs on".
+# A rename counts by both names, as it does for the owner's paths: moving a file out
+# of a path CI runs on still changes that path, and the API lists the old name only
+# as previous_filename.
 needs_ci() {
   [ -n "$HARNESS_LAND_NO_CI" ] || return 0
-  files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename') \
+  files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+    --jq '.[] | .filename, (.previous_filename // empty)') \
     || fail "could not list the files of $REPO#$PR - nothing merged"
   [ -n "$files" ] || return 0
   set +e; printf '%s\n' "$files" | grep -Evq "^($(path_regex "$HARNESS_LAND_NO_CI"))\$"; rc=$?; set -e
@@ -833,15 +847,46 @@ wait_for_ci() {
     # A slower workflow can register its checks after a fast one went green, and the
     # watch only sees the checks that exist when it starts. So it is green only if it
     # is still green, with nothing new pending, a little after the watch said so.
+    #
+    # The exit status is not the answer. gh does not count a check that ended
+    # `cancelled` - which is how a job its workflow's timeout-minutes killed is
+    # reported - as a failure, so a pull request whose only check ran out of time
+    # left the watch green with nothing that passed. What each check ended as is read
+    # from its bucket instead: `pass` and `skipping` are green - GitHub itself treats
+    # a skipped required check as satisfied, and a `neutral` conclusion is filed in
+    # `skipping` - `pending` is what this loop is for, and `fail`, `cancel` or any
+    # other bucket stops the merge, naming the checks.
+    #
+    # The answer is a word rather than an empty line for green: `""` is also what an
+    # empty list and a read that answered nothing would leave behind, and silence is
+    # never green. So a list with no check in it says `none`, and only `green` is
+    # taken as one.
+    green=""
     for _ in 1 2 3 4 5; do
       gh pr checks "$PR" -R "$REPO" --watch --fail-fast --interval 20 \
         || fail "CI is not green on $REPO#$PR - nothing merged"
       sleep 30
-      set +e; gh pr checks "$PR" -R "$REPO" >/dev/null 2>&1; rc=$?; set -e
-      [ $rc -eq 0 ] && break
-      [ $rc -eq 8 ] || fail "CI is not green on $REPO#$PR - nothing merged"
+      set +e
+      notgreen=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq '
+        [.[] | select(.bucket != "pass" and .bucket != "skipping")] as $bad
+        | [$bad[] | select(.bucket != "pending")] as $done
+        | if length == 0 then "none"
+          elif ($done | length) > 0 then $done | map("\(.name) (\(.bucket))") | join(", ")
+          elif ($bad | length) > 0 then "pending"
+          else "green" end') ; rc=$?
+      set -e
+      [ $rc -eq 0 ] || fail "could not read the checks of $REPO#$PR - nothing merged"
+      case $notgreen in
+        green) green=yes; break ;;
+        pending) ;;
+        # No check at all: a list that came back empty, or a read that answered
+        # nothing. Neither is a check that passed.
+        ''|none) fail "CI is not green on $REPO#$PR - no check was listed - nothing merged" ;;
+        # Never a check's name: a name is always followed by its bucket.
+        *) fail "CI is not green on $REPO#$PR - $notgreen - nothing merged" ;;
+      esac
     done
-    [ $rc -eq 0 ] || fail "checks on $REPO#$PR kept appearing - nothing merged"
+    [ -n "$green" ] || fail "checks on $REPO#$PR kept appearing - nothing merged"
   else
     say "$REPO#$PR touches only paths CI does not run on - no checks to wait for"
   fi
@@ -902,6 +947,14 @@ updates=0
 while :; do
   if behind; then
     [ $updates -lt 3 ] || fail "$REPO#$PR is still behind its base after three updates - nothing merged"
+    # An update makes a new head, and the only thing that verifies a new head is CI.
+    # A pull request every file of which is on HARNESS_LAND_NO_CI paths has none: the
+    # update would merge the base's commits combined with this branch's - a tree
+    # neither side's checks ran on - so it refuses instead of making a head nobody
+    # will verify. Whoever runs it brings the branch up to date locally, verifies
+    # that tree and pushes it.
+    needs_ci \
+      || fail "$REPO#$PR is behind its base and no CI would verify the updated head - bring it up to date locally, verify, push, and land again - nothing merged"
     updates=$((updates + 1))
     say "$REPO#$PR is behind its base, and this repository merges only branches that are up to date - updating it"
     # Through the REST API - gh pr update-branch is missing from older gh, the one

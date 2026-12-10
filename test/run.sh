@@ -3514,11 +3514,21 @@ case "$1 $2" in
           | jq -r "$5"; exit 0 ;;
     esac
     [ -z "${FILES_FAIL:-}" ] || exit 1
-    # the companion's files are CO_FILES; PREV are the old names of renamed files,
-    # printed only when land asks for them
+    # the companion's files are CO_FILES, one name per line
     case "$3" in */site/*) echo "${CO_FILES-index.md}" | tr , '\n'; exit 0 ;; esac
-    [ -z "${FILES-src/a.ts}" ] || echo "${FILES-src/a.ts}" | tr , '\n'
-    case "$*" in *previous_filename*) [ -z "${PREV:-}" ] || echo "$PREV" | tr , '\n' ;; esac ;;
+    # The pull request's files as GitHub answers them: objects, a rename carrying
+    # both of its names in previous_filename. FILES are the names, PREV the old name
+    # of the first of them. Run through land's own --jq ($5), the way the --json
+    # checks below are: a stub that answered the lines land hoped for would pass on a
+    # typo in that expression.
+    files=${FILES-src/a.ts}
+    [ -n "$files" ] || exit 0
+    printf '%s\n' "$files" | tr , '\n' | jq -Rn --arg prev "${PREV%%,*}" '
+      [inputs | {filename: .}]
+      | to_entries
+      | map({filename: .value.filename}
+            + (if .key == 0 and $prev != "" then {previous_filename: $prev} else {} end))' \
+      | jq -r "$5" ;;
   "pr view")
     p=MAIN; case "$5" in */site) p=CO ;; esac
     case "$7" in
@@ -3551,6 +3561,32 @@ case "$1 $2" in
       baseRefName) case "$3" in 8|9) echo "${CHILD_BASE:-feature}" ;; *) echo master ;; esac ;;
     esac ;;
   "pr checks")
+    # --help is how land learns whether this gh can read the buckets at all: GH_OLD_GH
+    # answers with the help of one from before gh 2.50.0, where the flag is not there.
+    case "$*" in *--help*)
+      if [ -n "${GH_OLD_GH:-}" ]; then echo "      --watch   Watch checks until they finish"
+      else echo "      --json strings   Output JSON with the specified fields"; fi
+      exit 0 ;;
+    esac
+    # --json: what each check ended as, run through land's own --jq ($9). CHECKS_JSON
+    # is the array - a cancelled job, one that ended skipped, one still pending -
+    # CHECKS_JSON_FAIL a read that fails, CHECKS_JSON_NOTHING one that succeeds and
+    # answers nothing at all, and a value that is not JSON an answer jq cannot parse.
+    case "$*" in *--json*)
+      [ -z "${CHECKS_JSON_FAIL:-}" ] || exit 1
+      [ -z "${CHECKS_JSON_NOTHING:-}" ] || exit 0
+      json=${CHECKS_JSON:-}
+      [ -n "$json" ] || json='[{"name":"ci","bucket":"pass"}]'
+      # late: as the plain read below, a check that is still pending on the second
+      # look and gone by the third - registered after a fast one went green.
+      if [ "${CHECKS:-pass}" = late ]; then
+        n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_LOG.n"
+        [ $n -eq 2 ] && json='[{"name":"slow","bucket":"pending"}]'
+      fi
+      printf '%s\n' "$json" > "$FAKE_LOG.checks"
+      [ -z "${9:-}" ] || { jq -r "$9" < "$FAKE_LOG.checks" || exit 1; }
+      exit 0 ;;
+    esac
     [ "${CHECKS:-pass}" = pass ] && exit 0
     # late: green, then a slower workflow registers a pending check, then green
     if [ "$CHECKS" = late ]; then
@@ -3798,7 +3834,7 @@ landing 7
 assert_eq "refuses a pull request that conflicts with its base" "$RC" 1
 assert_has "and says what to do about it" "$OUT" "bring the base branch into it first"
 # A conflicting pull request gets no CI run, so waiting for one would wait forever.
-assert_no "without waiting for a CI that will never run" "$LOG" "pr checks"
+assert_no "without waiting for a CI that will never run" "$LOG" "pr checks 7"
 assert_no "and merges nothing" "$LOG" "pr merge"
 
 LAND_ENV="MAIN_MERGEABLE=UNKNOWN"
@@ -3826,6 +3862,63 @@ assert_no "not that CI is red" "$OUT" "CI is not green"
 LAND_ENV="CHECKS=pending"
 landing 7
 assert_eq "refuses checks that are still pending when the watch gives up" "$RC" 1
+
+# gh counts a check that was cancelled - which is how a job its workflow's
+# timeout-minutes killed is reported - as neither a failure nor a success, so both
+# the watch and the plain read exit 0 with nothing that passed. Only the buckets
+# say what happened, and land reads them before it trusts either exit status.
+LAND_ENV='CHECKS=pass CHECKS_JSON=[{"name":"ci","bucket":"cancel"}]'
+landing 7
+assert_eq "refuses a pull request whose only check was cancelled" "$RC" 1
+assert_has "naming the check and what it ended as" "$OUT" "ci (cancel)"
+assert_has "and saying it is not green" "$OUT" "CI is not green on me/app#7"
+assert_no "merging nothing" "$LOG" "pr merge"
+# GitHub itself treats a skipped required check as satisfied, so land does too.
+LAND_ENV='CHECKS=pass CHECKS_JSON=[{"name":"ci","bucket":"pass"},{"name":"docs","bucket":"skipping"}]'
+landing 7
+assert_eq "lands when a check ended skipped" "$RC" 0
+assert_has "and merges the head it waited for" "$LOG" "pr merge 7 -R me/app --merge"
+LAND_ENV="CHECKS=pass CHECKS_JSON=not-json"
+landing 7
+assert_eq "refuses when the checks cannot be parsed" "$RC" 1
+assert_has "saying the read is the reason" "$OUT" "could not read the checks of me/app#7 - nothing merged"
+assert_no "rather than reading a silence as green" "$LOG" "pr merge"
+LAND_ENV="CHECKS=pass CHECKS_JSON_FAIL=1"
+landing 7
+assert_eq "and when reading them fails altogether" "$RC" 1
+assert_no "merging nothing there either" "$LOG" "pr merge"
+# An empty answer is not green. The bucket read answers with a word instead of a
+# blank line for each case precisely so that a list that came back empty - or a read
+# that succeeded and said nothing at all - cannot be mistaken for the all-green one.
+LAND_ENV="CHECKS=pass CHECKS_JSON=[]"
+landing 7
+assert_eq "refuses an empty list of checks" "$RC" 1
+assert_has "rather than reading it as green" "$OUT" "CI is not green on me/app#7 - no check was listed"
+assert_no "and merges nothing on it" "$LOG" "pr merge"
+LAND_ENV="CHECKS=pass CHECKS_JSON_NOTHING=1"
+landing 7
+assert_eq "and an answer that holds nothing at all" "$RC" 1
+assert_no "merging nothing there either" "$LOG" "pr merge"
+# gh 2.50.0 is where --json arrived on pr checks, and Ubuntu 24.04 ships gh 2.45.
+# Without it the buckets cannot be read at all, so the refusal comes at the start of
+# the merge path: waiting for every check first and updating the branch - a write -
+# before failing late would leave a head nobody asked for.
+LAND_ENV="GH_OLD_GH=1"
+landing 7
+assert_eq "refuses a gh too old to read the buckets" "$RC" 1
+assert_has "naming the version it needs" "$OUT" \
+  "land needs gh 2.50.0 or newer (gh pr checks --json) - nothing merged"
+assert_no "before waiting on the checks" "$LOG" "pr checks 7"
+assert_no "before updating the branch" "$LOG" "update-branch"
+assert_no "and before merging anything" "$LOG" "pr merge"
+# A check that is still pending is not green yet, and not a refusal either: the loop
+# looks again, as it does for a workflow that registers a check late.
+LAND_ENV='CHECKS=pass CHECKS_JSON=[{"name":"slow","bucket":"pending"}]'
+landing 7
+assert_eq "keeps waiting while a check is still pending" "$RC" 1
+assert_has "rather than merging on a pending check" "$OUT" "kept appearing"
+assert_no "and merges nothing" "$LOG" "pr merge"
+assert_eq "looking again for it, as before" "$(grep -c "pr checks 7 -R me/app --watch" "$R/gh.log")" "5"
 
 LAND_ENV="HEAD_MOVED=1"
 landing 7
@@ -3895,7 +3988,7 @@ echo 'HARNESS_LAND_NO_CI="docs/** *.md"' >> scripts/harness/config.sh
 LAND_ENV="CHECKS=none FILES=docs/guide/a.md,README.md"
 landing 7
 assert_eq "lands a pull request that only touches paths CI does not run on" "$RC" 0
-assert_no "without waiting for checks it will never get" "$LOG" "pr checks"
+assert_no "without waiting for checks it will never get" "$LOG" "pr checks 7"
 assert_has "and says why" "$OUT" "no checks to wait for"
 LAND_ENV="CHECKS=none FILES=docs/a.md,src/b.ts"
 landing 7
@@ -3918,6 +4011,27 @@ touch README.md docs.md
 LAND_ENV="CHECKS=none FILES=other.md"
 landing 7
 assert_eq "the patterns are not expanded against the working tree" "$RC" 0
+# A rename counts by both names, as it does for the owner's paths: moving a file out
+# of a path CI runs on still changes that path, and GitHub lists the old name only
+# as previous_filename.
+LAND_ENV="CHECKS=none FILES=docs/moved.md PREV=src/b.ts"
+landing 7
+assert_eq "a rename out of a path CI runs on needs its CI" "$RC" 1
+assert_no "rather than merging on the strength of where it landed" "$LOG" "pr merge"
+# An update is a new head, and the only thing that verifies a new head is CI. With
+# no check to wait for, the update would merge the base's commits combined with this
+# branch's - a tree neither side's checks ran on.
+LAND_ENV="BEHIND=start CHECKS=none FILES=docs/a.md"
+landing 7
+assert_eq "refuses to update a branch whose new head no CI would verify" "$RC" 1
+assert_has "saying what to do instead" "$OUT" "bring it up to date locally, verify, push, and land again"
+assert_no "before making the new head" "$LOG" "update-branch"
+assert_no "and merging nothing" "$LOG" "pr merge"
+LAND_ENV="BEHIND=start CHECKS=pass FILES=src/b.ts"
+landing 7
+assert_eq "still updates one whose new head will get its checks" "$RC" 0
+assert_has "bringing it up to date" "$LOG" "pulls/7/update-branch"
+assert_has "and merging exactly the head that update produced" "$LOG" "--match-head-commit 1234567890abcde1"
 for bad in '[' 'a\\'; do
   sed -i.bak '/HARNESS_LAND_NO_CI/d' scripts/harness/config.sh
   echo "HARNESS_LAND_NO_CI='$bad'" >> scripts/harness/config.sh
@@ -4065,7 +4179,7 @@ assert_eq "an Owner review comment makes the pull request the owner's" "$RC" 1
 assert_has "saying so" "$OUT" "me/app#7 is the owner's to land: an Owner review is on it"
 assert_has "naming the command the owner lands it with" "$OUT" "scripts/harness/land --owner 7"
 assert_no "merging nothing" "$LOG" "pr merge"
-assert_no "before waiting for CI" "$LOG" "pr checks"
+assert_no "before waiting for CI" "$LOG" "pr checks 7"
 landing --owner 7
 assert_eq "the owner lands it with --owner" "$RC" 0
 LAND_ENV="HEAD_SHA=local OWNER_COMMENTS=$CMT/changes"
@@ -4432,7 +4546,7 @@ assert_eq "a project that requires a review refuses a head without one" "$RC" 1
 assert_has "saying which head" "$OUT" "me/app#7 has no norma/review on abcdef0"
 assert_has "and how to give it one" "$OUT" "scripts/harness/land --review 7 blocking=<n> unresolved=<n>"
 assert_no "merging nothing" "$LOG" "pr merge"
-assert_no "and not waiting for CI first" "$LOG" "pr checks"
+assert_no "and not waiting for CI first" "$LOG" "pr checks 7"
 LAND_ENV="REVIEW=failure REVIEW_DESC=blocking=1,unresolved=0"
 landing 7
 assert_eq "and a head whose review failed" "$RC" 1
