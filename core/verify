@@ -266,9 +266,12 @@ on_exit() {
   [ -z "$VERIFY_PUBLISHING" ] || rm -f "$VERIFY_STAMP"
   record_outcome
   # Last, so the run keeps the lock until its evidence is recorded, and only if
-  # this run took it: a run refused by acquire_lock never sets this and so never
-  # removes the holder's lock.
-  [ -z "$VERIFY_LOCK_HELD" ] || rm -rf "$VERIFY_LOCK"
+  # this run took it and still holds it: a run refused by acquire_lock never sets
+  # this, and a run that recovered the path from a dead holder must not delete the
+  # lock the next one wrote there.
+  if [ -n "$VERIFY_LOCK_HELD" ] && [ "$(cat "$VERIFY_LOCK/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$VERIFY_LOCK"
+  fi
   exit "$rc"
 }
 exit_ok() { VERIFY_EXIT_OK=1; exit 0; }
@@ -546,8 +549,13 @@ acquire_lock() {
     *"No such process"*) ;;
     *) lock_refuse "$lk_pid" ;;
   esac
-  # The holder is gone: clear what it left and claim the lock. A mkdir that fails
-  # now means another run won that race, and this one is the one that refuses.
+  # The holder is gone: clear what it left and claim the lock. Two runs that found
+  # the same stale pid can be here at once, so the pid is read again first and the
+  # one that is no longer `lk_pid` refuses rather than delete a lock another run
+  # has just written. A mkdir that fails after the removal means the same thing:
+  # another run won the race, and this one is the one that refuses.
+  lk_now=$(cat "$VERIFY_LOCK/pid" 2>/dev/null) || lk_now=""
+  [ "$lk_now" = "$lk_pid" ] || lock_refuse "$lk_now"
   rm -rf "$VERIFY_LOCK"
   lock_take || lock_refuse ""
 }
@@ -951,14 +959,16 @@ TI_HIDDEN
   # is created before the identity is measured. `--sparse` updates those entries;
   # `.harness` is taken out below either way, and a file somebody left elsewhere
   # outside the definition is on disk, so naming it is the honest answer. Asked
-  # for only on this failure: `--sparse` needs git 2.28, and a project older than
+  # for only on this failure: `--sparse` needs git 2.34, and a project older than
   # that has no sparse checkout to reach this.
+  ti_sparse=""
   ti_add=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A 2>&1 >/dev/null) && ti_rc=0 || ti_rc=$?
   if [ "$ti_rc" -ne 0 ]; then
     case $ti_add in
       *"outside of your sparse-checkout"*)
         ti_add=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A --sparse 2>&1 >/dev/null) \
-          && ti_rc=0 || ti_rc=$? ;;
+          && ti_rc=0 || ti_rc=$?
+        [ "$ti_rc" -ne 0 ] || ti_sparse=--sparse ;;
     esac
   fi
   if [ "$ti_rc" -ne 0 ]; then
@@ -969,7 +979,10 @@ TI_HIDDEN
   fi
   # Taken out afterwards rather than excluded by a pathspec: `add` exits 1 on a
   # pathspec that names an ignored path, which is what `.harness/` usually is.
-  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch -- .harness >/dev/null || return 1
+  # `--sparse` when the add needed it: `rm` refuses a path outside the definition
+  # too - and answers 0 while leaving it in the index, which would put the gate's
+  # own lock in the tree it names.
+  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch $ti_sparse -- .harness >/dev/null || return 1
   # Every entry `add -A` left differing from the checkout is a submodule it was
   # told to ignore; update-index records the commit checked out in it. That pass
   # stats the whole tree again, so it runs only when there is a submodule at all.

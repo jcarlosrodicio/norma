@@ -3657,6 +3657,21 @@ assert_eq "so the reuse publishes" "$RC" 0
 assert_file "and the stamp is its own" .harness/stamp
 done_reuse
 
+# What a reuse holds can go before it publishes at all: the check that runs
+# before the rename. A second run can no longer do it - that is what the lock
+# closed - so the test removes it itself.
+reuse_ready
+HOLD=1 $VSH scripts/harness/verify --reuse > "$SIG/reuse.out" 2>&1 &
+PID=$!
+wait_for "$SIG/gates.$PID"
+rm -f .harness/stamp.held.*
+: > "$SIG/go"
+set +e; wait "$PID"; RC=$?; set -e
+assert_eq "a reuse whose held evidence is gone before it publishes fails" "$RC" 1
+assert_nofile "and publishes nothing" .harness/stamp
+assert_has "recorded as withdrawn" "$(last_event)" '"reason": "withdrawn"'
+done_reuse
+
 # What a reuse holds can still vanish while it renames the stamp into place. A
 # second run can no longer do it - that is what the lock closed - so the test
 # removes it itself: the condition is the same, and the check after the rename
@@ -3851,6 +3866,12 @@ assert_nofile "a sparse checkout leaves lib/ out" lib/b.ts
 gate unit
 assert_eq "and the run verifies normally" "$RC" 0
 assert_file "recording a stamp" .harness/stamp
+# The gate's own lock is a file outside the sparse definition too: `add` needs
+# `--sparse` for it, and so does the `rm` that takes it back out, or the stamp
+# names a tree no commit can have. Compared with a tree built here, the same way.
+assert_eq "naming the tree without the gate's own lock" \
+  "$(stamp_field tree)" \
+  "$(git add -A --sparse && git rm -r -q --cached --ignore-unmatch --sparse -- .harness && git write-tree)"
 done_repo
 
 # A tree that changed during the run is not always a gate or a test that wrote: a
