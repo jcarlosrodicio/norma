@@ -1662,15 +1662,23 @@ RS_OUT
 
 # What --changed would select for this change, and why: no gates, no tests, no
 # record, and the stamp left as it is.
+#
+# The profile names that decision and nothing more - no classification of its own:
+# checks where the outcome is docs-only, scoped for a selection, full for the suite.
+# With no selector there is no required set, so what the change requires is the
+# whole suite: full, though a named run is still recorded as what it ran.
 explain() {
   echo "harness: --explain - the change against $(printf '%.7s' "$VERIFY_AUTH"); nothing runs and nothing is recorded"
   if [ -n "$VERIFY_TRIGGER" ]; then
     echo "harness: selection: FULL $VERIFY_TRIGGER - a mandatory trigger, before any selector"
+    echo "harness: profile: full - FULL $VERIFY_TRIGGER, a mandatory trigger"
   elif [ "$VERIFY_NEEDS" != tests ]; then
     echo "harness: selection: docs-only - nothing that needs tests changed"
+    echo "harness: profile: checks - the docs-only outcome: static gates, no tests"
   elif [ "$VERIFY_ENABLED" = no ]; then
     echo "harness: selection: none - no selector is enabled on the default branch, so a named run"
     echo "  runs what it names and --full the suite"
+    echo "harness: profile: full - no selector enabled, so the whole suite is required"
   else
     if [ -n "$VERIFY_MAP" ]; then
       echo "harness: the impact map, $VERIFY_MAP, base and head:"
@@ -1681,8 +1689,10 @@ explain() {
     run_selector
     if [ -n "$VERIFY_FULL" ]; then
       echo "harness: selection: FULL $VERIFY_FULL"
+      echo "harness: profile: full - the selection falls back to the full suite"
     else
       echo "harness: selection: $(printf '%s\n' "$VERIFY_COMPUTED" | tr '\n' ' ' | sed 's/ $//')"
+      echo "harness: profile: scoped - the $(printf '%s\n' "$VERIFY_COMPUTED" | wc -l | tr -d ' ') target(s) the selection computed"
     fi
   fi
 }
@@ -1749,12 +1759,20 @@ finish() {
     echo "  and this evidence is not its. Nothing is recorded. Verify again." >&2
     exit 1
   fi
+  # The profile, named from the mode as --explain names it: a reuse takes the
+  # profile of the tests it stands on.
+  case $fin_mode/$VERIFY_EV_OF in
+    docs-only/*) fin_profile=checks ;;
+    full/*|reused/full) fin_profile=full ;;
+    *) fin_profile=scoped ;;
+  esac
   VERIFY_DRAFT=$(mktemp "$ROOT/.harness/stamp.draft.$$.XXXXXX")
   {
     printf '%s\n' "norma.stamp/2" \
       "at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
       "branch=$VERIFY_BRANCH" \
       "mode=$fin_mode" \
+      "profile=$fin_profile" \
       "selection=$fin_selection"
     for fin_target in "$@"; do printf 'target=%s\n' "$fin_target"; done
     printf '%s\n' "base=$VERIFY_BASE" \

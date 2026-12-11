@@ -209,6 +209,10 @@ fixes grew the change, look first for what to cut: a review loop grows a change
 one cheap-looking fix at a time, and the change you deliver should still be the
 one you planned.
 
+Brief the reviewer with `.harness/review-brief.md`: generate it with
+`scripts/harness/run brief` as the orchestrator, after the last verification, and
+hand it over as it is - the implementer writes nothing into it.
+
 Follow `.agents/skills/adversarial-review/SKILL.md`. **Run it in a fresh session
 with a different model from the one that wrote the code** - deliberately, not when
 it is convenient: a reviewer on the author's model shares the author's blind spots.

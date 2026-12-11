@@ -493,6 +493,53 @@ assert_has "it says what the identity does not cover" "$OUT" "Not: ignored files
 assert_has "down to the cases a tree cannot see" "$OUT" "nested repository"
 done_repo
 
+# The profile names the gate's own decision, in --explain and in the stamp: checks
+# where the outcome is docs-only, scoped for a selection, full for the suite.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+echo 'harness_select() { echo spec/a.test.ts; }' >> scripts/harness/config.sh
+gate_committed
+git switch -qc feature
+echo notes > notes.md
+gate --explain
+assert_has "--explain names a docs-only outcome checks" "$OUT" "harness: profile: checks - the docs-only outcome"
+gate --docs-only
+assert_eq "a docs-only stamp records profile checks" "$(stamp_field profile)" "checks"
+mkdir -p src && echo 'export const a = 1;' > src/a.ts
+gate --explain
+assert_has "--explain names a selection scoped" "$OUT" "harness: profile: scoped - the 1 target(s) the selection computed"
+assert_has "after the selection it names" "$OUT" "harness: selection: spec/a.test.ts"
+gate --changed
+assert_eq "a --changed stamp records profile scoped" "$(stamp_field profile)" "scoped"
+gate unit
+assert_eq "so does a named run" "$(stamp_field profile)" "scoped"
+gate --full
+assert_eq "a --full stamp records profile full" "$(stamp_field profile)" "full"
+assert_eq "the profile is one line of the stamp" "$(grep -c '^profile=' .harness/stamp)" "1"
+echo '# policy' >> scripts/harness/config.sh
+gate --explain
+assert_has "--explain names a mandatory trigger full" "$OUT" "harness: profile: full - FULL scripts/harness/config.sh, a mandatory trigger"
+gate unit
+assert_eq "a named run the trigger widens to the suite records full" "$(stamp_field profile)" "full"
+assert_eq "as its mode does" "$(stamp_field mode)" "full"
+done_repo
+
+# With no selector nothing defines what the change requires, so the suite is: the
+# name --explain prints is full, while a named run is still recorded as what it ran.
+new_repo; with_gate
+printf '.harness/\n' > .gitignore
+gate_committed
+git switch -qc feature
+mkdir -p src && echo 'export const a = 1;' > src/a.ts
+gate --explain
+assert_has "--explain with no selector names a selection none" "$OUT" "harness: selection: none - no selector is enabled"
+assert_has "and the profile the whole suite it requires" "$OUT" "harness: profile: full - no selector enabled"
+assert_has "not the named run the line still explains" "$OUT" "runs what it names and --full the suite"
+gate unit
+assert_eq "a named run with no selector records what it ran" "$(stamp_field profile)" "scoped"
+assert_eq "and its mode" "$(stamp_field mode)" "selected"
+done_repo
+
 # config.sh runs in the gate's shell, so a test that changes directory without a
 # subshell - common in a monorepo - must not move where the identity is computed.
 new_repo; with_gate
@@ -1101,6 +1148,107 @@ sh scripts/harness/run start phase-16-demo >/dev/null
 ctx close
 assert_eq "a run with no events still closes" "$RC" 0
 assert_has "with an empty event list rather than a broken one" "$OUT" '"events": []'
+done_repo
+
+# The review brief: only what nobody implementing the change wrote, each piece
+# asked of what owns it - the run, the gate's --files and --explain, the stamp, and
+# land's minimum tier - and what cannot be had said rather than left out.
+brief_repo() {
+  new_repo; with_gate; with_run
+  cp "$HOME_DIR/core/land" scripts/harness/land && chmod +x scripts/harness/land
+  printf '.harness/\n' > .gitignore
+  echo 'harness_select() { echo spec/a.test.ts; }' >> scripts/harness/config.sh
+  echo 'review rules' > REVIEW.md
+  mkdir -p docs/harness && echo steps > docs/harness/mandatory-steps.md
+  git add REVIEW.md docs
+  gate_committed
+  git update-ref refs/remotes/origin/master HEAD
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+  git switch -qc feature
+}
+BRIEF=.harness/review-brief.md
+
+brief_repo
+sh scripts/harness/run start pay-fix >/dev/null
+mkdir -p openspec/changes/pay-fix src spec
+echo want > openspec/changes/pay-fix/proposal.md
+echo 'export const a = 1;' > src/a.ts
+echo 'expect(a).toBe(1)' > spec/a.test.ts
+gate --changed
+ctx brief
+assert_eq "brief writes the review brief" "$RC" 0
+assert_file "into .harness/review-brief.md" "$R/$BRIEF"
+B=$(cat "$BRIEF")
+assert_has "it names the run it started from" "$B" "change \`pay-fix\`, branch \`feature\`"
+assert_has "and the requirement the run's change has" "$B" "requirement: \`openspec/changes/pay-fix/proposal.md\`"
+assert_has "the diff against the authority" "$B" "Against $(git rev-parse --short=7 master), the authority commit"
+assert_has "its stat" "$B" "src/a.ts"
+assert_has "every file the change set holds" "$B" "\`A src/a.ts\`"
+assert_has "a test file flagged as one" "$B" "\`A spec/a.test.ts\` (test)"
+assert_no "and code not" "$B" "\`A src/a.ts\` (test)"
+assert_has "the focus a test change calls for" "$B" "test changes must not drop guarantees"
+assert_has "the gate's own explanation" "$B" "harness: selection: spec/a.test.ts"
+assert_has "with its profile" "$B" "harness: profile: scoped"
+assert_has "the verification on record, with its profile" "$B" "mode \`changed\`, profile \`scoped\`"
+assert_has "and its targets" "$B" "- target: \`spec/a.test.ts\`"
+assert_has "the stamp's tree against the HEAD tree" "$B" "the stamp's tree is NOT the HEAD tree"
+assert_no "a stamp on the authority base needs no re-verification" "$B" "must be re-verified"
+assert_has "the minimum tier, from land" "$B" "**standard**, from \`scripts/harness/land --tier\`"
+assert_has "with land's reasons" "$B" "land: standard: it touches spec/a.test.ts, which needs tests"
+assert_has "and the rule that a reviewer only raises it" "$B" "can raise the tier and require more verification, never lower it"
+assert_has "it points at REVIEW.md" "$B" "- \`REVIEW.md\`"
+assert_has "and at docs/harness" "$B" "- \`docs/harness/mandatory-steps.md\`"
+git add -A && git -c core.hooksPath=/dev/null commit -qm change
+gate --changed
+ctx brief
+assert_has "a stamp of the committed tree is said to be one" "$(cat "$BRIEF")" "the stamp's tree is the HEAD tree"
+done_repo
+
+# A stamp made against another base was judged by another policy, and by a default
+# branch that has moved: the brief says so, from the authority the gate reports in
+# its against line - never one it works out itself.
+brief_repo
+OLD_BASE=$(git rev-parse master)
+mkdir -p src && echo 'export const a = 1;' > src/a.ts
+gate unit
+git add -A && git -c core.hooksPath=/dev/null commit -qm change
+git switch -q master
+echo more > more.txt && git add more.txt && git -c core.hooksPath=/dev/null commit -qm more
+# The default branch as a fetch would leave it: the gate reads origin/HEAD's tip.
+git update-ref refs/remotes/origin/master HEAD
+NEW7=$(git rev-parse master | cut -c1-7)
+git switch -q feature
+git -c core.hooksPath=/dev/null merge -q --no-edit master
+ctx brief
+B=$(cat "$BRIEF")
+assert_has "the authority is the one the gate reports" "$B" "Against $NEW7, the authority commit"
+assert_has "a stamp verified against another base says which" "$B" "the stamp was verified against base \`$OLD_BASE\`"
+assert_has "and against which authority it must be re-verified" "$B" "and the authority is \`$NEW7\`: it must be re-verified on the current base"
+done_repo
+
+brief_repo
+echo notes > notes.md
+ctx brief
+B=$(cat "$BRIEF")
+assert_has "with no run, it says nothing records what the change started from" "$B" "no run context"
+assert_has "with no stamp, it says so" "$B" "NO STAMP in .harness/stamp"
+assert_has "a docs-only change is profile checks" "$B" "harness: profile: checks"
+assert_has "and a quick review" "$B" "**quick**"
+assert_no "with no test focus" "$B" "test changes must not drop guarantees"
+assert_has "documentation gets its own" "$B" "documentation changed"
+done_repo
+
+# No authority: --explain and --files cannot answer, and the brief says so.
+brief_repo
+git checkout -q --orphan stray
+git -c core.hooksPath=/dev/null commit -qm stray
+ctx brief
+assert_eq "a brief with nothing to explain is still written" "$RC" 0
+B=$(cat "$BRIEF")
+assert_has "saying --explain failed" "$B" "\`scripts/harness/verify --explain\` FAILED (exit 2)"
+assert_has "with the gate's own reason" "$B" "no authority commit"
+assert_has "and that the change set could not be read" "$B" "The change set could not be read"
+assert_has "and the tier as deep" "$B" "**deep**"
 done_repo
 
 fi # want run
@@ -3387,6 +3535,7 @@ assert_eq "an inert-only change after a full verification reuses it" "$RC" 0
 assert_eq "the stamp says reused" "$(stamp_field mode)" "reused"
 assert_eq "and names the evidence: the tree the tests ran on" "$(stamp_field evidence)" "$EVIDENCE"
 assert_eq "and the mode that evidence ran in" "$(stamp_field evidence_mode)" "full"
+assert_eq "and the profile of those tests" "$(stamp_field profile)" "full"
 assert_eq "its tree is this one" "$(stamp_field tree)" "$(worktree_tree)"
 assert_eq "it keeps the evidence's selection" "$(stamp_field selection)" "FULL --full"
 assert_eq "against the same base" "$(stamp_field base)" "$(git rev-parse master)"
@@ -3428,6 +3577,7 @@ run_id=-
 STAMP
 gate --reuse
 assert_eq "a v2 stamp written before P6 is reused" "$RC" 0
+assert_eq "one with no profile= line too, and the reuse records the profile of its evidence" "$(stamp_field profile)" "full"
 done_reuse
 
 # The hook accepts a reused stamp as it accepts a fresh one, and no more.
@@ -3558,6 +3708,7 @@ echo more >> reports/r.md
 gate --reuse
 assert_eq "a selection the selector still asks for is reused" "$RC" 0
 assert_eq "recording that the evidence was a selection" "$(stamp_field evidence_mode)" "changed"
+assert_eq "and its profile, scoped" "$(stamp_field profile)" "scoped"
 assert_eq "and keeping its targets" "$(stamp_field target)" "spec/a.test.ts"
 assert_has "the selector read this change" "$(cat "$SIG/selector.in")" "reports/r.md"
 echo more >> docs/d.md
@@ -4113,7 +4264,15 @@ case "$1 $2" in
       # a stacked pull request (8 or 9) is based on feature until something moves
       # it; CHILD_BASE says where it already points
       baseRefName) case "$3" in 8|9) echo "${CHILD_BASE:-feature}" ;; *) echo master ;; esac ;;
+      # the base's tip as GitHub reports it: BASE_OID, or master in the bare
+      # repository BASE_REMOTE, or master as origin has it here
+      baseRefOid)
+        if [ -n "${BASE_OID:-}" ]; then echo "$BASE_OID"
+        elif [ -n "${BASE_REMOTE:-}" ]; then git --git-dir="$BASE_REMOTE" rev-parse master
+        else git rev-parse refs/remotes/origin/master; fi ;;
     esac ;;
+  # a comment on the pull request; COMMENT_FAIL, one that cannot be posted
+  "pr comment") [ -z "${COMMENT_FAIL:-}" ] || exit 1 ;;
   "pr checks")
     # --help is how land learns whether this gh can read the buckets at all: GH_OLD_GH
     # answers with the help of one from before gh 2.50.0, where the flag is not there.
@@ -5416,10 +5575,8 @@ assert_eq "--tier from another checkout prints the minimum of the paths" "$OUT" 
 assert_has "saying the floor was not judged" "$ERR" "the floor is not judged here"
 assert_no "without running the guard on the wrong code" "$ERR" "floor stub"
 LAND_ENV=""
-landing --tier
-assert_eq "--tier without a pull request is not in this version" "$RC" 2
 landing --tier 7 8
-assert_eq "and takes one pull request" "$RC" 2
+assert_eq "--tier takes one pull request" "$RC" 2
 
 # The change's own lists, read as text: a Deep path it adds counts, one it removes
 # still counts, a quick path it adds does not - and nothing in it runs.
@@ -5609,21 +5766,63 @@ assert_eq "at the tier it needs" "$RC" 1
 assert_has "and no lower" "$OUT" "below the minimum its files set, deep: it touches db/x.sql, a Deep path"
 done_repo
 
+# --tier with no pull request: the change in this checkout, as the gate's --files
+# reads it, held to the same rules - the same minimum as the pull request with
+# those files, and the one the review brief takes.
+new_repo; with_land; with_gate; with_run
+printf '.harness/\n' > .gitignore
+echo 'HARNESS_REVIEW_DEEP_PATHS="db/**"' >> scripts/harness/config.sh
+git add -A && git commit -qm harness --no-verify
+git update-ref refs/remotes/origin/master HEAD
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+git switch -qc feature
+for case in db/x.sql:deep src/a.ts:standard docs/guide.md:quick; do
+  f=${case%:*}
+  mkdir -p "$(dirname "$f")" && echo x > "$f"
+  LAND_ENV=""
+  tiering
+  assert_eq "--tier with no pull request: $f is ${case#*:}" "$OUT" "${case#*:}"
+  assert_no "asking GitHub nothing: $f" "$LOG" "api"
+  LOCAL=$OUT
+  git add -A && git commit -qm "$f" --no-verify
+  LAND_ENV="HEAD_SHA=local FILES=$f"
+  tiering 7
+  assert_eq "the same minimum as the pull request with that file: $f" "$LOCAL" "$OUT"
+  sh scripts/harness/run brief >/dev/null
+  assert_has "and the one the review brief takes: $f" "$(cat .harness/review-brief.md)" "**$OUT**, from"
+  git reset -q --hard HEAD~1
+done
+mkdir -p db && echo x > db/x.sql
+mv scripts/harness/verify scripts/harness/verify.away
+tiering
+assert_eq "a change set the gate cannot read is deep" "$OUT" "deep"
+assert_has "saying why" "$ERR" "its change set could not be read"
+mv scripts/harness/verify.away scripts/harness/verify
+done_repo
+
 # Mode B, HARNESS_LAND_VERIFY=local: land waits for no CI and merges on the stamp in
-# this checkout instead - its tree the head's, its base in the head's history, and
-# docs-only only for a change the gate's own --explain calls docs-only.
+# a clean checkout at the head instead - its tree the head's, its base the base
+# branch's tip as fetched and as GitHub reports it, and covering what the BASE's
+# gate, run with --explain, requires. The gate here is a stub: EXPLAIN is its
+# selection line (docs-only by default), AGAINST the base it names, EXPLAIN_FAIL a
+# gate that fails and NO_SELECTION one that says nothing.
 new_repo; with_land
-printf '#!/bin/sh\necho "harness: selection: ${EXPLAIN:-docs-only}"\n' > scripts/harness/verify
+printf 'gh.log*\nland.*\n.harness/\n' >> .git/info/exclude
+cat > scripts/harness/verify <<'LBEOF'
+#!/bin/sh
+[ -z "${EXPLAIN_FAIL:-}" ] || exit 1
+echo "harness: --explain - the change against ${AGAINST:-$(git merge-base origin/master HEAD | cut -c1-7)}; nothing runs and nothing is recorded"
+[ -n "${NO_SELECTION:-}" ] || echo "harness: selection: ${EXPLAIN:-docs-only - nothing that needs tests changed}"
+LBEOF
 chmod +x scripts/harness/verify
 git add -A && git commit -qm base --no-verify
-LB_BASE=$(git rev-parse HEAD)
 mkdir -p .harness
-# A stamp as the gate writes it: $1 its mode, $2 its tree, $3 its base.
+# A stamp as the gate writes it: $1 its mode, $2 its tree, $3 its base, $4 more
+# lines (targets, evidence_mode=) as printf's %b reads them.
 lb_stamp() {
-  printf 'norma.stamp/2\nat=2026-12-10T00:00:00Z\nbranch=feature\nmode=%s\nselection=%s\nbase=%s\ntree=%s\nevidence=%s\nrun_id=nr_test\n' \
-    "$1" "$1" "$3" "$2" "$2" > .harness/stamp
+  printf 'norma.stamp/2\nat=2026-12-10T00:00:00Z\nbranch=feature\nmode=%s\nselection=%s\n%bbase=%s\ntree=%s\nevidence=%s\nrun_id=nr_test\n' \
+    "$1" "$1" "${4:-}" "$3" "$2" "$2" > .harness/stamp
 }
-LANDING_TREE=$(git rev-parse HEAD^{tree})
 # Without the setting, nothing changes: CI is waited for and no stamp is read.
 LAND_ENV="HEAD_SHA=local"
 landing 7
@@ -5632,20 +5831,40 @@ assert_has "waiting for its checks" "$LOG" "pr checks 7 -R me/app --watch"
 assert_no "and reading no stamp" "$OUT" "local evidence"
 echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
 git add -A && git commit -qm modeb --no-verify
+# origin is a bare repository from here on, so land's fetch of the base is real;
+# its path ends in me/app.git, so the pull request is still me/app#7.
+LB_REMOTE="$R.remote/me/app.git"
+mkdir -p "$R.remote/me" && git init -q --bare "$LB_REMOTE"
+git remote set-url origin "$LB_REMOTE"
+git push -q origin master --no-verify
+git fetch -q origin && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+LB_BASE=$(git rev-parse HEAD)
+git switch -q -c feature
+mkdir -p src && echo a > src/a.ts && git add -A && git commit -qm change --no-verify
 LANDING_TREE=$(git rev-parse HEAD^{tree})
+BRANCH_ONLY=1
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE"
 landing 7
 assert_eq "on local evidence, no stamp is refused" "$RC" 1
 assert_has "saying so" "$OUT" "no verification stamp in this checkout"
 assert_no "merging nothing" "$LOG" "pr merge"
 assert_no "and waiting for no CI" "$LOG" "pr checks 7 -R me/app --watch"
+lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+echo stray > stray.txt
+landing 7
+assert_eq "a checkout with a file the head does not have is refused" "$RC" 1
+assert_has "saying so" "$OUT" "this checkout has changes the head does not"
+assert_no "merging nothing" "$LOG" "pr merge"
+rm stray.txt
 lb_stamp changed "$(git hash-object -t tree /dev/null)" "$LB_BASE"
 landing 7
 assert_eq "a stamp for another tree is refused" "$RC" 1
 assert_has "naming both trees" "$OUT" "and $(git rev-parse HEAD | cut -c1-7) is tree $LANDING_TREE"
 assert_no "merging nothing" "$LOG" "pr merge"
 # The mutant: the same land without the tree comparison lands that stamp, so the
-# assertion above is what holds the comparison in place.
-sed 's/\[ "\$le_tree" = "\$le_head_tree" \]/true/' scripts/harness/land > "$R/land.mutant"
+# assertion above is what holds the comparison in place. Being a change to the
+# checkout itself, it skips the clean-checkout check too.
+sed 's/\[ "\$le_tree" = "\$le_head_tree" \]/true/; s/\[ -z "\$le_dirty" \]/true/' scripts/harness/land > "$R/land.mutant"
 cp scripts/harness/land "$R/land.keep"; cp "$R/land.mutant" scripts/harness/land
 landing 7
 assert_eq "a land that skips the tree comparison would land it (the mutant)" "$RC" 0
@@ -5654,32 +5873,131 @@ lb_stamp changed "$LANDING_TREE" 0123456789abcdef0123456789abcdef01234567
 landing 7
 assert_eq "a stamp whose base is not in the head's history is refused" "$RC" 1
 assert_has "saying so" "$OUT" "is not in the history of"
+# The base moves on after the stamp: the head still has the old base in its
+# history, GitHub says nothing is behind, and the stamp judged an older base.
+git switch -q master
+echo news > NEWS.md && git add -A && git commit -qm news --no-verify
+git push -q origin master --no-verify
+LB_TIP=$(git rev-parse HEAD)
+git switch -q feature
+lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+landing 7
+assert_eq "a stamp against a base that has moved on is refused" "$RC" 1
+assert_has "saying against what and where the base is now" "$OUT" "the stamp was verified against $(echo "$LB_BASE" | cut -c1-7), and master is now at $(echo "$LB_TIP" | cut -c1-7) - bring master in, verify again on the current base"
+assert_no "merging nothing" "$LOG" "pr merge"
+git merge -q --no-edit --no-verify master
+LB_BASE=$LB_TIP
+LANDING_TREE=$(git rev-parse HEAD^{tree})
+lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+LAND_ENV="HEAD_SHA=local BASE_OID=0123456789abcdef0123456789abcdef01234567"
+landing 7
+assert_eq "a base GitHub reports elsewhere than the fetch found it is refused" "$RC" 1
+assert_has "saying both" "$OUT" "master is at $LB_BASE as fetched and at 0123456789abcdef0123456789abcdef01234567 as GitHub reports it"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE"
+git remote set-url origin "$R.remote/gone/me/app.git"
+landing 7
+assert_eq "a base that cannot be fetched is refused" "$RC" 1
+assert_has "saying so" "$OUT" "could not fetch master, the base of me/app#7"
+git remote set-url origin "$LB_REMOTE"
 lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
-LAND_ENV="HEAD_SHA=local EXPLAIN=src/a"
+export EXPLAIN=src/a
 landing 7
 assert_eq "a docs-only stamp on a change that needs tests is refused" "$RC" 1
 assert_has "saying so" "$OUT" "the stamp is docs-only, and me/app#7 changes what needs tests"
 assert_no "merging nothing" "$LOG" "pr merge"
-LAND_ENV="HEAD_SHA=local"
+unset EXPLAIN
 landing 7
-assert_eq "a docs-only stamp lands a change the gate calls docs-only" "$RC" 0
-lb_stamp changed "$LANDING_TREE" "$LB_BASE"
-LAND_ENV=""
+assert_eq "a docs-only stamp lands a change the base's gate calls docs-only" "$RC" 0
+export EXPLAIN="FULL scripts/harness/verify - a mandatory trigger, before any selector"
+lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+landing 7
+assert_eq "a selection where the base's gate requires the full suite is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the gate of master requires the full suite of me/app#7 (FULL scripts/harness/verify - a mandatory trigger, before any selector), and the stamp is changed"
+assert_no "merging nothing" "$LOG" "pr merge"
+lb_stamp reused "$LANDING_TREE" "$LB_BASE" 'target=src/a\nevidence_mode=changed\n'
+landing 7
+assert_eq "so is the reuse of a selection" "$RC" 1
+lb_stamp reused "$LANDING_TREE" "$LB_BASE" 'evidence_mode=full\n'
+landing 7
+assert_eq "the reuse of a full run covers it" "$RC" 0
+lb_stamp full "$LANDING_TREE" "$LB_BASE"
+landing 7
+assert_eq "as does a full run" "$RC" 0
+export EXPLAIN="none - no selector is enabled on the default branch, so a named run"
+lb_stamp selected "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+landing 7
+assert_eq "with no selector on the base, a named run is refused" "$RC" 1
+assert_has "the full suite is required" "$OUT" "requires the full suite of me/app#7"
+export EXPLAIN="src/a src/b"
+landing 7
+assert_eq "a selection missing a target the base's gate selects is refused" "$RC" 1
+assert_has "naming it" "$OUT" "the gate of master selects src/b for me/app#7, and the stamp did not run it"
+assert_no "merging nothing" "$LOG" "pr merge"
+lb_stamp reused "$LANDING_TREE" "$LB_BASE" 'target=src/a\ntarget=src/b\nevidence_mode=docs-only\n'
+landing 7
+assert_eq "the reuse of a run that ran no test is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the stamp reuses 'docs-only', not a run land accepts"
+lb_stamp selected "$LANDING_TREE" "$LB_BASE" 'target=src/b\ntarget=src/a\n'
+landing 7
+assert_eq "a selection with every target the base's gate selects lands" "$RC" 0
+unset EXPLAIN
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE EXPLAIN_FAIL=1"
+landing 7
+assert_eq "a base gate that cannot explain the change is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the gate of master could not say what me/app#7 requires"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE NO_SELECTION=1"
+landing 7
+assert_eq "an explanation with no selection is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the gate of master gave no single selection for me/app#7"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE AGAINST=0000000"
+landing 7
+assert_eq "an explanation against another base is refused" "$RC" 1
+assert_has "saying so" "$OUT" "the gate of master did not judge me/app#7 against $(echo "$LB_BASE" | cut -c1-7)"
+LAND_ENV="BASE_REMOTE=$LB_REMOTE"
 landing 7
 assert_eq "from a checkout not at the head it is refused" "$RC" 1
 assert_has "saying so" "$OUT" "this checkout is not at the head of me/app#7"
 assert_no "merging nothing" "$LOG" "pr merge"
-LAND_ENV="HEAD_SHA=local BEHIND=start"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE BEHIND=start"
 landing 7
 assert_eq "a pull request behind its base is refused" "$RC" 1
+assert_has "saying how to bring it up to date" "$OUT" "me/app#7 is behind its base, and on local evidence land does not update it - bring it up to date locally, verify, push, and land again - nothing merged"
 assert_no "never updated" "$LOG" "update-branch"
-LAND_ENV="HEAD_SHA=local"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE COMMENT_FAIL=1"
+landing 7
+assert_eq "an acceptance that cannot be recorded is refused" "$RC" 1
+assert_has "saying so" "$OUT" "could not record the acceptance on me/app#7 - nothing merged"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE"
 landing 7
 assert_eq "a stamp for the head's tree lands it" "$RC" 0
 assert_no "without waiting for CI" "$LOG" "pr checks 7 -R me/app --watch"
-assert_has "saying what it accepted" "$OUT" "accepted on local evidence: stamp tree $LANDING_TREE, mode changed, run nr_test"
+assert_has "saying what it accepted" "$OUT" "accepted on local evidence: stamp tree $LANDING_TREE, mode selected, run nr_test"
 assert_has "recording it on the pull request" "$LOG" "pr comment 7 -R me/app --body land: accepted on local evidence: stamp tree $LANDING_TREE"
 assert_has "and merging pinned to the head" "$LOG" "pr merge 7 -R me/app --merge --match-head-commit $(git rev-parse HEAD)"
+assert_nofile "leaving nothing of the base's gate behind" "$(ls -d .harness/land.* 2>/dev/null || echo .harness/land.none)"
+# The branch's own gate does not decide: one that calls everything docs-only is
+# not the one asked, the base's is.
+printf '#!/bin/sh\necho "harness: --explain - the change against $(git merge-base origin/master HEAD | cut -c1-7); x"\necho "harness: selection: docs-only - nothing that needs tests changed"\n' > scripts/harness/verify
+git add -A && git commit -qm "call myself docs-only" --no-verify
+LANDING_TREE=$(git rev-parse HEAD^{tree})
+lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
+export EXPLAIN=src/a
+landing 7
+assert_eq "a branch that rewrites its own gate to say docs-only is still refused" "$RC" 1
+assert_has "on the base's gate's word" "$OUT" "the stamp is docs-only, and me/app#7 changes what needs tests"
+unset EXPLAIN
+BRANCH_ONLY=""
+rm -rf "$R.remote"
+done_repo
+# A value of HARNESS_LAND_VERIFY land does not know is refused, never read as ci.
+new_repo; with_land
+echo 'HARNESS_LAND_VERIFY=remote' >> scripts/harness/config.sh
+LAND_ENV="HEAD_SHA=local"
+landing 7
+assert_eq "an unknown HARNESS_LAND_VERIFY is refused" "$RC" 2
+assert_has "naming it" "$OUT" "land: HARNESS_LAND_VERIFY must be local, ci or unset, not 'remote'"
+assert_no "merging nothing" "$LOG" "pr merge"
 done_repo
 rm -rf "$FAKE_BIN"
 
