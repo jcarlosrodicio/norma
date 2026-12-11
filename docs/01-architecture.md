@@ -136,7 +136,10 @@ A fresh stamp has no `evidence_mode` line, exactly as before reuse existed.
 only profile that runs no test, and no broader than docs-only is - `full` for
 `full`, and `scoped` for `selected` and `changed`; a `reused` stamp takes the
 profile of the evidence it stands on. `verify --explain` prints the same name with
-its reason. The header stays `norma.stamp/2`: every reader takes its keys by name,
+its reason, with one exception: with no selector enabled nothing defines what the
+change requires, so there the profile it prints is `full` - the policy mode B of
+`land` holds a stamp to - while a named run is still recorded as the profile it
+ran. The header stays `norma.stamp/2`: every reader takes its keys by name,
 so a stamp without the line - written before it existed - is read as before.
 
 `base` is the commit this branch left the default branch at, found exactly as the

@@ -1665,6 +1665,8 @@ RS_OUT
 #
 # The profile names that decision and nothing more - no classification of its own:
 # checks where the outcome is docs-only, scoped for a selection, full for the suite.
+# With no selector there is no required set, so what the change requires is the
+# whole suite: full, though a named run is still recorded as what it ran.
 explain() {
   echo "harness: --explain - the change against $(printf '%.7s' "$VERIFY_AUTH"); nothing runs and nothing is recorded"
   if [ -n "$VERIFY_TRIGGER" ]; then
@@ -1676,7 +1678,7 @@ explain() {
   elif [ "$VERIFY_ENABLED" = no ]; then
     echo "harness: selection: none - no selector is enabled on the default branch, so a named run"
     echo "  runs what it names and --full the suite"
-    echo "harness: profile: scoped - a named run, the targets it names; full with --full"
+    echo "harness: profile: full - no selector enabled, so the whole suite is required"
   else
     if [ -n "$VERIFY_MAP" ]; then
       echo "harness: the impact map, $VERIFY_MAP, base and head:"
