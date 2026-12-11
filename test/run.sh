@@ -7994,13 +7994,22 @@ cat > "$PQ/hang.sh" <<'HANG'
 echo ""
 echo "the hang group"
 sleep 60 &
-printf '%s\n' "$!" > "$SENTINEL"
+printf '%s\n' "$!" > "$SENTINEL.tmp"
+mv "$SENTINEL.tmp" "$SENTINEL"
 wait
 HANG
 mkdir -p "$PQ/scratch"
 TMPDIR=$PQ/scratch SENTINEL="$PQ/sleeper" sh "$PAR" "$PQ/hang.sh" hang >/dev/null 2>&1 &
 IRUN=$!
 wait_for "$PQ/sleeper"
+# The pid is published by an atomic mv, so the sentinel never exists empty on
+# disk; waiting for content as well keeps a loaded machine from handing the
+# assertions below an empty file, which would make them check nothing.
+wait_n=0
+while [ ! -s "$PQ/sleeper" ] && [ "$wait_n" -lt 100 ]; do
+  sleep 0.1
+  wait_n=$((wait_n + 1))
+done
 # Each precondition is asserted, so the check below cannot pass by checking
 # nothing: the sentinel exists, names a pid, and that sleeper is running.
 assert_file "the interrupted group started its sleeper" "$PQ/sleeper"
@@ -8020,6 +8029,9 @@ while [ -n "$SLEEPER" ] && [ "$gn" -lt 50 ]; do
   if ! kill -0 "$SLEEPER" 2>/dev/null; then gone=yes; break; fi
   sleep 0.1
 done
+# Killed by pid, as a serial run would be: in the unlikely window where the
+# sleeper has just died and the pid was reused, this signals an unrelated
+# process - the liveness check above is what the assertion rests on, not this.
 if [ "$gone" = no ] && [ -n "$SLEEPER" ]; then kill -9 "$SLEEPER" 2>/dev/null || :; fi
 set +e; wait "$IRUN"; IRC=$?; set -e
 assert_eq "an interrupted runner fails" "$([ "$IRC" -ne 0 ] && echo failed)" "failed"

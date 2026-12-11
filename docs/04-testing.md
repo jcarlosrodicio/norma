@@ -48,6 +48,10 @@ What an interrupted parallel run cleans up, checked on macOS under `sh` and
 | TERM, INT, HUP | the runner's whole process group (a tool's timeout or cancel, Ctrl-C, a closed terminal) | killed | removed |
 | KILL | the runner's pid | **left running** to the end of their group | left under `$TMPDIR` |
 
+The interrupted-parallel-run test in `test/run.sh` covers one row of that table:
+TERM to the runner's pid. Every other row - INT and HUP, the whole process
+group, and KILL - was checked by hand on macOS, under `sh` and `dash`.
+
 On INT, TERM or HUP the runner walks its children's process tree (`ps`), sends
 TERM to every process it finds, then KILL to the same list. Two limits it does
 not try to cover: nothing can trap KILL, so a runner killed outright leaves its
