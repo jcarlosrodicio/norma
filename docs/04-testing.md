@@ -28,12 +28,35 @@ groups to `test/parallel.sh`: one child, `sh test/run.sh <group>`, per group, ea
 with its own log, at most N at a time. The report is the serial report, byte for
 byte, printed in `--list` order and closed by ONE summed summary line, so a group
 that finishes early cannot reorder it. N is `--jobs`, then `NORMA_TEST_JOBS`, then
-a default of `min(4, cpus/2)` lowered by the 1-minute load average: a heuristic
-read once at the start, not a scheduler and not a lock, so three agents verifying
-in three worktrees treat the machine as one. A child that exits without printing
-a summary line cannot have passed - it is named, counted as one failure and fails
-the run - and INT, TERM and HUP kill every child and its descendants and remove
-the logs. With no flag the suite is exactly the serial one it has always been.
+a default of `min(4, cpus/2)`, lowered to `cpus - floor(load1)` when that is
+smaller, and never below one. It is computed **once, at the start**, from the cpu
+count and the 1-minute load average - which itself lags what is running. It is
+not a scheduler and not a lock: nothing is shared between runs, so several
+verifications started at once each read the load at their own start, before the
+others have raised it, and together they can still oversubscribe the machine.
+`--jobs` or `NORMA_TEST_JOBS` is the way to hold a run down when you know better.
+A child that exits without printing a summary line cannot have passed - it is
+named, counted as one failure and fails the run. With no flag the suite is
+exactly the serial one it has always been.
+
+What an interrupted parallel run cleans up, checked on macOS under `sh` and
+`dash` with a fixture group that runs nested shells and background `sleep`s:
+
+| Signal | Sent to | Children and descendants | Logs |
+| --- | --- | --- | --- |
+| TERM, INT, HUP | the runner's pid | killed | removed |
+| TERM, INT, HUP | the runner's whole process group (a tool's timeout or cancel, Ctrl-C, a closed terminal) | killed | removed |
+| KILL | the runner's pid | **left running** to the end of their group | left under `$TMPDIR` |
+
+On INT, TERM or HUP the runner walks its children's process tree (`ps`), sends
+TERM to every process it finds, then KILL to the same list. Two limits it does
+not try to cover: nothing can trap KILL, so a runner killed outright leaves its
+groups running exactly as a killed serial suite would; and a process that is no
+longer a descendant when the walk happens - one that ignores TERM and whose
+parent shell a group-wide TERM already ended - is not found. The serial suite has
+no trap of its own and cleans up nothing. And a runner started with `&` from a
+non-interactive shell inherits INT as ignored, which POSIX does not let a script
+trap, so INT does nothing to it there; TERM does.
 
 `test/run.sh --list` prints, in file order: `gate`, `stamp`, `lifecycle`,
 `contract`, `run`, `records`, `clock`, `floor`, `hook`, `selector`, `trusted`,

@@ -13,15 +13,18 @@
 # `--jobs 1` on the whole suite is the check for it.
 #
 # N: `--jobs` wins, then NORMA_TEST_JOBS, then a default that keeps the machine
-# usable - min(4, cpus/2), lowered by the 1-minute load average, so three agents
-# verifying in three worktrees at once do not saturate the box. It is a
-# heuristic read once at the start, not a scheduler and not a cross-process
-# lock. On an 8-core Mac with a load average of 2 it is 4, with 6 it is 2, and
-# with 9 it is 1.
+# usable - min(4, cpus/2), lowered to cpus - floor(load1) when that is smaller.
+# It is computed once, at the start, from the cpu count and the 1-minute load
+# average: not a scheduler and not a cross-process lock. Several runs started at
+# once each read the load before the others raise it, and can still
+# oversubscribe the machine together. On an 8-core Mac with a load average of 2
+# it is 4, with 6 it is 2, and with 9 it is 1.
 #
 # A child that exits without printing a summary line cannot have passed: it is
 # named, counted as one failure, and whatever it printed is shown. INT, TERM and
-# HUP kill every child and its descendants and remove the logs.
+# HUP - to this pid or to its whole process group - kill every child and every
+# descendant still in its tree, and remove the logs. KILL cannot be trapped: the
+# groups then run on and the logs stay. docs/04-testing.md has the table.
 set -e
 
 die() { printf 'norma test suite: %s\n' "$1" >&2; exit 2; }

@@ -8001,20 +8001,30 @@ mkdir -p "$PQ/scratch"
 TMPDIR=$PQ/scratch SENTINEL="$PQ/sleeper" sh "$PAR" "$PQ/hang.sh" hang >/dev/null 2>&1 &
 IRUN=$!
 wait_for "$PQ/sleeper"
+# Each precondition is asserted, so the check below cannot pass by checking
+# nothing: the sentinel exists, names a pid, and that sleeper is running.
+assert_file "the interrupted group started its sleeper" "$PQ/sleeper"
 SLEEPER=$(cat "$PQ/sleeper" 2>/dev/null || :)
+case $SLEEPER in ''|*[!0-9]*) SLEEPER="" ;; esac
+assert_eq "and it is alive before the interrupt" \
+  "$([ -n "$SLEEPER" ] && kill -0 "$SLEEPER" 2>/dev/null && echo alive)" "alive"
 kill -TERM "$IRUN"
-set +e; wait "$IRUN"; IRC=$?; set -e
-assert_eq "an interrupted runner fails" "$([ "$IRC" -ne 0 ] && echo failed)" "failed"
+# The sleeper must be gone within seconds of the TERM - not when its sleep runs
+# out: a runner that only waited for its children would pass a check made after
+# `wait`. It is checked first, and killed if it is still there, so the runner
+# can finish either way.
 gone=no
 gn=0
-while [ "$gn" -lt 20 ]; do
+while [ -n "$SLEEPER" ] && [ "$gn" -lt 50 ]; do
   gn=$((gn + 1))
-  if [ -z "$SLEEPER" ] || ! kill -0 "$SLEEPER" 2>/dev/null; then gone=yes; break; fi
+  if ! kill -0 "$SLEEPER" 2>/dev/null; then gone=yes; break; fi
   sleep 0.1
 done
+if [ "$gone" = no ] && [ -n "$SLEEPER" ]; then kill -9 "$SLEEPER" 2>/dev/null || :; fi
+set +e; wait "$IRUN"; IRC=$?; set -e
+assert_eq "an interrupted runner fails" "$([ "$IRC" -ne 0 ] && echo failed)" "failed"
 assert_eq "and leaves no child process behind" "$gone" "yes"
 assert_eq "and no temporary directory" "$(ls -A "$PQ/scratch" | wc -l | tr -d ' ')" "0"
-if [ "$gone" = no ]; then kill -9 "$SLEEPER" 2>/dev/null || :; fi
 
 rm -rf "$PQ"
 fi # want partition
