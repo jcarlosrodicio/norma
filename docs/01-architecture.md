@@ -117,6 +117,7 @@ norma.stamp/2
 at=2026-12-04T17:00:00Z          # UTC
 branch=<branch>                  # git symbolic-ref -q --short HEAD, or HEAD when detached
 mode=selected|changed|full|docs-only|reused
+profile=checks|scoped|full        # since 0.30.0; readers do not require it
 selection=<the targets on one line, docs-only, or FULL <reason>>
 target=<one line per target run; none for full and docs-only>
 base=<the authority commit, or ->
@@ -129,6 +130,13 @@ run_id=<the run's id, or ->
 A reused stamp keeps the `selection` and `target` lines of the evidence it stands
 on, so a reuse of a reuse still names the tests that ran and the tree they ran on.
 A fresh stamp has no `evidence_mode` line, exactly as before reuse existed.
+
+`profile` names the gate's decision and adds none: `checks` for `docs-only` - the
+only profile that runs no test, and no broader than docs-only is - `full` for
+`full`, and `scoped` for `selected` and `changed`; a `reused` stamp takes the
+profile of the evidence it stands on. `verify --explain` prints the same name with
+its reason. The header stays `norma.stamp/2`: every reader takes its keys by name,
+so a stamp without the line - written before it existed - is read as before.
 
 `base` is the commit this branch left the default branch at, found exactly as the
 floor guard's `floor_base` finds it (`origin/HEAD`, `origin/main`,
@@ -381,7 +389,7 @@ their **union**, so a change can only add to its own obligations:
 
 `verify --explain` prints, per changed path, the use cases each side's map
 gives it and why, then the selection `--changed` would run - with no gates, no
-tests, no record and the stamp left alone.
+tests, no record and the stamp left alone - and `profile: <name> - <reason>`.
 
 #### The selector
 
@@ -1347,9 +1355,12 @@ name:
 
 `land --tier <pr>` prints the minimum on stdout and the reasons on stderr. From a
 checkout at the head it judges the floor too; from anywhere else it says the floor
-was not judged, which can only raise the minimum, to deep, at `--review`. The form
-without a pull request, which would read the change from `verify --files`, is not
-implemented yet.
+was not judged, which can only raise the minimum, to deep, at `--review`.
+`land --tier` with no pull request computes the same minimum for the change in this
+checkout - committed or not - reading its files from `verify --files` and its
+`config.sh` from the working tree as text, and judging the floor here; it asks
+GitHub nothing, and never counts `scripts/harness/` as a norma upgrade, so such a
+change is deep there. It is what `run brief` puts in the review brief.
 
 **`land --review <pr> tier=<t> blocking=<n> unresolved=<n>`**, with tiers on:
 
