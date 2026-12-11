@@ -194,9 +194,19 @@ SUITE_GROUPS="gate stamp lifecycle contract run records clock floor hook selecto
 # spaces, so one `case` answers "was this group asked for" without word splitting.
 SELECTED=""
 list_only=0
+# Off by default: `./test/run.sh` is the serial suite it has always been.
+# `--parallel` and `--jobs N` hand the groups to test/parallel.sh instead.
+parallel=0
+JOBS=""
+jobs_given=0
+jobs_awaiting=0
 for arg in "$@"; do
+  if [ "$jobs_awaiting" -eq 1 ]; then JOBS=$arg; jobs_awaiting=0; continue; fi
   case $arg in
     --list) list_only=1 ;;
+    --parallel) parallel=1 ;;
+    --jobs) jobs_awaiting=1; jobs_given=1 ;;
+    --jobs=*) JOBS=${arg#--jobs=}; jobs_given=1 ;;
     '')
       printf 'norma test suite: empty group name\n' >&2
       printf 'groups: %s\n' "$SUITE_GROUPS" >&2
@@ -219,6 +229,20 @@ for arg in "$@"; do
       esac ;;
   esac
 done
+
+if [ "$jobs_awaiting" -eq 1 ]; then
+  printf 'norma test suite: --jobs needs a value\n' >&2
+  exit 2
+fi
+if [ "$jobs_given" -eq 1 ]; then
+  case $JOBS in ''|*[!0-9]*) valid=0 ;; *) valid=1 ;; esac
+  if [ "$valid" -eq 1 ] && [ "$JOBS" -lt 1 ]; then valid=0; fi
+  if [ "$valid" -eq 0 ]; then
+    printf "norma test suite: --jobs takes a positive number, not '%s'\n" "$JOBS" >&2
+    exit 2
+  fi
+  parallel=1
+fi
 
 if [ "$list_only" -eq 1 ]; then
   if [ "$#" -ne 1 ]; then
@@ -249,6 +273,21 @@ groups_selected() {
   done
   return 1
 }
+
+# --------------------------------------------------------- the parallel runner
+# The groups selected, in `--list` order, one child each and bounded: the whole
+# work lives in test/parallel.sh, so this file still owns only what to run and
+# the report stays the serial one. With no flag none of this is reached.
+if [ "$parallel" -eq 1 ]; then
+  PGROUPS=""
+  for pg in $SUITE_GROUPS; do
+    if want "$pg"; then PGROUPS="$PGROUPS $pg"; fi
+  done
+  if [ -n "$JOBS" ]; then
+    exec sh "$HOME_DIR/test/parallel.sh" --jobs "$JOBS" "$HOME_DIR/test/run.sh" $PGROUPS
+  fi
+  exec sh "$HOME_DIR/test/parallel.sh" "$HOME_DIR/test/run.sh" $PGROUPS
+fi
 
 if want gate; then
 # ---------------------------------------------------------------- the gate ----
@@ -7210,10 +7249,10 @@ map_unknown=$(awk '$1 == "uc" { for (i = 3; i <= NF && $i !~ /^#/; i++) print $i
 assert_eq "every target in impact.map is a group --list prints" "$map_unknown" ""
 ADAPTER=$(cd "$HOME_DIR" && sh -c '. scripts/harness/config.sh; run() { echo "RUN $*"; }
   harness_test_selected land trusted; harness_test_selected land "what I verified"; harness_test_selected' 2>&1)
-assert_eq "the adapter runs the groups selected, and the suite otherwise" "$ADAPTER" "RUN ./test/run.sh land trusted
+assert_eq "the adapter runs the groups selected, and the suite otherwise" "$ADAPTER" "RUN ./test/run.sh --parallel land trusted
 harness: 'what I verified' is not a test group - the whole suite runs
-RUN ./test/run.sh
-RUN ./test/run.sh"
+RUN ./test/run.sh --parallel
+RUN ./test/run.sh --parallel"
 
 
 # A prefix assignment to a command leaks: under macOS sh (bash 3.2 in sh mode) the
@@ -7234,6 +7273,133 @@ dropped=$(awk '
   }
 ' "$SUITE")
 assert_eq "every dash pass drops VSH on the next line" "$dropped" ""
+
+# The parallel runner: `--jobs N` re-execs each group as its own child
+# (test/parallel.sh) and prints the report a serial run prints. The tests drive
+# it with a tiny fixture suite rather than the real one - same contract, a
+# second instead of minutes - so they can force the failures the real suite
+# never has.
+PQ=$(mktemp -d)
+mkdir -p "$PQ/tmp"
+cat > "$PQ/suite.sh" <<'FIXTURE'
+#!/bin/sh
+# A stand-in for test/run.sh: --list, one group per argument, the same report.
+case $1 in
+  --list) printf '%s\n' alpha beta gamma delta; exit 0 ;;
+esac
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
+echo ""
+echo "the $1 group"
+case $1 in
+  alpha) ok "alpha one"; ok "alpha two" ;;
+  beta) ok "beta one"; no "beta two" "it fails on purpose" ;;
+  gamma) exit 3 ;;
+  delta) kill -9 $$ ;;
+esac
+echo ""
+printf '%s passed, %s failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
+FIXTURE
+PAR=$HOME_DIR/test/parallel.sh
+
+# run the parallel runner against the fixture: OUT is the report, PERR the line
+# that says how many jobs it chose
+par() {
+  set +e
+  OUT=$(TMPDIR="$PQ/tmp" sh "$PAR" "$@" 2>"$PQ/stderr")
+  RC=$?
+  set -e
+  PERR=$(cat "$PQ/stderr")
+}
+
+par --jobs 2 "$PQ/suite.sh" alpha beta gamma
+assert_eq "the parallel runner sums the groups' counts" \
+  "$(printf '%s\n' "$OUT" | tail -1)" "3 passed, 2 failed"
+assert_eq "and fails when a group failed" "$RC" 1
+assert_eq "printing the groups in the order they were named" \
+  "$(printf '%s\n' "$OUT" | grep '^the [a-z]* group$' | tr '\n' ' ')" \
+  "the alpha group the beta group the gamma group "
+assert_has "a child that ends without a summary is named" "$OUT" \
+  "FAIL  gamma ended without a summary line (exit 3)"
+
+# One job is the serial report, byte for byte: the same blank lines, the same
+# per-group output and the same single summary line.
+par --jobs 1 "$PQ/suite.sh" alpha beta
+cat > "$PQ/expected" <<'EXPECTED'
+
+the alpha group
+  ok    alpha one
+  ok    alpha two
+
+the beta group
+  ok    beta one
+  FAIL  beta two
+        it fails on purpose
+
+3 passed, 1 failed
+EXPECTED
+assert_eq "one job prints the serial report" "$OUT" "$(cat "$PQ/expected")"
+
+# A group killed outright: the report cannot pass by saying nothing.
+par --jobs 3 "$PQ/suite.sh" delta
+assert_eq "a killed group fails the run" "$RC" 1
+assert_has "and is named with the status it died with" "$OUT" \
+  "FAIL  delta ended without a summary line (exit 137)"
+
+# The default is bounded: at least one, never more than the cap of four.
+par "$PQ/suite.sh" alpha
+JOBS_DEFAULT=$(printf '%s\n' "$PERR" \
+  | sed -n 's/^norma test suite: \([0-9][0-9]*\) jobs\{0,1\} at a time.*/\1/p')
+jobs_bounded=no
+case $JOBS_DEFAULT in 1|2|3|4) jobs_bounded=yes ;; esac
+assert_eq "the default job count is at least one and never above four" "$jobs_bounded" "yes"
+
+# And the flags that are not a count are refused before anything runs.
+for bad_jobs in 0 -1 three; do
+  set +e
+  sh "$SUITE" --jobs "$bad_jobs" >/dev/null 2>&1
+  RC=$?
+  set -e
+  assert_eq "--jobs $bad_jobs is refused" "$RC" 2
+done
+set +e
+sh "$SUITE" --jobs >/dev/null 2>&1
+RC=$?
+set -e
+assert_eq "--jobs with no value is refused" "$RC" 2
+
+# Interrupted: no child left running and no temporary directory left behind.
+cat > "$PQ/hang.sh" <<'HANG'
+#!/bin/sh
+echo ""
+echo "the hang group"
+sleep 60 &
+printf '%s\n' "$!" > "$SENTINEL"
+wait
+HANG
+mkdir -p "$PQ/scratch"
+TMPDIR=$PQ/scratch SENTINEL="$PQ/sleeper" sh "$PAR" "$PQ/hang.sh" hang >/dev/null 2>&1 &
+IRUN=$!
+wait_for "$PQ/sleeper"
+SLEEPER=$(cat "$PQ/sleeper" 2>/dev/null || :)
+kill -TERM "$IRUN"
+set +e; wait "$IRUN"; IRC=$?; set -e
+assert_eq "an interrupted runner fails" "$([ "$IRC" -ne 0 ] && echo failed)" "failed"
+gone=no
+gn=0
+while [ "$gn" -lt 20 ]; do
+  gn=$((gn + 1))
+  if [ -z "$SLEEPER" ] || ! kill -0 "$SLEEPER" 2>/dev/null; then gone=yes; break; fi
+  sleep 0.1
+done
+assert_eq "and leaves no child process behind" "$gone" "yes"
+assert_eq "and no temporary directory" "$(ls -A "$PQ/scratch" | wc -l | tr -d ' ')" "0"
+if [ "$gone" = no ]; then kill -9 "$SLEEPER" 2>/dev/null || :; fi
+
+rm -rf "$PQ"
 fi # want partition
 
 # --------------------------------------------------------------------- end ----
