@@ -674,7 +674,8 @@ cannot change it. What holds that, under `Landing: agent`, is that such a pull
 request is the owner's to land (`land --owner`):
 
 - any change under `scripts/harness/` that is not an exact norma upgrade - so
-  `config.sh` always - is already an owner path whatever `HARNESS_LAND_FIXED_PATHS`
+  `config.sh` always; and never an upgrade when the norma installed here is a
+  checkout of the same repository, norma landing its own change - is already an owner path whatever `HARNESS_LAND_FIXED_PATHS`
   says (`owner_paths`). With it unchanged, the checkout's `config.sh` is the
   base's byte for byte. The lists that say what needs tests and the impact map
   are the authority's anyway: a branch narrowing its own `HARNESS_CODE_PATHS` is
@@ -683,7 +684,23 @@ request is the owner's to land (`land --owner`):
   directory, with an empty environment and a fixed PATH, it does not get to the end,
   because it sources or reads a file beside it - makes every pull request the
   owner's under mode B, since that file is the branch's and no path rule names
-  it. Keep the whole policy in `config.sh`.
+  it. So does one whose **text** holds a `.`, `source` or `eval` command outside
+  a comment line - at the top, behind a test such as `[ -f x ] && . x`, or inside
+  a function body like `harness_select` or `harness_test_all`, where the empty
+  directory never reaches. `land` reads that text with a pattern, not a parser,
+  and a false match only leaves the pull request to the owner. `land` itself
+  evaluates the base's `config.sh` from an empty directory too, so a file it
+  sources by a relative path is never the branch's run inside `land`. Keep the
+  whole policy in `config.sh`.
+
+What that guarantees: a base `config.sh` with no `.`, `source` or `eval` anywhere,
+evaluated from an empty directory, runs no file of the branch's in `land` or in
+the base gate's classification. Its limits: a branch file run another way - `sh
+./x`, `$(cat x)`, a command or a `harness_select` that runs a branch script - is
+not detected, and is protected only when its path is an owner, full or select
+path (`HARNESS_LAND_OWNER_PATHS`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`);
+the stamp stays self-attested (D9, below); and the server-side strict rule with no
+bypass actors is a precondition `land` does not check.
 
 What the branch's tests themselves run - a test file, `package.json`'s `test`
 script - stays the branch's: the stamp says the suite passed, not that it is as

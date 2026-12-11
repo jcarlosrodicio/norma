@@ -90,7 +90,15 @@
 #                         could change it is the owner's: any change to
 #                         scripts/harness/ but a norma upgrade, whatever
 #                         HARNESS_LAND_FIXED_PATHS says, and every one when the
-#                         base's config.sh does not stand alone.
+#                         base's config.sh does not stand alone or holds a ., source
+#                         or eval command anywhere, a function body included. What
+#                         that guarantees: a base config.sh with none of them,
+#                         evaluated from an empty directory, runs no branch file
+#                         in land or in the base gate's classification. What it
+#                         does not see: a file run another way - sh ./x, $(cat x),
+#                         a command or selector that runs a branch script - is
+#                         protected only when its path is an owner, full or select
+#                         path.
 #
 # Review tiers, from the same config.sh on the default branch - unset, land is what
 # it was in 0.28.0:
@@ -229,16 +237,50 @@ HARNESS_REVIEW_MAX_ROUNDS=3
 HARNESS_CODE_PATHS=""
 HARNESS_FULL_PATHS=""
 HARNESS_SELECT_PATHS=""
+# Succeeds when the default branch's config.sh stands alone: evaluated in an empty
+# directory, with an empty environment and a fixed PATH, as the gate reads its
+# trusted settings, it gets to the end. One that sources a file beside it
+# unconditionally does not - and that file is the pull request's. Getting to the
+# end proves nothing about an include behind a test or inside a function body,
+# which the empty directory never reaches: conf_includes reads those from the text.
+conf_alone() {
+  ca_dir=$(mktemp -d 2>/dev/null) || return 1
+  ca_out=$( (cd "$ca_dir" && env -i PATH=/usr/bin:/bin sh -c 'set -e; eval "$1" </dev/null >/dev/null 2>&1; echo end=ok' sh "$conf") 2>/dev/null) \
+    || ca_out=""
+  rm -rf "$ca_dir"
+  [ "$ca_out" = end=ok ]
+}
+
+# Succeeds when the default branch's config.sh, read as text, holds a `.`, `source`
+# or `eval` command outside a comment line - at the top, behind a test, inside a
+# function, on a line of its own: a way to run a file the pull request can change,
+# whatever the empty directory showed. Not a parser: read wider than the shell
+# would, on purpose - a false match only leaves the pull request to the owner. A
+# file run any other way (sh ./x, $(cat x)) it does not see.
+conf_includes() {
+  printf '%s\n' "$conf" | grep -v '^[[:space:]]*#' \
+    | grep -Eq '(^|[;&|({]|then|do|else)[[:space:]]*(\.|source|eval)[[:space:]]'
+}
+
 # From the default branch, for the reason --landing reads from there: read from the
 # working tree, a branch could set HARNESS_LAND_NO_CI="**" and skip its own CI.
 # config.sh only defines settings and functions; nothing in it runs when sourced.
 # What the default branch says, unread, is a doubt: the defaults require no review
 # and leave nothing to the owner, so with them only the owner lands (CONF_DOUBT).
-# It is tried in a subshell first, at the checkout's root like the real one: a
-# line that fails would end land halfway, or leave half the settings.
+# It is tried in a subshell first, from the same place as the real one: a line
+# that fails would end land halfway, or leave half the settings. Both run in an
+# empty directory, as the gate reads its trusted settings: at the checkout's root,
+# a file config.sh sources by a relative path would be the branch's, run inside
+# land itself - it could set any setting or redefine any function here.
+# Whether it stands alone is settled first, before anything of it runs in land.
 CONF_DOUBT=""
+CONF_ALONE=""
 base=$(default_branch)
-if [ -n "$base" ] && conf=$(git show "$base:scripts/harness/config.sh" 2>/dev/null); then
+if [ -n "$base" ] && conf=$(git show "$base:scripts/harness/config.sh" 2>/dev/null) \
+  && conf_dir=$(mktemp -d 2>/dev/null); then
+  ! conf_alone || CONF_ALONE=yes
+  conf_top=$(pwd)
+  cd "$conf_dir"
   set +e; (set -e; eval "$conf") >/dev/null 2>&1; rc=$?; set -e
   if [ $rc -eq 0 ]; then
     eval "$conf"
@@ -246,6 +288,8 @@ if [ -n "$base" ] && conf=$(git show "$base:scripts/harness/config.sh" 2>/dev/nu
     CONF_DOUBT="scripts/harness/config.sh on $base fails when evaluated, so its settings are not known"
     echo "land: $CONF_DOUBT - landing with the defaults, and only the owner may land: wait for CI, $HARNESS_LAND_METHOD" >&2
   fi
+  cd "$conf_top"
+  rm -rf "$conf_dir"
 else
   CONF_DOUBT="the settings in scripts/harness/config.sh on the default branch could not be read"
   if [ -n "$base" ]; then
@@ -377,6 +421,15 @@ paths_reason() {
 vendored_upgrade() {
   [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" = "$1" ] || return 1
   home=$(norma home 2>/dev/null) && [ -d "$home" ] || return 1
+  # A norma that is a checkout of this same repository vouches for nothing: the
+  # copy it holds is the one the change under test can change - norma itself.
+  # A home in no repository at all is another one; this one unreadable is a doubt.
+  own=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "$own" ] || return 1
+  own=$(cd "$own" 2>/dev/null && pwd -P) || return 1
+  if theirs=$(cd "$home" && git rev-parse --git-common-dir 2>/dev/null); then
+    theirs=$(cd "$home" && cd "$theirs" 2>/dev/null && pwd -P) || return 1
+    [ "$theirs" != "$own" ] || return 1
+  fi
   now=$(git show HEAD:scripts/harness/VERSION 2>/dev/null) || return 1
   [ "$now" = "$(cat "$home/VERSION" 2>/dev/null)" ] || return 1
   # No default branch would read the index, which is the branch's; a stamp that is
@@ -431,18 +484,6 @@ owner_paths() {
   printf '%s\n' "$fixed $HARNESS_LAND_OWNER_PATHS"
 }
 
-# Succeeds when the default branch's config.sh stands alone: evaluated in an empty
-# directory, with an empty environment and a fixed PATH, as the gate reads its
-# trusted settings, it gets to the end. One that sources a file beside it, or reads
-# one, does not - and that file is the pull request's.
-conf_alone() {
-  ca_dir=$(mktemp -d 2>/dev/null) || return 1
-  ca_out=$( (cd "$ca_dir" && env -i PATH=/usr/bin:/bin sh -c 'set -e; eval "$1" </dev/null >/dev/null 2>&1; echo end=ok' sh "$conf") 2>/dev/null) \
-    || ca_out=""
-  rm -rf "$ca_dir"
-  [ "$ca_out" = end=ok ]
-}
-
 # Why the pull request at head $1 is the owner's to land under Landing: agent -
 # nothing when it is not: an Owner review, its paths, its review rounds when tiers
 # are on, then its floor. Under mode B, first, a config.sh that does not stand
@@ -453,8 +494,12 @@ conf_alone() {
 # itself, and the base's gate would say what the branch wants.
 owner_reason() {
   [ -z "$CONF_DOUBT" ] || { echo "$CONF_DOUBT"; return; }
-  if [ "$HARNESS_LAND_VERIFY" = local ] && ! conf_alone; then
+  if [ "$HARNESS_LAND_VERIFY" = local ] && [ -z "$CONF_ALONE" ]; then
     echo "scripts/harness/config.sh on $base does not stand alone - it reads files beside it, which this pull request can change, and on local evidence the base's gate would read them from it; keep the whole policy in config.sh"
+    return
+  fi
+  if [ "$HARNESS_LAND_VERIFY" = local ] && conf_includes; then
+    echo "scripts/harness/config.sh on $base holds a ., source or eval command - it may run a file this pull request can change, and on local evidence the base's gate would run it from it; keep the whole policy in config.sh"
     return
   fi
   case "$1" in ''|*[!0-9a-f]*) echo "its head commit could not be read"; return ;; esac

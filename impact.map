@@ -21,8 +21,13 @@ uc hook-legacy hook                                          # the 0.28.0 hook t
 path core/verify                    FULL
 path core/pre-commit                FULL
 path core/run                       FULL
-path test/run.sh                    FULL
 path test/fixtures/config.sh        FULL
+
+# test/run.sh is one file holding the whole suite, so a change to it selects the
+# groups whose sections it touches - and the full suite whenever core/verify
+# cannot place a hunk inside exactly one of them. partition always comes with it:
+# the change could be to the partition check itself.
+sections test/run.sh
 
 path core/land                      land vendored
 path bin/norma                      cli
