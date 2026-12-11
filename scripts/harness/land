@@ -72,13 +72,18 @@
 #                         first of squash, rebase and merge that it does.
 #   HARNESS_LAND_VERIFY   local, or unset (ci): mode B. land waits for no CI -
 #                         HARNESS_LAND_NO_CI no longer matters - and merges only
-#                         from a checkout at the head, on a stamp there whose tree
-#                         is the head's, whose base is in the head's history, and
-#                         that is not docs-only unless the gate's --explain calls
-#                         the change docs-only. A pull request behind its base is
-#                         refused, never updated. The acceptance is said in a
-#                         comment on the pull request. Self-attested (D9): nothing
-#                         on the server checks the stamp.
+#                         from a clean checkout at the head, on a stamp there whose
+#                         tree is the head's, whose base is the base branch's tip
+#                         as fetched now and as GitHub reports it, and that covers
+#                         what the base's own gate, run with --explain, requires:
+#                         the full suite, every target it selects, or nothing past
+#                         docs-only. A pull request behind its base is refused,
+#                         never updated. The acceptance is said in a comment on
+#                         the pull request. Self-attested (D9): nothing on the
+#                         server checks the stamp. It requires the server's strict
+#                         rule - branches up to date before merging - on the base:
+#                         without it, what lands after the check is merged in
+#                         unverified.
 #
 # Review tiers, from the same config.sh on the default branch - unset, land is what
 # it was in 0.28.0:
@@ -907,13 +912,18 @@ wait_for_ci() {
 }
 
 # Mode B: the evidence for the head is the stamp in this checkout, checked here
-# rather than by CI. Refuses unless the checkout is at the head, the stamp's tree is
-# the head's tree, its base is in the head's history, and a docs-only stamp is for
-# a change the gate's own --explain calls docs-only. ACCEPTED says what was taken.
+# rather than by CI. Refuses unless the checkout is clean and at the head, the
+# stamp's tree is the head's tree, its base is the tip of the pull request's base
+# branch right now - fetched, and the one GitHub reports - and it covers what the
+# base's own gate requires of the change. ACCEPTED says what was taken.
 local_evidence() {
   h7=${HEAD%"${HEAD#???????}"}
   [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" = "$HEAD" ] \
     || fail "this checkout is not at the head of $REPO#$PR, $h7 - land on local evidence from the checkout that verified it; nothing merged"
+  # The gate's --explain below reads the working tree, not the head: a file
+  # changed or added here would be judged instead of the head's.
+  le_dirty=$(git status --porcelain --untracked-files=normal 2>/dev/null) && [ -z "$le_dirty" ] \
+    || fail "this checkout has changes the head does not, so what it would judge is not $h7 - commit or remove them; nothing merged"
   [ -f .harness/stamp ] && le_text=$(cat .harness/stamp 2>/dev/null) \
     || fail "no verification stamp in this checkout - scripts/harness/verify at $h7, then land again; nothing merged"
   [ "$(printf '%s\n' "$le_text" | head -n 1)" = norma.stamp/2 ] \
@@ -932,16 +942,73 @@ local_evidence() {
   case "$le_base" in ''|-|*[!0-9a-f]*) fail "the stamp names no base - verify again with the default branch fetched; nothing merged" ;; esac
   git merge-base --is-ancestor "$le_base" "$HEAD" 2>/dev/null \
     || fail "the stamp's base ${le_base%"${le_base#???????}"} is not in the history of $h7 - verify again; nothing merged"
+  # The base the evidence was judged against is the base as it is now. One it has
+  # in its history is not enough: a stamp against an older base judged the change
+  # with an older policy and without what landed since. Fetched, so the gate below
+  # reads that tip, and compared with what GitHub reports, so a base that moved
+  # between the two is not taken for either.
+  le_ref=$(field "$PR" "$REPO" baseRefName 2>/dev/null || true)
+  case "$le_ref" in ''|-*|*[!A-Za-z0-9._/-]*) fail "could not read the base branch of $REPO#$PR - nothing merged" ;; esac
+  git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null \
+    || fail "could not fetch $le_ref, the base of $REPO#$PR, to compare the stamp with it - nothing merged"
+  le_tip=$(git rev-parse -q --verify "refs/remotes/origin/$le_ref^{commit}" 2>/dev/null || true)
+  le_oid=$(field "$PR" "$REPO" baseRefOid 2>/dev/null || true)
+  [ -n "$le_tip" ] && [ "$le_tip" = "$le_oid" ] \
+    || fail "$le_ref is at ${le_tip:-nothing} as fetched and at ${le_oid:-nothing} as GitHub reports it - land again once they agree; nothing merged"
+  le_b7=${le_base%"${le_base#???????}"}
+  [ "$le_base" = "$le_tip" ] \
+    || fail "the stamp was verified against $le_b7, and $le_ref is now at ${le_tip%"${le_tip#???????}"} - bring $le_ref in, verify again on the current base, push, and land again; nothing merged"
+  # What the change requires, said by the base's own gate - never this checkout's,
+  # which the branch can edit - run on this checkout with --explain. It is placed
+  # two directories under the root, where it finds the root as from scripts/harness/,
+  # and under .harness/, which is ignored, so it is not part of what it judges.
+  le_dir=$(mktemp -d "$PWD/.harness/land.XXXXXX" 2>/dev/null) \
+    || fail "could not make a place in .harness/ to run the base's gate - nothing merged"
+  if git show "$le_base:scripts/harness/verify" > "$le_dir/verify" 2>/dev/null; then
+    set +e; le_explain=$(sh "$le_dir/verify" --explain 2>&1); le_rc=$?; set -e
+  else
+    le_explain=""; le_rc=nogate
+  fi
+  rm -rf "$le_dir"
+  [ "$le_rc" != nogate ] || fail "$le_ref at $le_b7 has no scripts/harness/verify to say what $REPO#$PR requires - nothing merged"
+  [ "$le_rc" = 0 ] || fail "the gate of $le_ref could not say what $REPO#$PR requires (verify --explain failed) - nothing merged"
+  le_against=$(printf '%s\n' "$le_explain" | sed -n 's/^harness: --explain - the change against \([0-9a-f][0-9a-f]*\);.*/\1/p')
+  case "$le_base" in
+    "$le_against"*) [ -n "$le_against" ] ;;
+    *) false ;;
+  esac || fail "the gate of $le_ref did not judge $REPO#$PR against $le_b7 - fetch the default branch and land again; nothing merged"
+  [ "$(printf '%s\n' "$le_explain" | grep -c '^harness: selection: ')" = 1 ] \
+    || fail "the gate of $le_ref gave no single selection for $REPO#$PR - nothing merged"
+  le_sel=$(printf '%s\n' "$le_explain" | sed -n 's/^harness: selection: //p')
+  # The evidence a stamp carries: a reused one, the run it reused, with its targets.
+  le_of=$le_mode
   case "$le_mode" in
-    full|changed|selected|reused) ;;
-    docs-only)
-      [ -x scripts/harness/verify ] || fail "a docs-only stamp, and no scripts/harness/verify to tell whether the change is docs-only; nothing merged"
-      le_explain=$(scripts/harness/verify --explain 2>&1) || fail "a docs-only stamp, and the gate could not say what the change is; nothing merged"
-      case "$le_explain" in
-        *"selection: docs-only"*) ;;
-        *) fail "the stamp is docs-only, and $REPO#$PR changes what needs tests - verify it with its tests; nothing merged" ;;
-      esac ;;
+    full|changed|selected|docs-only) ;;
+    reused)
+      le_of=$(le_field evidence_mode) || exit 1
+      case "$le_of" in full|changed|selected) ;; *) fail "the stamp reuses '$le_of', not a run land accepts - verify again; nothing merged" ;; esac ;;
     *) fail "the stamp's mode '$le_mode' is not one land accepts - verify again; nothing merged" ;;
+  esac
+  # Compared as strings: the selection itself is the gate's, never repeated here.
+  case "$le_sel" in
+    "docs-only - "*) ;;
+    "FULL "*|"none - "*)
+      [ "$le_of" = full ] \
+        || fail "the gate of $le_ref requires the full suite of $REPO#$PR ($le_sel), and the stamp is $le_mode - scripts/harness/verify --full; nothing merged" ;;
+    *)
+      [ "$le_of" != docs-only ] \
+        || fail "the stamp is docs-only, and $REPO#$PR changes what needs tests - verify it with its tests; nothing merged"
+      if [ "$le_of" != full ]; then
+        le_targets=$(printf '%s\n' "$le_text" | sed -n 's/^target=//p')
+        le_missing=""
+        set -f
+        for le_t in $le_sel; do
+          printf '%s\n' "$le_targets" | grep -qxF -e "$le_t" || le_missing="$le_missing $le_t"
+        done
+        set +f
+        [ -z "$le_missing" ] \
+          || fail "the gate of $le_ref selects$le_missing for $REPO#$PR, and the stamp did not run it - verify again with what it selects; nothing merged"
+      fi ;;
   esac
   ACCEPTED="accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"
 }
