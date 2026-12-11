@@ -667,13 +667,63 @@ nothing merged, unless:
   but `full`, `changed` or `selected` is refused. An explanation that fails or does
   not parse refuses. `land` never repeats the selection itself.
 
+The base's gate still **sources the checkout's `config.sh`**, and a sourced file
+can redefine any function, print a forged `selection:` line and end the run with
+`exit_ok` - so the policy that gate applies is the base's only while the branch
+cannot change it. What holds that, under `Landing: agent`, is that such a pull
+request is the owner's to land (`land --owner`):
+
+- any change under `scripts/harness/` that is not an exact norma upgrade - so
+  `config.sh` always; and never an upgrade when the norma installed here is a
+  checkout of the same repository, norma landing its own change - is already an owner path whatever `HARNESS_LAND_FIXED_PATHS`
+  says (`owner_paths`). With it unchanged, the checkout's `config.sh` is the
+  base's byte for byte. The lists that say what needs tests and the impact map
+  are the authority's anyway: a branch narrowing its own `HARNESS_CODE_PATHS` is
+  still held to the base's;
+- a base `config.sh` that does not **stand alone** - evaluated in an empty
+  directory, with an empty environment and a fixed PATH, it does not get to the end,
+  because it sources or reads a file beside it - makes every pull request the
+  owner's under mode B, since that file is the branch's and no path rule names
+  it. So does one whose **text** holds a `.`, `source` or `eval` command outside
+  a comment line, wherever a word can start: at the top, behind a test such as
+  `[ -f x ] && . x`, inside a function body like `harness_select` or
+  `harness_test_all`, as `case $1 in a) . x`, `if . x`, `elif . x`, `while . x`,
+  `until . x`, `! . x`, `X=1 . x`, `command . x`, `builtin source x`, in backticks,
+  after a line continuation - the empty directory never reaches any of those.
+  `land` reads that text with a pattern, not a parser: it matches the word
+  wherever a word may start, so a false match only leaves the pull request to the
+  owner, and a lone `.` on a line, which does nothing, is not matched. `land`
+  itself evaluates the base's `config.sh` from an empty directory too, so a file it
+  sources by a relative path is never the branch's run inside `land`. Keep the
+  whole policy in `config.sh`.
+
+That empty-directory evaluation is not mode B's alone: `land` runs it under mode A
+too, so a base `config.sh` that sources a relative file at the top level fails
+there as well - `CONF_DOUBT`, and only the owner lands.
+
+What that guarantees: a base `config.sh` with no `.`, `source` or `eval` anywhere a
+word starts, evaluated from an empty directory, runs no file of the branch's in
+`land` or in the base gate's classification. Its limits: a branch file run another
+way - `sh ./x`, `exec sh x`, `$(cat x)`, a command or a `harness_select` that runs
+a branch script - is not detected, and is protected only when its path is an owner,
+full or select path (`HARNESS_LAND_OWNER_PATHS`, `HARNESS_FULL_PATHS`,
+`HARNESS_SELECT_PATHS`); the stamp stays self-attested (D9, below); and the
+server-side strict rule with no bypass actors is a precondition `land` does not
+check.
+
+What the branch's tests themselves run - a test file, `package.json`'s `test`
+script - stays the branch's: the stamp says the suite passed, not that it is as
+strong as before. That is the review's to see, not `land`'s.
+
 A pull request behind its base is refused, never updated: bring it up to date
 locally, verify, push, land again. Mode B **requires the server-side strict rule**
 on the base branch - require branches to be up to date before merging - because
 the check above holds at the moment `land` reads the base: without the rule,
 whatever lands on the base between that read and the merge is merged in, combined
-with this head, unverified. `land` does not read the rule yet (see the proposal's
-server-side preconditions); setting mode B without it is the owner's error.
+with this head, unverified. The rule must have **no bypass actors**: anyone who can merge past it
+can land a head nobody verified against the base it lands on. `land` does not read
+the rule yet - its automated check is deferred (see the proposal's server-side
+preconditions); setting mode B without it is the owner's error.
 Before merging, `land` prints `accepted on local evidence: stamp tree <t>, mode <m>,
 run <id>` and posts it as a comment on the pull request; a comment that cannot be
 posted refuses. Self-attested (D9): the

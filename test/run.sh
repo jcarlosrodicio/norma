@@ -5357,6 +5357,19 @@ UP=scripts/harness/verify,scripts/harness/run,scripts/harness/land,scripts/harne
 LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NH FILES=$UP"
 landing 7
 assert_eq "an agent lands a norma upgrade identical to the norma installed here" "$RC" 0
+# A norma installed from a checkout of this same repository - norma landing its
+# own change - vouches for nothing: its copy is the one under change.
+NHW=$(mktemp -d)/home
+git worktree add -q --detach "$NHW"
+mkdir -p "$NHW/core"
+cp "$NH/core/verify" "$NH/core/land" "$NH/core/run" "$NHW/core/"
+cp "$NH/VERSION" "$NHW/VERSION"
+LAND_ENV="HEAD_SHA=local NORMA_HOME_FAKE=$NHW FILES=$UP"
+landing 7
+assert_eq "not when the norma installed here is a worktree of the repository landing" "$RC" 1
+assert_has "the upgrade's files stay the owner's" "$OUT" "it touches scripts/harness/verify, an owner path"
+git worktree remove --force "$NHW"
+rm -rf "${NHW%/home}"
 LAND_ENV="HEAD_SHA=local FILES=$UP"
 landing 7
 assert_eq "not with no norma here to compare it with" "$RC" 1
@@ -6287,6 +6300,169 @@ unset EXPLAIN
 BRANCH_ONLY=""
 rm -rf "$R.remote"
 done_repo
+# Mode B with the real gate: the base's gate still sources the branch's config.sh,
+# so a branch could try to lower what its change requires through its own policy -
+# never by writing .harness/stamp by hand. Every attempt below is a real gate run.
+# The base hands every harness path it can to the agent - HARNESS_LAND_FIXED_PATHS=all.
+# $1, when given, is a line the base's config.sh ends with.
+lb_real() {
+  new_repo; with_land; with_gate; with_run
+  printf 'gh.log*\nland.*\n.harness/\n' >> .git/info/exclude
+  mkdir -p docs/harness
+  printf '### Landing\n\nLanding: agent\n' > docs/harness/mandatory-steps.md
+  printf 'HARNESS_LAND_VERIFY=local\nHARNESS_LAND_FIXED_PATHS=all\n' >> scripts/harness/config.sh
+  [ -z "${1:-}" ] || { mkdir -p tools && echo 'POLICY=1' > tools/policy.sh && echo "$1" >> scripts/harness/config.sh; }
+  git add -A && git commit -qm base --no-verify
+  LB_REMOTE="$R.remote/me/app.git"
+  mkdir -p "$R.remote/me" && git init -q --bare "$LB_REMOTE"
+  git remote set-url origin "$LB_REMOTE"
+  git push -q origin master --no-verify
+  git fetch -q origin && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+  git switch -q -c feature
+  mkdir -p src && echo a > src/a.ts && git add -A && git commit -qm change --no-verify
+  BRANCH_ONLY=1
+}
+# The branch's config.sh, appended to and committed, then verified as $@ says.
+lb_policy() {
+  printf '%s\n' "$1" >> "${LB_POLICY_FILE:-scripts/harness/config.sh}"
+  git add -A && git commit -qm policy --no-verify
+  shift
+  gate "$@"
+}
+LB_FAKE='if [ "${1:-}" = --explain ]; then echo "harness: --explain - the change against $(printf "%.7s" "$VERIFY_AUTH"); nothing runs and nothing is recorded"; echo "harness: selection: docs-only - nothing that needs tests changed"; exit_ok; fi'
+lb_real
+gate --full
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts"
+landing 7
+assert_eq "control: a change that leaves the policy alone, verified --full, is the agent's to land" "$RC" 0
+assert_has "on local evidence" "$OUT" "accepted on local evidence"
+gate src/a
+landing 7
+assert_eq "control: the base's gate, with no selector, requires the full suite of it" "$RC" 1
+assert_has "so a named run is refused" "$OUT" "requires the full suite of me/app#7"
+# (a) config.sh answers --explain itself - a fake docs-only, against the right base.
+# --docs-only is refused before config.sh is sourced, so the stamp is a named run.
+lb_policy "$LB_FAKE" src/a
+assert_eq "(a) the gate runs the named target" "$RC" 0
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing 7
+assert_eq "(a) a config.sh that answers --explain itself is the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over" "$RC" 1
+assert_has "(a) as a change to the gate's own policy" "$OUT" "is the owner's to land: it touches scripts/harness/config.sh"
+assert_no "(a) merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "(a) only the owner's word lands it - the evidence it shows is what that config.sh says" "$RC" 0
+rm -rf "$R.remote"; done_repo
+# (b) config.sh runs no tests and passes: a real --full stamps a suite that ran nothing.
+# It lowers what the stamp's tests mean, not what the change requires.
+lb_real
+lb_policy 'harness_test_all() { :; }' --full
+assert_eq "(b) a --full that runs nothing passes" "$RC" 0
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing 7
+assert_eq "(b) a config.sh that runs no tests is the owner's to land" "$RC" 1
+assert_has "(b) as a change to the gate's own policy" "$OUT" "it touches scripts/harness/config.sh"
+rm -rf "$R.remote"; done_repo
+# (c) the lists that say what needs tests: the branch's own cannot narrow them.
+lb_real
+set_list HARNESS_CODE_PATHS spec
+git add -A && git commit -qm narrow --no-verify
+gate --docs-only
+assert_eq "(c) a branch that drops src from its code paths cannot verify it --docs-only" "$RC" 2
+gate src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing --owner 7
+assert_eq "(c) and even the owner's land requires the base's bar of it" "$RC" 1
+assert_has "(c) the full suite, from the base's lists" "$OUT" "requires the full suite of me/app#7"
+rm -rf "$R.remote"; done_repo
+# (d) a file the base's config.sh sources, which the branch can change: no harness
+# path, so the path rule never sees it.
+lb_real '. ./tools/policy.sh'
+LB_POLICY_FILE=tools/policy.sh lb_policy "$LB_FAKE" src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,tools/policy.sh"
+landing 7
+assert_eq "(d) a file the base's config.sh sources, answering --explain itself, is the owner's to land" "$RC" 1
+assert_has "(d) saying why" "$OUT" "is the owner's to land: scripts/harness/config.sh on"
+assert_no "(d) merging nothing" "$LOG" "pr merge"
+rm -rf "$R.remote"; done_repo
+# (e) land reads the base's config.sh from an empty directory, so the file it
+# sources is never the branch's run inside land: not to claim the owner's word...
+lb_real '. ./tools/policy.sh'
+LB_POLICY_FILE=tools/policy.sh lb_policy "AS_OWNER=1
+$LB_FAKE" src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,tools/policy.sh"
+landing 7
+assert_eq "(e) a sourced file that sets AS_OWNER inside land is not the owner's word" "$RC" 1
+assert_has "(e) the base's config.sh cannot be read from an empty directory" "$OUT" "fails when evaluated, so its settings are not known"
+assert_no "(e) merging nothing" "$LOG" "pr merge"
+rm -rf "$R.remote"; done_repo
+# ...nor to switch land out of mode B, to no CI at all.
+lb_real '. ./tools/policy.sh'
+LB_POLICY_FILE=tools/policy.sh lb_policy 'HARNESS_LAND_VERIFY=""; HARNESS_LAND_NO_CI="**"' src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,tools/policy.sh"
+landing 7
+assert_eq "(e) a sourced file that turns mode B off inside land changes nothing" "$RC" 1
+assert_no "(e) merging nothing either" "$LOG" "pr merge"
+rm -rf "$R.remote"; done_repo
+# (f) an include the empty directory does not reach - behind a test, or inside a
+# function - is read from the base's text: the owner's, under mode B.
+lb_real 'if [ -f tools/policy.sh ]; then . ./tools/policy.sh; fi'
+LB_POLICY_FILE=tools/policy.sh lb_policy "$LB_FAKE" src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,tools/policy.sh"
+landing 7
+assert_eq "(f) a conditional include in the base's config.sh is the owner's to land" "$RC" 1
+assert_has "(f) saying why" "$OUT" "holds a ., source or eval command"
+assert_no "(f) merging nothing" "$LOG" "pr merge"
+rm -rf "$R.remote"; done_repo
+# Every shape a word can start in, each inside a function body so the empty
+# directory still gets to the end and only the text check can refuse it: the
+# `case $1 in a) . x` shape has no separator the old pattern knew, and neither do
+# `if/elif/while/until . x`, `! . x`, `X=1 . x`, `command . x`, `builtin source x`,
+# a backtick include or one whose path is on the next line. $1 is the label.
+for lb_case in \
+  'plain function|harness_select() { . ./tools/policy.sh; }' \
+  'newline body|harness_test_all() {
+  . tools/policy.sh
+  :
+}' \
+  'case arm|harness_select() { case $1 in *) . ./tools/policy.sh;; esac; }' \
+  'if condition|harness_test_all() { if . ./tools/policy.sh; then :; fi; }' \
+  'elif condition|harness_select() { if :; then :; elif . ./x; then :; fi; }' \
+  'while condition|harness_select() { while . ./x; do :; done; }' \
+  'until condition|harness_select() { until . ./x; do :; done; }' \
+  'negated|harness_select() { ! . ./x; }' \
+  'backticks|harness_select() { lb_x=`. ./tools/policy.sh`; }' \
+  'assignment prefix|harness_select() { X=1 . ./x; }' \
+  'command|harness_select() { command . ./x; }' \
+  'builtin|harness_select() { builtin source ./x; }' \
+  'continuation|harness_select() {
+  case $1 in
+    *) .\
+      ./tools/policy.sh ;;
+  esac
+}'; do
+  lb_what=${lb_case%%|*}
+  lb_fn=${lb_case#*|}
+  lb_real "$lb_fn"
+  gate --full
+  LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts"
+  landing 7
+  assert_eq "(f) $lb_what: an include inside a function is the owner's to land, even on a full run" "$RC" 1
+  assert_has "(f) $lb_what: refused by the text check" "$OUT" "holds a ., source or eval command"
+  rm -rf "$R.remote"; done_repo
+done
+# The pattern is read from core/land, not copied, so the control tests the one
+# land uses. It must leave norma's own config.sh and every profile alone: a false
+# match would hand this repository's own pull requests to the owner.
+CI_FN=$(sed -n '/^conf_includes() {$/,/^}$/p' "$HOME_DIR/core/land")
+assert_has "the land section can read conf_includes" "$CI_FN" "grep -Eq"
+ci_hits=""
+for ci_own in "$HOME_DIR/scripts/harness/config.sh" "$HOME_DIR"/profiles/*.sh; do
+  if ( conf=$(cat "$ci_own"); eval "$CI_FN"; conf_includes ); then
+    ci_hits="$ci_hits ${ci_own##*/}"
+  fi
+done
+assert_eq "control: the text check matches nothing in norma's own config.sh or profiles" "$ci_hits" ""
+BRANCH_ONLY=""
 # A value of HARNESS_LAND_VERIFY land does not know is refused, never read as ci.
 new_repo; with_land
 echo 'HARNESS_LAND_VERIFY=remote' >> scripts/harness/config.sh
