@@ -5951,6 +5951,91 @@ unset EXPLAIN
 BRANCH_ONLY=""
 rm -rf "$R.remote"
 done_repo
+# Mode B with the real gate: the base's gate still sources the branch's config.sh,
+# so a branch could try to lower what its change requires through its own policy -
+# never by writing .harness/stamp by hand. Every attempt below is a real gate run.
+# The base hands every harness path it can to the agent - HARNESS_LAND_FIXED_PATHS=all.
+# $1, when given, is a line the base's config.sh ends with.
+lb_real() {
+  new_repo; with_land; with_gate; with_run
+  printf 'gh.log*\nland.*\n.harness/\n' >> .git/info/exclude
+  mkdir -p docs/harness
+  printf '### Landing\n\nLanding: agent\n' > docs/harness/mandatory-steps.md
+  printf 'HARNESS_LAND_VERIFY=local\nHARNESS_LAND_FIXED_PATHS=all\n' >> scripts/harness/config.sh
+  [ -z "${1:-}" ] || { mkdir -p tools && echo 'POLICY=1' > tools/policy.sh && echo "$1" >> scripts/harness/config.sh; }
+  git add -A && git commit -qm base --no-verify
+  LB_REMOTE="$R.remote/me/app.git"
+  mkdir -p "$R.remote/me" && git init -q --bare "$LB_REMOTE"
+  git remote set-url origin "$LB_REMOTE"
+  git push -q origin master --no-verify
+  git fetch -q origin && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+  git switch -q -c feature
+  mkdir -p src && echo a > src/a.ts && git add -A && git commit -qm change --no-verify
+  BRANCH_ONLY=1
+}
+# The branch's config.sh, appended to and committed, then verified as $@ says.
+lb_policy() {
+  printf '%s\n' "$1" >> "${LB_POLICY_FILE:-scripts/harness/config.sh}"
+  git add -A && git commit -qm policy --no-verify
+  shift
+  gate "$@"
+}
+LB_FAKE='if [ "${1:-}" = --explain ]; then echo "harness: --explain - the change against $(printf "%.7s" "$VERIFY_AUTH"); nothing runs and nothing is recorded"; echo "harness: selection: docs-only - nothing that needs tests changed"; exit_ok; fi'
+lb_real
+gate --full
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts"
+landing 7
+assert_eq "control: a change that leaves the policy alone, verified --full, is the agent's to land" "$RC" 0
+assert_has "on local evidence" "$OUT" "accepted on local evidence"
+gate src/a
+landing 7
+assert_eq "control: the base's gate, with no selector, requires the full suite of it" "$RC" 1
+assert_has "so a named run is refused" "$OUT" "requires the full suite of me/app#7"
+# (a) config.sh answers --explain itself - a fake docs-only, against the right base.
+# --docs-only is refused before config.sh is sourced, so the stamp is a named run.
+lb_policy "$LB_FAKE" src/a
+assert_eq "(a) the gate runs the named target" "$RC" 0
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing 7
+assert_eq "(a) a config.sh that answers --explain itself is the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over" "$RC" 1
+assert_has "(a) as a change to the gate's own policy" "$OUT" "is the owner's to land: it touches scripts/harness/config.sh"
+assert_no "(a) merging nothing" "$LOG" "pr merge"
+landing --owner 7
+assert_eq "(a) only the owner's word lands it - the evidence it shows is what that config.sh says" "$RC" 0
+rm -rf "$R.remote"; done_repo
+# (b) config.sh runs no tests and passes: a real --full stamps a suite that ran nothing.
+# It lowers what the stamp's tests mean, not what the change requires.
+lb_real
+lb_policy 'harness_test_all() { :; }' --full
+assert_eq "(b) a --full that runs nothing passes" "$RC" 0
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing 7
+assert_eq "(b) a config.sh that runs no tests is the owner's to land" "$RC" 1
+assert_has "(b) as a change to the gate's own policy" "$OUT" "it touches scripts/harness/config.sh"
+rm -rf "$R.remote"; done_repo
+# (c) the lists that say what needs tests: the branch's own cannot narrow them.
+lb_real
+set_list HARNESS_CODE_PATHS spec
+git add -A && git commit -qm narrow --no-verify
+gate --docs-only
+assert_eq "(c) a branch that drops src from its code paths cannot verify it --docs-only" "$RC" 2
+gate src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,scripts/harness/config.sh"
+landing --owner 7
+assert_eq "(c) and even the owner's land requires the base's bar of it" "$RC" 1
+assert_has "(c) the full suite, from the base's lists" "$OUT" "requires the full suite of me/app#7"
+rm -rf "$R.remote"; done_repo
+# (d) a file the base's config.sh sources, which the branch can change: no harness
+# path, so the path rule never sees it.
+lb_real '. ./tools/policy.sh'
+LB_POLICY_FILE=tools/policy.sh lb_policy "$LB_FAKE" src/a
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts,tools/policy.sh"
+landing 7
+assert_eq "(d) a file the base's config.sh sources, answering --explain itself, is the owner's to land" "$RC" 1
+assert_has "(d) saying why" "$OUT" "is the owner's to land: scripts/harness/config.sh on"
+assert_no "(d) merging nothing" "$LOG" "pr merge"
+rm -rf "$R.remote"; done_repo
+BRANCH_ONLY=""
 # A value of HARNESS_LAND_VERIFY land does not know is refused, never read as ci.
 new_repo; with_land
 echo 'HARNESS_LAND_VERIFY=remote' >> scripts/harness/config.sh

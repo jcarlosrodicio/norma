@@ -82,9 +82,15 @@
 #                         never updated. The acceptance is said in a comment on
 #                         the pull request. Self-attested (D9): nothing on the
 #                         server checks the stamp. It requires the server's strict
-#                         rule - branches up to date before merging - on the base:
-#                         without it, what lands after the check is merged in
-#                         unverified.
+#                         rule - branches up to date before merging - on the base,
+#                         with no bypass actors: without it, what lands after the
+#                         check is merged in unverified. land does not check the
+#                         rule yet. The base's gate sources the checkout's
+#                         config.sh, so under Landing: agent a pull request that
+#                         could change it is the owner's: any change to
+#                         scripts/harness/ but a norma upgrade, whatever
+#                         HARNESS_LAND_FIXED_PATHS says, and every one when the
+#                         base's config.sh does not stand alone.
 #
 # Review tiers, from the same config.sh on the default branch - unset, land is what
 # it was in 0.28.0:
@@ -425,11 +431,32 @@ owner_paths() {
   printf '%s\n' "$fixed $HARNESS_LAND_OWNER_PATHS"
 }
 
+# Succeeds when the default branch's config.sh stands alone: evaluated in an empty
+# directory, with an empty environment and a fixed PATH, as the gate reads its
+# trusted settings, it gets to the end. One that sources a file beside it, or reads
+# one, does not - and that file is the pull request's.
+conf_alone() {
+  ca_dir=$(mktemp -d 2>/dev/null) || return 1
+  ca_out=$( (cd "$ca_dir" && env -i PATH=/usr/bin:/bin sh -c 'set -e; eval "$1" </dev/null >/dev/null 2>&1; echo end=ok' sh "$conf") 2>/dev/null) \
+    || ca_out=""
+  rm -rf "$ca_dir"
+  [ "$ca_out" = end=ok ]
+}
+
 # Why the pull request at head $1 is the owner's to land under Landing: agent -
 # nothing when it is not: an Owner review, its paths, its review rounds when tiers
-# are on, then its floor.
+# are on, then its floor. Under mode B, first, a config.sh that does not stand
+# alone: the base's gate runs on this checkout and sources this checkout's
+# config.sh - the base's own, byte for byte, once the path rule holds every change
+# to scripts/harness/ but a norma upgrade - and with it whatever that config.sh
+# sources from here, a file no path rule names. That file could answer --explain
+# itself, and the base's gate would say what the branch wants.
 owner_reason() {
   [ -z "$CONF_DOUBT" ] || { echo "$CONF_DOUBT"; return; }
+  if [ "$HARNESS_LAND_VERIFY" = local ] && ! conf_alone; then
+    echo "scripts/harness/config.sh on $base does not stand alone - it reads files beside it, which this pull request can change, and on local evidence the base's gate would read them from it; keep the whole policy in config.sh"
+    return
+  fi
   case "$1" in ''|*[!0-9a-f]*) echo "its head commit could not be read"; return ;; esac
   r=$(owner_review "$PR" "$REPO")
   [ -z "$r" ] || { echo "$r"; return; }
