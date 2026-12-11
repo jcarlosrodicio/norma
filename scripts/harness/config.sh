@@ -43,7 +43,7 @@ HARNESS_LAND_OWNER_PATHS=".githooks/**"
 HARNESS_REVIEW_TIERS=on
 HARNESS_REVIEW_DEEP_PATHS="core/**"
 
-SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
+SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit core/pre-merge-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
 
 # The static gates: every shell file parses under sh, the vendored copies are this
 # checkout's own, and the same files parse under dash too - the pass the remote CI

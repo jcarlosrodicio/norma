@@ -139,17 +139,19 @@ install_owned() {
   step "+ $dst"
 }
 
-# install_kept <source> <target>
-# The project owns the target: written once, never replaced.
+# install_kept <source> <target> [mode] [note]
+# The project owns the target: written once, never replaced. A mode is set on the
+# copy when one is given, because git only runs a hook that is executable.
 install_kept() {
-  src=$1; dst=$2
+  src=$1; dst=$2; mode=${3:-}
   # A dangling symlink fails -e, and cp would follow it out of the repository.
   if [ -e "$dst" ] || [ -L "$dst" ]; then step "= $dst (kept, yours)"; return 0; fi
   safe_dest "$dst"
   [ "$DRY" -eq 1 ] && { step "would create $dst"; return 0; }
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
-  step "+ $dst (fill in its TODOs)"
+  [ -z "$mode" ] || chmod "$mode" "$dst"
+  step "+ $dst (${4:-fill in its TODOs})"
 }
 
 # The names at the repository root, on disk or tracked, that are REVIEW.md in
@@ -353,6 +355,12 @@ cmd_install() {
   install_owned "$HOME_DIR/core/land" scripts/harness/land 755
   install_kept  "$HOME_DIR/profiles/$PROFILE.sh" scripts/harness/config.sh
   install_owned "$HOME_DIR/core/pre-commit" .githooks/pre-commit 755
+  # Git commits a conflict-free merge without running pre-commit: it runs
+  # pre-merge-commit instead, and norma's always refuses so the merge is verified
+  # first (#57). Written only when absent - a project may have its own, and the
+  # harness does not take over a file it did not write.
+  install_kept  "$HOME_DIR/core/pre-merge-commit" .githooks/pre-merge-commit 755 \
+    "a merge is committed only after verification"
   install_owned "$HOME_DIR/VERSION" scripts/harness/VERSION 644
 
   vendor_skills
@@ -442,6 +450,10 @@ cmd_upgrade() {
   install_owned "$HOME_DIR/core/run" scripts/harness/run 755
   install_owned "$HOME_DIR/core/land" scripts/harness/land 755
   install_owned "$HOME_DIR/core/pre-commit" .githooks/pre-commit 755
+  # Before the VERSION stamp, for the same reason as every other owned file: a
+  # project may have its own pre-merge-commit, and it is kept (#57).
+  install_kept  "$HOME_DIR/core/pre-merge-commit" .githooks/pre-merge-commit 755 \
+    "a merge is committed only after verification"
   vendor_skills
   inject_agents_block
   # The stamp goes LAST, and moving it is not a tidy-up: install_owned decides
@@ -527,7 +539,14 @@ cmd_doctor() {
       step "ok  core.hooksPath points at .githooks and git runs .githooks/pre-commit"
     else
       while IFS= read -r hook_line; do
-        [ -z "$hook_line" ] || bad "${hook_line#harness: }"
+        [ -z "$hook_line" ] || case $hook_line in
+          # A warning, not a blocking problem: a merge can still be completed the
+          # covered way - `--no-commit`, verify, `git commit` - and a project that
+          # keeps its own pre-merge-commit is not wrong. It is still a hole in what
+          # the gate reaches, so it is said on every run until `norma upgrade`.
+          *"/pre-merge-commit"*) warn "${hook_line#harness: }" ;;
+          *) bad "${hook_line#harness: }" ;;
+        esac
       done <<HOOK_OUT
 $hook_out
 HOOK_OUT
@@ -535,6 +554,12 @@ HOOK_OUT
   else
     [ -x .githooks/pre-commit ] && st=0 || st=1
     check $st ".githooks/pre-commit present and executable" "run 'norma install'"
+
+    if [ -x .githooks/pre-merge-commit ]; then
+      step "ok  .githooks/pre-merge-commit present and executable"
+    else
+      warn ".githooks/pre-merge-commit is missing or not executable - a conflict-free merge commits without the gate; run 'norma upgrade'"
+    fi
 
     [ "$(git config --get core.hooksPath 2>/dev/null)" = ".githooks" ] && st=0 || st=1
     check $st "core.hooksPath points at .githooks" "run: git config core.hooksPath .githooks"

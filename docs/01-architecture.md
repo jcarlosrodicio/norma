@@ -58,6 +58,7 @@ project's decisions, or the consumers drift apart until the harness means nothin
 | `scripts/harness/run` | `.harness/` (runtime state, gitignored, nobody's to keep) |
 | `scripts/harness/land` | `REVIEW.md` (the review's decisions; the method stays in `adversarial-review`) |
 | `.githooks/pre-commit` | `docs/harness/mandatory-steps.md` |
+| `.githooks/pre-merge-commit` (written only when absent) | an existing `.githooks/pre-merge-commit` |
 | `.agents/skills/<vendored>` | `docs/harness/architecture-rules.md` |
 | `scripts/harness/VERSION` | `openspec/config.yaml` |
 | `AGENTS.md` between the harness markers | `AGENTS.md` outside them, or with no markers at all |
@@ -238,18 +239,31 @@ compute it refuses; it never degrades to something cheaper.
 
 #### The stamp's lifecycle, and concurrent runs
 
-No lock. The scheme rests on one property: **a stamp is a claim about the tree it
-names, and the hook accepts only content that matches that tree** - so a stamp
-that is true about its own tree is never unsafe to publish, whichever run wrote it
-last. All the scheme has to guarantee is that no stamp names a tree that was not
-verified.
+**One gate run at a time per worktree** (#59). `.harness/verify.lock` is a
+directory: `mkdir` is the atomic claim, so of two runs at the same instant exactly
+one creates it and the other **refuses** - naming the holder's pid and the path -
+rather than waiting or racing. The holder writes its pid inside and only the
+holder removes it, in the trap. The state is per worktree, so two checkouts, or
+two `git worktree`s of one repository, never see each other's lock; `--floor` and
+`--files` only read - `land` and `doctor` call them - and do not take it. A lock
+left by a `kill -9` is recovered on the rule the temporary-file sweep uses: `kill
+-0` answering "No such process", and nothing else. A live pid, a lock with no
+readable pid, or a probe that fails for any other reason is never displaced; the
+refusal names the path so a human can remove it.
 
-1. **A verification that starts removes the stamp**, once its arguments are valid
-   and before anything runs - a failed, refused or interrupted verification leaves
+The scheme still rests on one property: **a stamp is a claim about the tree it
+names, and the hook accepts only content that matches that tree**. The lock is what
+keeps the claim's other fields from describing two different moments: before it
+publishes, a run re-checks that the authority commit, that commit's
+`scripts/harness/config.sh` blob and the `run_id` in `.harness/run.json` are what
+they were when it started, and publishes **nothing**, with the reason recorded,
+when one of them moved - `authority_changed`, `config_changed` or `run_changed`,
+beside the tree check below (#59).
+
+1. **A verification that starts removes the stamp**, once the lock is its own and
+   before anything runs - a failed, refused or interrupted verification leaves
    **no** stamp of its own, never an older one that predates the failure (in 0.28.0
-   the old stamp survived a failure). The one exception is point 5: an earlier run
-   still in progress that finishes after it publishes its own stamp - a true claim
-   about the tree it names. A run refused for its arguments - no target, a bad
+   the old stamp survived a failure). A run refused for its arguments - no target, a bad
    target, a `--docs-only` over a path that needs tests, a `--changed` with no
    selector or nothing changed, a `--reuse` whose evidence does not hold - leaves
    the existing stamp alone, and so do `--floor`, which `land` runs, and `--files`.
@@ -262,17 +276,15 @@ verified.
    removes the ones whose process is gone (`kill -0` says "no such process") and
    leaves any other alone - a live run's, or one it is not permitted to signal. Nothing
    ever reads a draft.
-3. **Publication is a rename** within `.harness/`: atomic on one filesystem, so a
-   reader sees the old stamp, the new one or none - never half of one.
-4. **A stamp is published only if T0 = T1.**
-5. **Concurrent runs in one worktree** need nothing more. Two runs on the same tree
-   publish the same claim. If the tree changed between them, the earlier run sees
-   T1 ≠ T0 and publishes nothing. If content changes and comes back, an older run
-   may publish after a newer one - a true claim about a tree that is current again.
-   Both runs' events are kept: the event log is append-only. A reuse is the one
-   run whose claim rests on another run's tests, so it is the one that checks
-   for a concurrent start: it publishes nothing if any run started after it took
-   the evidence.
+3. **Publication is a rename** within `.harness/`, done while the run still holds
+   the lock: atomic on one filesystem, so a reader sees the old stamp, the new one
+   or none - never half of one.
+4. **A stamp is published only if T0 = T1**, and only if the authority, its
+   `config.sh` and the task run are unchanged since the start.
+5. **The reuse's concurrency check stays as defence in depth.** With the lock no
+   second run starts here, so what it guarded against now needs a lock removed by
+   hand, or the held file removed directly - cheap enough to keep, and kept. A
+   reuse publishes nothing if the evidence it took went while it ran.
 6. **Worktrees are independent**: `.harness/` is under each worktree's top level,
    and the temporary index under each worktree's git dir.
 
@@ -589,13 +601,14 @@ it is measured against, and running it cannot show that.
 left alone - exits 1 and says what is wrong when `core.hooksPath` is not
 `.githooks` (unset, an absolute path - another checkout's hook, which a linked
 worktree does not share - or a path that does not exist), or when the pre-commit
-at the directory git actually runs hooks from is missing or not executable. That
-directory is `git rev-parse --git-path hooks`, which follows `core.hooksPath` when
-set, falls back to the common `.git/hooks` when not, in a linked worktree too, and
-so catches a sparse checkout that leaves `.githooks/` out: git then commits with
-no hook at all. A run that finds the check failing prints one line ending "run
-'norma doctor' for the full diagnosis" and verifies all the same; `norma doctor`
-reports the check's own findings.
+or the pre-merge-commit at the directory git actually runs hooks from is missing
+or not executable. That directory is `git rev-parse --git-path hooks`, which
+follows `core.hooksPath` when set, falls back to the common `.git/hooks` when not,
+in a linked worktree too, and so catches a sparse checkout that leaves
+`.githooks/` out: git then commits with no hook at all. A run that finds the check
+failing prints one line ending "run 'norma doctor' for the full diagnosis" and
+verifies all the same; `norma doctor` reports the check's own findings, and the
+one about `pre-merge-commit` as a **warning** rather than a blocking problem.
 
 #### Reuse after inert-only changes
 
@@ -740,14 +753,18 @@ against, so the ancestry rule above still applies there. A merge that brings in 
 newer policy has both bases equal, so nothing changes for it, and no other commit
 is affected: the rule is only read while `MERGE_HEAD` exists.
 
-**Which merges this reaches.** Only the ones git completes with `git commit`: a
-merge whose conflicts were resolved, or one started with `--no-commit`. A merge that
-completes without conflict - plain `git merge`, `git pull` - commits without running
-`pre-commit` at all; git runs `pre-merge-commit` for it, which norma does not
-install. Such a merge is not judged by the rule above, and the stamp that was in
-place still describes the policy of the branch rather than the one the merge brings
-in. That is a known limitation, tracked in a follow-up issue, and installing the
-other hook is what would close it.
+**Which merges this reaches.** A merge completed with `git commit` - its conflicts
+resolved, or one started with `--no-commit` - goes through `pre-commit`, so the
+rules above judge it. A merge that completes **without** conflict is a merge git
+commits itself, and for that one git runs `pre-merge-commit` and never
+`pre-commit`. So norma installs `.githooks/pre-merge-commit`, which **always
+refuses**: the index already holds the merge result and no stamp names it yet. Git
+leaves the merge in progress, the agent verifies the merged tree, and `git commit`
+completes it through `pre-commit`, with `MERGE_HEAD` present - the rules above,
+not a second copy of them written into the merge hook. `--no-verify` skips it as it
+skips the other one, a fast-forward creates no commit and so never asks, and a
+`pre-merge-commit` the project already had is **kept**, not replaced: the harness
+writes this one only when the path is empty (#57).
 
 **The content rule - verified content only.** C is `git write-tree` in the hook:
 the tree about to be committed (under `git commit -a` or `commit <paths>` git
@@ -801,11 +818,12 @@ refuses.
 
 The holes, said plainly: `git commit --no-verify`, which no git hook can close;
 the git operations that run no pre-commit hook at all - `cherry-pick`, `rebase`,
-a `merge` without conflict; and an amend of a commit that entered by one of those,
-which is judged only on what is new relative to `HEAD` and so keeps the unverified
-content it already had. CI running the full suite on the pull request is the
-backstop, and the loop template says so explicitly rather than pretending
-otherwise.
+and a `--no-verify` merge; a `pre-merge-commit` the project wrote itself or that
+`norma upgrade` has not installed yet, which a conflict-free merge skips; and an
+amend of a commit that entered by one of those, which is judged only on what is
+new relative to `HEAD` and so keeps the unverified content it already had. CI
+running the full suite on the pull request is the backstop, and the loop template
+says so explicitly rather than pretending otherwise.
 
 ### `core/run` - the task's identity
 
