@@ -624,5 +624,21 @@ only ignored paths waits for checks that never come and refuses, rather than one
 touching code skipping its own, and no agent lands without the review the default
 branch may require.
 
+#### Mode B: landing on local evidence
+
+`HARNESS_LAND_VERIFY=local`, read from `config.sh` on the default branch like the
+other settings, makes `land` wait for no CI - `HARNESS_LAND_NO_CI` stops mattering
+for the wait - and check the evidence itself before the pinned merge. It refuses,
+nothing merged, unless: the checkout is at the pull request's head; `.harness/stamp`
+there names that head's tree; the stamp's base is in the head's history; and the
+stamp is not `docs-only`, or `scripts/harness/verify --explain` - the gate's own
+classification - calls the change docs-only. A pull request behind its base is
+refused, never updated: bring it up to date locally, verify, push, land again.
+Before merging, `land` prints `accepted on local evidence: stamp tree <t>, mode <m>,
+run <id>` and posts it as a comment on the pull request. Self-attested (D9): the
+stamp is a local file, and nothing on the server checks it until
+`norma/accept/<base>` exists (docs/proposals/0.30.0-evidence-based-integration.md).
+Unset or `ci`, `land` is unchanged.
+
 Soften none of these without reading the reason and replacing it with something
 stronger.

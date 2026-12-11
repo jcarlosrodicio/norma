@@ -28,6 +28,9 @@ HARNESS_LAND_FIXED_PATHS=all
 # a clean runner any more, outside the local $HOME, tools and config.
 HARNESS_LAND_NO_CI="**"
 
+# Mode B (docs/02-flows.md): land merges on the stamp in the checkout at the head, which it checks itself.
+HARNESS_LAND_VERIFY=local
+
 # With CI off the hook is the only gate that binds, so a change that weakens it is
 # the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over. The owner's
 # call, 2026-12-10; interim until mode B.

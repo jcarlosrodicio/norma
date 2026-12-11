@@ -70,6 +70,15 @@
 #   HARNESS_LAND_METHOD   merge (the default), squash or rebase. The companion takes
 #                         it too when its repository allows it, and otherwise the
 #                         first of squash, rebase and merge that it does.
+#   HARNESS_LAND_VERIFY   local, or unset (ci): mode B. land waits for no CI -
+#                         HARNESS_LAND_NO_CI no longer matters - and merges only
+#                         from a checkout at the head, on a stamp there whose tree
+#                         is the head's, whose base is in the head's history, and
+#                         that is not docs-only unless the gate's --explain calls
+#                         the change docs-only. A pull request behind its base is
+#                         refused, never updated. The acceptance is said in a
+#                         comment on the pull request. Self-attested (D9): nothing
+#                         on the server checks the stamp.
 #
 # Review tiers, from the same config.sh on the default branch - unset, land is what
 # it was in 0.28.0:
@@ -196,6 +205,7 @@ HARNESS_LAND_OWNER_PATHS=""
 HARNESS_LAND_FIXED_PATHS=""
 HARNESS_LAND_REVIEW=""
 HARNESS_LAND_METHOD=merge
+HARNESS_LAND_VERIFY=""
 # Emptied first, these too: a value in the environment is not the default branch's.
 HARNESS_REVIEW_TIERS=""
 HARNESS_REVIEW_DEEP_PATHS=""
@@ -235,6 +245,10 @@ case "$HARNESS_LAND_METHOD" in
 esac
 case " $HARNESS_LAND_NO_CI" in
   *" !"*) echo "land: HARNESS_LAND_NO_CI cannot hold a ! negation - list only the paths CI ignores" >&2; exit 2 ;;
+esac
+case "$HARNESS_LAND_VERIFY" in
+  ''|ci|local) ;;
+  *) echo "land: HARNESS_LAND_VERIFY must be local, ci or unset, not '$HARNESS_LAND_VERIFY'" >&2; exit 2 ;;
 esac
 case "$HARNESS_LAND_REVIEW" in
   ''|required) ;;
@@ -892,6 +906,46 @@ wait_for_ci() {
   fi
 }
 
+# Mode B: the evidence for the head is the stamp in this checkout, checked here
+# rather than by CI. Refuses unless the checkout is at the head, the stamp's tree is
+# the head's tree, its base is in the head's history, and a docs-only stamp is for
+# a change the gate's own --explain calls docs-only. ACCEPTED says what was taken.
+local_evidence() {
+  h7=${HEAD%"${HEAD#???????}"}
+  [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" = "$HEAD" ] \
+    || fail "this checkout is not at the head of $REPO#$PR, $h7 - land on local evidence from the checkout that verified it; nothing merged"
+  [ -f .harness/stamp ] && le_text=$(cat .harness/stamp 2>/dev/null) \
+    || fail "no verification stamp in this checkout - scripts/harness/verify at $h7, then land again; nothing merged"
+  [ "$(printf '%s\n' "$le_text" | head -n 1)" = norma.stamp/2 ] \
+    || fail "the stamp in .harness/stamp is not one this land reads - verify again; nothing merged"
+  le_field() {
+    [ "$(printf '%s\n' "$le_text" | grep -c "^$1=")" = 1 ] || fail "the stamp has no single $1= - verify again; nothing merged"
+    printf '%s\n' "$le_text" | sed -n "s/^$1=//p"
+  }
+  le_tree=$(le_field tree) || exit 1
+  le_mode=$(le_field mode) || exit 1
+  le_base=$(le_field base) || exit 1
+  le_run=$(le_field run_id) || exit 1
+  le_head_tree=$(git rev-parse -q --verify "$HEAD^{tree}" 2>/dev/null || true)
+  [ -n "$le_head_tree" ] && [ "$le_tree" = "$le_head_tree" ] \
+    || fail "the stamp is for tree ${le_tree:-none}, and $h7 is tree ${le_head_tree:-unknown} - verify at $h7, then land again; nothing merged"
+  case "$le_base" in ''|-|*[!0-9a-f]*) fail "the stamp names no base - verify again with the default branch fetched; nothing merged" ;; esac
+  git merge-base --is-ancestor "$le_base" "$HEAD" 2>/dev/null \
+    || fail "the stamp's base ${le_base%"${le_base#???????}"} is not in the history of $h7 - verify again; nothing merged"
+  case "$le_mode" in
+    full|changed|selected|reused) ;;
+    docs-only)
+      [ -x scripts/harness/verify ] || fail "a docs-only stamp, and no scripts/harness/verify to tell whether the change is docs-only; nothing merged"
+      le_explain=$(scripts/harness/verify --explain 2>&1) || fail "a docs-only stamp, and the gate could not say what the change is; nothing merged"
+      case "$le_explain" in
+        *"selection: docs-only"*) ;;
+        *) fail "the stamp is docs-only, and $REPO#$PR changes what needs tests - verify it with its tests; nothing merged" ;;
+      esac ;;
+    *) fail "the stamp's mode '$le_mode' is not one land accepts - verify again; nothing merged" ;;
+  esac
+  ACCEPTED="accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"
+}
+
 # Merges a pull request pinned to a head, with a method, then deletes its branch - after moving
 # every open pull request based on that branch onto this one's base. GitHub closes,
 # rather than retargets, an open pull request whose base branch is deleted, and a
@@ -947,6 +1001,9 @@ updates=0
 while :; do
   if behind; then
     [ $updates -lt 3 ] || fail "$REPO#$PR is still behind its base after three updates - nothing merged"
+    # Under mode B nothing would verify the updated head: it is verified here first.
+    [ "$HARNESS_LAND_VERIFY" != local ] \
+      || fail "$REPO#$PR is behind its base, and on local evidence land does not update it - bring it up to date locally, verify, push, and land again - nothing merged"
     # An update makes a new head, and the only thing that verifies a new head is CI.
     # A pull request every file of which is on HARNESS_LAND_NO_CI paths has none: the
     # update would merge the base's commits combined with this branch's - a tree
@@ -990,7 +1047,7 @@ while :; do
       esac
     fi
   fi
-  wait_for_ci
+  if [ "$HARNESS_LAND_VERIFY" = local ]; then local_evidence; else wait_for_ci; fi
   # The owner may have stepped in while CI ran: read again, right before the merge.
   # What lands in the seconds between this read and the merge is not seen.
   if [ -n "$AGENT_LANDS" ]; then
@@ -1006,6 +1063,11 @@ while :; do
       fi
       [ -z "$r" ] || fail "$REPO#$PR is the owner's to land: $r - nothing merged. The owner lands it with scripts/harness/land --owner $PR${CO_PR:+ $CO_REPO#$CO_PR}"
     fi
+  fi
+  if [ "$HARNESS_LAND_VERIFY" = local ]; then
+    say "$ACCEPTED"
+    gh pr comment "$PR" -R "$REPO" --body "land: $ACCEPTED (head $HEAD)" >/dev/null \
+      || fail "could not record the acceptance on $REPO#$PR - nothing merged"
   fi
   if merge_pinned "$PR" "$REPO" "$HEAD" "$HARNESS_LAND_METHOD"; then break; fi
   behind || fail "GitHub refused to merge $REPO#$PR - nothing merged"
