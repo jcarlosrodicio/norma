@@ -265,6 +265,13 @@ on_exit() {
   [ -z "$VERIFY_HELD" ] || rm -f "$VERIFY_HELD"
   [ -z "$VERIFY_PUBLISHING" ] || rm -f "$VERIFY_STAMP"
   record_outcome
+  # Last, so the run keeps the lock until its evidence is recorded, and only if
+  # this run took it and still holds it: a run refused by acquire_lock never sets
+  # this, and a run that recovered the path from a dead holder must not delete the
+  # lock the next one wrote there.
+  if [ -n "$VERIFY_LOCK_HELD" ] && [ "$(cat "$VERIFY_LOCK/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$VERIFY_LOCK"
+  fi
   exit "$rc"
 }
 exit_ok() { VERIFY_EXIT_OK=1; exit 0; }
@@ -501,6 +508,58 @@ path_regex() {
   set +f
 }
 
+# One verification at a time per worktree (#59). `.harness/verify.lock` is a
+# directory, so `mkdir` is the atomic claim: of two runs at the same instant
+# exactly one creates it, and the other refuses instead of waiting. The holder
+# writes its pid inside and only the holder removes it (on_exit).
+#
+# The state is per worktree, so two checkouts never see each other's lock. One
+# left by a `kill -9` is recovered on the rule `sweep` uses - `kill -0` answering
+# "No such process" - and on no other: a process of another user, or one in
+# another pid namespace, fails that probe while being alive, and that run may well
+# be the one holding it. A live pid, a lock with no readable pid, or a probe that
+# fails for another reason is never taken; the refusal names the path, so a human
+# can remove it when they know nothing is running.
+VERIFY_LOCK=$ROOT/.harness/verify.lock
+VERIFY_LOCK_HELD=""
+lock_take() {
+  mkdir "$VERIFY_LOCK" 2>/dev/null || return 1
+  printf '%s\n' "$$" > "$VERIFY_LOCK/pid" 2>/dev/null || :
+  VERIFY_LOCK_HELD=1
+  return 0
+}
+lock_refuse() {
+  echo "harness: another verification is still running in this worktree" >&2
+  if [ -n "${1:-}" ]; then
+    echo "  $VERIFY_LOCK is held by pid $1: let it finish, or remove that directory" >&2
+    echo "  once that process is gone. Two runs here would race on the same stamp." >&2
+  else
+    echo "  $VERIFY_LOCK holds no pid this shell can read: let the run it belongs to" >&2
+    echo "  finish, or remove that directory once nothing is running." >&2
+  fi
+  exit 2
+}
+acquire_lock() {
+  mkdir -p "$ROOT/.harness" 2>/dev/null || :
+  lock_take && return 0
+  lk_pid=$(cat "$VERIFY_LOCK/pid" 2>/dev/null) || lk_pid=""
+  digits "$lk_pid" || lock_refuse ""
+  lk_why=$(LC_ALL=C kill -0 "$lk_pid" 2>&1) && lock_refuse "$lk_pid"
+  case $lk_why in
+    *"No such process"*) ;;
+    *) lock_refuse "$lk_pid" ;;
+  esac
+  # The holder is gone: clear what it left and claim the lock. Two runs that found
+  # the same stale pid can be here at once, so the pid is read again first and the
+  # one that is no longer `lk_pid` refuses rather than delete a lock another run
+  # has just written. A mkdir that fails after the removal means the same thing:
+  # another run won the race, and this one is the one that refuses.
+  lk_now=$(cat "$VERIFY_LOCK/pid" 2>/dev/null) || lk_now=""
+  [ "$lk_now" = "$lk_pid" ] || lock_refuse "$lk_now"
+  rm -rf "$VERIFY_LOCK"
+  lock_take || lock_refuse ""
+}
+
 [ $# -eq 0 ] && usage
 
 # The stamp names the tree it verified, and only git can say which tree that is.
@@ -547,6 +606,19 @@ check_hook() {
   elif [ ! -x "$ch_dir/pre-commit" ]; then
     echo "$ch_dir/pre-commit is not executable, so git skips it - run: chmod +x $ch_dir/pre-commit"
     ch_bad=1
+  fi
+  # A merge without conflicts is committed without pre-commit: git runs
+  # pre-merge-commit for it, and the harness installs one that refuses (#57).
+  # No such hook, and that merge skips the gate altogether; a finding like the
+  # others, so `--check-hook` and `doctor` (through it) both say so.
+  if [ -n "$ch_dir" ]; then
+    if [ ! -f "$ch_dir/pre-merge-commit" ]; then
+      echo "$ch_dir/pre-merge-commit is missing, so a conflict-free merge commits with no hook - run 'norma upgrade'"
+      ch_bad=1
+    elif [ ! -x "$ch_dir/pre-merge-commit" ]; then
+      echo "$ch_dir/pre-merge-commit is not executable, so git skips it and a conflict-free merge commits with no hook - run: chmod +x $ch_dir/pre-merge-commit"
+      ch_bad=1
+    fi
   fi
   return $ch_bad
 }
@@ -601,7 +673,18 @@ esac
 # it never changes the verdict: the gate verifies whatever the hook's state.
 case $1 in
   --floor|--files|--explain) ;;
-  *) check_hook >/dev/null 2>&1 || { echo "harness: the pre-commit hook is not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 || :; } ;;
+  *) check_hook >/dev/null 2>&1 || { echo "harness: the harness hooks are not armed in this checkout - run 'norma doctor' for the full diagnosis" >&2 || :; } ;;
+esac
+
+# The lock, once the arguments are judged and before anything writes or removes
+# evidence: the reuse judgment below reads the stamp, and the T0 measurement
+# writes. Every mode that publishes takes it, `--reuse` included. `--floor`,
+# `--files` and `--explain` only read - `land` and `doctor` call them, and a dry
+# run must not wait on, or take, another's lock - so they never take it. The trap
+# is armed here so a refusal below still releases what this run took.
+case $1 in
+  --floor|--files|--explain) ;;
+  *) arm_cleanup; acquire_lock ;;
 esac
 
 # ------------------------------------------------- the trusted configuration ----
@@ -635,6 +718,11 @@ VERIFY_AUTH=$(authority_base 2>/dev/null) || VERIFY_AUTH=""
 # be justified, so the run is that one, with the reason, and names no base.
 VERIFY_UNDETERMINED=""
 if [ "$VERIFY_AUTH" = undetermined ]; then VERIFY_AUTH=""; VERIFY_UNDETERMINED=yes; fi
+# The same answer as one value, so `finish` can tell "still undetermined" from
+# "moved": the token is what `authority_base` prints, with no default branch and
+# an undecidable merge no longer collapsing to the same empty string.
+VERIFY_AUTH_KEY=$VERIFY_AUTH
+[ -z "$VERIFY_UNDETERMINED" ] || VERIFY_AUTH_KEY=undetermined
 VERIFY_TRUST=worktree
 VERIFY_TRUSTED=""
 VERIFY_AUTH_CONF=""
@@ -666,6 +754,14 @@ if [ -n "$VERIFY_AUTH" ]; then
   fi
 fi
 trusted() { printf '%s\n' "$VERIFY_TRUSTED" | sed -n "s/^$1=//p"; }
+
+# The `scripts/harness/config.sh` the authority commit carries, by blob id, as it
+# is when this run starts. `finish` compares it before it publishes: the stamp
+# claims a policy, and a policy that moved while the tests ran is not the one they
+# were chosen by.
+VERIFY_CONF_AT_START=""
+[ -z "$VERIFY_AUTH" ] || VERIFY_CONF_AT_START=$(git rev-parse -q --verify "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null) \
+  || VERIFY_CONF_AT_START=""
 
 # A list whose literal reading and evaluated reading differ is read one way by
 # the hook and another by whatever evaluates it, so one of them vouches for what
@@ -858,14 +954,35 @@ TI_HIDDEN
   else
     GIT_INDEX_FILE=$VERIFY_TMP_INDEX git read-tree --empty || return 1
   fi
-  if ! ti_err=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A 2>&1 >/dev/null); then
+  # A sparse checkout refuses a path that exists outside its definition, and the
+  # gate's own lock is one when `.harness/` is not ignored: `.harness/verify.lock`
+  # is created before the identity is measured. `--sparse` updates those entries;
+  # `.harness` is taken out below either way, and a file somebody left elsewhere
+  # outside the definition is on disk, so naming it is the honest answer. Asked
+  # for only on this failure: `--sparse` needs git 2.34, and a project older than
+  # that has no sparse checkout to reach this.
+  ti_sparse=""
+  ti_add=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A 2>&1 >/dev/null) && ti_rc=0 || ti_rc=$?
+  if [ "$ti_rc" -ne 0 ]; then
+    case $ti_add in
+      *"outside of your sparse-checkout"*)
+        ti_add=$(GIT_INDEX_FILE=$VERIFY_TMP_INDEX LC_ALL=C git -c advice.addEmbeddedRepo=false add -A --sparse 2>&1 >/dev/null) \
+          && ti_rc=0 || ti_rc=$?
+        [ "$ti_rc" -ne 0 ] || ti_sparse=--sparse ;;
+    esac
+  fi
+  if [ "$ti_rc" -ne 0 ]; then
+    ti_err=$ti_add
     printf '%s\n' "$ti_err" | sed 's/^/  /' >&2
     case $ti_err in *"does not have a commit checked out"*) VERIFY_IDENTITY_WHY=nested ;; esac
     return 1
   fi
   # Taken out afterwards rather than excluded by a pathspec: `add` exits 1 on a
   # pathspec that names an ignored path, which is what `.harness/` usually is.
-  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch -- .harness >/dev/null || return 1
+  # `--sparse` when the add needed it: `rm` refuses a path outside the definition
+  # too - and answers 0 while leaving it in the index, which would put the gate's
+  # own lock in the tree it names.
+  GIT_INDEX_FILE=$VERIFY_TMP_INDEX git rm -r -q --cached --ignore-unmatch $ti_sparse -- .harness >/dev/null || return 1
   # Every entry `add -A` left differing from the checkout is a submodule it was
   # told to ignore; update-index records the commit checked out in it. That pass
   # stats the whole tree again, so it runs only when there is a submodule at all.
@@ -1281,7 +1398,7 @@ fi
 readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
   VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING \
   VERIFY_INERT VERIFY_EV_TEXT VERIFY_EV_OF VERIFY_EV_EVIDENCE VERIFY_EV_SELECTION VERIFY_EV_TARGETS VERIFY_EV_DELTA \
-  VERIFY_EV_HINT VERIFY_UNDETERMINED VERIFY_MAP
+  VERIFY_EV_HINT VERIFY_UNDETERMINED VERIFY_MAP VERIFY_CONF_AT_START VERIFY_AUTH_KEY
 
 # Sourced with the policy lists unset: a value the caller exported is not the
 # project's, and would read differently here and in the hook.
@@ -1355,6 +1472,12 @@ begin() {
   VERIFY_BRANCH=$(current_branch)
   VERIFY_BASE=${VERIFY_AUTH:--}
   RECORD_BASE=$VERIFY_BASE
+  # The task run this evidence belongs to, read once, at the start. `finish`
+  # refuses to publish when it is not the same at the end: a `run close` and
+  # `run start` in the middle must not attribute this run's evidence to the next
+  # task (#59). `core/run` is unchanged; only when this is read changes.
+  VERIFY_RUN_AT_START=$(sed -n 's/^  "run_id": "\(.*\)",$/\1/p' "$ROOT/.harness/run.json" 2>/dev/null | head -n 1) \
+    || VERIFY_RUN_AT_START=""
   policy
 }
 
@@ -1595,7 +1718,37 @@ finish() {
   fin_mode=$1
   fin_selection=$2
   shift 2
+  # Nothing else the stamp would claim may have moved while the tests ran. Each is
+  # read by the hook or by whoever reads the stamp, and evidence gathered under one
+  # policy, one config.sh or one task run is not evidence for another. The tree
+  # check above is the first of these, and the oldest.
+  fin_auth=$(authority_base 2>/dev/null) || fin_auth=""
+  if [ "$fin_auth" != "$VERIFY_AUTH_KEY" ]; then
+    RECORD_REASON=authority_changed
+    echo "harness: the authority commit moved while this was being verified: it started" >&2
+    echo "  at ${VERIFY_AUTH_KEY:-(none)} and is now ${fin_auth:-(none)}. The policy that would judge" >&2
+    echo "  this tree is not the one its tests ran under, so nothing is recorded. Verify again." >&2
+    exit 1
+  fi
+  fin_conf=""
+  [ -z "$VERIFY_AUTH" ] || fin_conf=$(git rev-parse -q --verify "$VERIFY_AUTH:scripts/harness/config.sh" 2>/dev/null) \
+    || fin_conf=""
+  if [ "$fin_conf" != "$VERIFY_CONF_AT_START" ]; then
+    RECORD_REASON=config_changed
+    echo "harness: the authority's scripts/harness/config.sh changed while this was being" >&2
+    echo "  verified: from ${VERIFY_CONF_AT_START:-(none)} to ${fin_conf:-(none)}. The selection these tests" >&2
+    echo "  were chosen by is not the one that would be trusted now, so nothing is recorded." >&2
+    echo "  Verify again." >&2
+    exit 1
+  fi
   fin_run=$(sed -n 's/^  "run_id": "\(.*\)",$/\1/p' "$ROOT/.harness/run.json" 2>/dev/null | head -n 1) || fin_run=""
+  if [ "$fin_run" != "$VERIFY_RUN_AT_START" ]; then
+    RECORD_REASON=run_changed
+    echo "harness: the task run changed while this was being verified: ${VERIFY_RUN_AT_START:-none}" >&2
+    echo "  became ${fin_run:-none}. A run closed and started in between is a different task," >&2
+    echo "  and this evidence is not its. Nothing is recorded. Verify again." >&2
+    exit 1
+  fi
   VERIFY_DRAFT=$(mktemp "$ROOT/.harness/stamp.draft.$$.XXXXXX")
   {
     printf '%s\n' "norma.stamp/2" \
