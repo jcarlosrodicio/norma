@@ -118,6 +118,7 @@ norma.stamp/2
 at=2026-12-04T17:00:00Z          # UTC
 branch=<branch>                  # git symbolic-ref -q --short HEAD, or HEAD when detached
 mode=selected|changed|full|docs-only|reused
+profile=checks|scoped|full        # since 0.30.0; readers do not require it
 selection=<the targets on one line, docs-only, or FULL <reason>>
 target=<one line per target run; none for full and docs-only>
 base=<the authority commit, or ->
@@ -130,6 +131,16 @@ run_id=<the run's id, or ->
 A reused stamp keeps the `selection` and `target` lines of the evidence it stands
 on, so a reuse of a reuse still names the tests that ran and the tree they ran on.
 A fresh stamp has no `evidence_mode` line, exactly as before reuse existed.
+
+`profile` names the gate's decision and adds none: `checks` for `docs-only` - the
+only profile that runs no test, and no broader than docs-only is - `full` for
+`full`, and `scoped` for `selected` and `changed`; a `reused` stamp takes the
+profile of the evidence it stands on. `verify --explain` prints the same name with
+its reason, with one exception: with no selector enabled nothing defines what the
+change requires, so there the profile it prints is `full` - the policy mode B of
+`land` holds a stamp to - while a named run is still recorded as the profile it
+ran. The header stays `norma.stamp/2`: every reader takes its keys by name,
+so a stamp without the line - written before it existed - is read as before.
 
 `base` is the commit this branch left the default branch at, found exactly as the
 floor guard's `floor_base` finds it (`origin/HEAD`, `origin/main`,
@@ -396,13 +407,21 @@ their **union**, so a change can only add to its own obligations:
   `partition` (the suite's own check that its groups add up). Anything a diff
   cannot place inside exactly one section - a marker, a line outside every
   section, a range over two, an added, deleted or binary file, a failing diff, a
-  group the suite does not list - is `FULL sections_<why>:<path>`. Only the
-  authority's map may declare one, and a touched `sections` line is itself
-  `FULL impact_map:<side>:<line>`.
+  group the suite does not list - is `FULL sections_<why>:<path>`. So is a hunk
+  whose changed lines could move code between groups while the markers still read
+  as body - one naming the guard or the selection, or opening and closing more
+  conditionals than it balances - which is `FULL sections_guard`; the selector is
+  conservative on purpose, since under-selecting is the failure to avoid, and an
+  occasional full run is the price. Nothing of the file is executed before every
+  hunk is placed, so what runs is the authority's own preamble. A **selection is
+  a claim about where the change is**, never a firewall: state a group leaks to
+  the next one - a `cd`, an `export`, a cleanup a group removed - is caught only
+  by a full run. Only the authority's map may declare one, and a touched
+  `sections` line is itself `FULL impact_map:<side>:<line>`.
 
 `verify --explain` prints, per changed path, the use cases each side's map
 gives it and why, then the selection `--changed` would run - with no gates, no
-tests, no record and the stamp left alone.
+tests, no record and the stamp left alone - and `profile: <name> - <reason>`.
 
 #### The selector
 
@@ -1374,9 +1393,12 @@ name:
 
 `land --tier <pr>` prints the minimum on stdout and the reasons on stderr. From a
 checkout at the head it judges the floor too; from anywhere else it says the floor
-was not judged, which can only raise the minimum, to deep, at `--review`. The form
-without a pull request, which would read the change from `verify --files`, is not
-implemented yet.
+was not judged, which can only raise the minimum, to deep, at `--review`.
+`land --tier` with no pull request computes the same minimum for the change in this
+checkout - committed or not - reading its files from `verify --files` and its
+`config.sh` from the working tree as text, and judging the floor here; it asks
+GitHub nothing, and never counts `scripts/harness/` as a norma upgrade, so such a
+change is deep there. It is what `run brief` puts in the review brief.
 
 **`land --review <pr> tier=<t> blocking=<n> unresolved=<n>`**, with tiers on:
 

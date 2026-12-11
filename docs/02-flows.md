@@ -250,6 +250,17 @@ whose delta specs had not been applied. The stage re-runs `verify` afterwards,
 because an archive rewrites files and the hook rightly refuses content the
 stamped tree does not hold.
 
+**The review is briefed by the harness, not by the author.** Before `review`, the
+orchestrator runs `scripts/harness/run brief`, which writes
+`.harness/review-brief.md` from what nobody implementing the change wrote: the run
+and its requirement, the change set and its stat against the authority with test
+files flagged, `verify --explain` (impact, selection, profile), the stamp (tree,
+mode, profile, targets, and whether its tree is HEAD's), the minimum tier from
+`land --tier`, a few focus lines from the paths, and pointers to `REVIEW.md` and
+`docs/harness/`. What it cannot get - no run, no stamp, an `--explain` that fails -
+it says. The reviewer can raise the tier and require more verification, never
+lower it.
+
 ### The same loop with nobody watching
 
 `skills/auto-run-task/SKILL.md` runs those same stages when the human handed over a
@@ -629,13 +640,43 @@ branch may require.
 `HARNESS_LAND_VERIFY=local`, read from `config.sh` on the default branch like the
 other settings, makes `land` wait for no CI - `HARNESS_LAND_NO_CI` stops mattering
 for the wait - and check the evidence itself before the pinned merge. It refuses,
-nothing merged, unless: the checkout is at the pull request's head; `.harness/stamp`
-there names that head's tree; the stamp's base is in the head's history; and the
-stamp is not `docs-only`, or `scripts/harness/verify --explain` - the gate's own
-classification - calls the change docs-only. A pull request behind its base is
-refused, never updated: bring it up to date locally, verify, push, land again.
+nothing merged, unless:
+
+- the checkout is at the pull request's head and clean - nothing changed or
+  untracked outside ignored paths - because the classification below reads the
+  working tree;
+- `.harness/stamp` there names that head's tree;
+- the stamp's base is the tip of the pull request's base branch **now**: `land`
+  fetches the base branch and requires the fetched tip, GitHub's `baseRefOid` and
+  the stamp's `base=` to be the same commit. A base the head merely contains is not
+  enough - a stamp against an older base judged the change with an older policy
+  and without what landed since. Verify again on the current base;
+- the stamp covers what the **base's** gate requires. `land` takes
+  `scripts/harness/verify` from the base commit (`git show`), never the checkout's
+  copy, which the branch can edit, and runs it with `--explain` in this checkout,
+  from a directory under the ignored `.harness/` two levels below the root, so it
+  finds the root and the authority as the gate at `scripts/harness/` would. That
+  gate reads `config.sh` and `impact.map` from the authority as always, and treats
+  any change under `scripts/harness/` as a mandatory full trigger. Its explanation
+  must be against the stamp's base and carry exactly one `selection:` line, read as
+  a string: `FULL ...` or `none - ...` (no selector enabled) requires a stamp of
+  mode `full`; a list of targets requires `full`, or `changed`/`selected` whose
+  `target=` lines include every one of them; `docs-only - ...` accepts any mode.
+  A `docs-only` stamp is accepted only there. A `reused` stamp counts as the run it
+  reused - its `evidence_mode=` and its `target=` lines - and a reuse of anything
+  but `full`, `changed` or `selected` is refused. An explanation that fails or does
+  not parse refuses. `land` never repeats the selection itself.
+
+A pull request behind its base is refused, never updated: bring it up to date
+locally, verify, push, land again. Mode B **requires the server-side strict rule**
+on the base branch - require branches to be up to date before merging - because
+the check above holds at the moment `land` reads the base: without the rule,
+whatever lands on the base between that read and the merge is merged in, combined
+with this head, unverified. `land` does not read the rule yet (see the proposal's
+server-side preconditions); setting mode B without it is the owner's error.
 Before merging, `land` prints `accepted on local evidence: stamp tree <t>, mode <m>,
-run <id>` and posts it as a comment on the pull request. Self-attested (D9): the
+run <id>` and posts it as a comment on the pull request; a comment that cannot be
+posted refuses. Self-attested (D9): the
 stamp is a local file, and nothing on the server checks it until
 `norma/accept/<base>` exists (docs/proposals/0.30.0-evidence-based-integration.md).
 Unset or `ci`, `land` is unchanged.

@@ -1655,27 +1655,27 @@ END {
 # The two halves of a `sections` answer, computed here rather than in the map's
 # awk because they read the file itself. The first prints one version's markers
 # (`M <line>`) and sections (`S <open> <close> <group>...`), or `BAD nested` /
-# `BAD unbalanced`; a marker is `if want ...; then` / `fi # want ...` at column 0,
-# which is how the suite writes them, and the two must name the same groups.
+# `BAD unbalanced`; a marker is `if want ...; then` / `fi # want ...` at column 0
+# with nothing after its last word - the shape the suite's own partition check
+# reads, one strictness and not two - and the two must name the same groups.
 SECTIONS_TABLE_AWK='
 function fail(why) { print "BAD " why; bad = 1; exit }
 {
-  if ($0 ~ /^if want [a-z][a-z]*( \|\| want [a-z][a-z]*)*; then[ ]*$/) {
+  if ($0 ~ /^if want [a-z][a-z]*( \|\| want [a-z][a-z]*)*; then$/) {
     if (open) fail("nested")
     open = 1
     groups = $0
     sub(/^if want /, "", groups)
-    sub(/;[ ]*then[ ]*$/, "", groups)
+    sub(/; then$/, "", groups)
     gsub(/ \|\| want /, " ", groups)
     start = NR
     print "M " NR
     next
   }
-  if ($0 ~ /^fi # want [a-z][a-z]*( [a-z][a-z]*)*[ ]*$/) {
+  if ($0 ~ /^fi # want [a-z][a-z]*( [a-z][a-z]*)*$/) {
     if (!open) fail("unbalanced")
     name = $0
     sub(/^fi # want /, "", name)
-    sub(/[ ]+$/, "", name)
     if (name != groups) fail("unbalanced")
     print "S " start " " NR " " groups
     print "M " NR
@@ -1689,6 +1689,12 @@ END { if (!bad && open) print "BAD unbalanced" }
 # The second reads the diff and both tables: every hunk must be held by one body
 # on the side it has lines on, and it selects those sections' groups. `partition`
 # goes with them, the suite's own check that the groups add up.
+#
+# It is deliberately conservative: under-selecting is the failure to avoid, so a
+# hunk that could move code between groups - a changed line restating the guard,
+# naming the selection, or opening or closing more conditionals than it closes or
+# opens - is `FULL guard`. An occasional full suite is the price of never running
+# one group's verification on lines that only run under another.
 SECTIONS_PICK_AWK='
 function add(g) { if (!(g in seen)) { seen[g] = 1; order[++no] = g } }
 function load(tbl, pre,   n, i, m, k, f, g) {
@@ -1730,15 +1736,84 @@ function pick(pre, a, b,   n, i) {
   if (i == 0) { if (n == 0) stop("outside"); stop("span") }
   add(bg[pre, i])
 }
-BEGIN { load(ENVIRON["SECTIONS_OLD"], "old"); load(ENVIRON["SECTIONS_NEW"], "new") }
-/^@@ / {
-  a = $2; sub(/^-/, "", a); m = split(a, p, ","); oa = p[1] + 0; on = (m > 1 ? p[2] + 0 : 1)
-  a = $3; sub(/^\+/, "", a); m = split(a, p, ","); na = p[1] + 0; nn = (m > 1 ? p[2] + 0 : 1)
+# A changed line the tables read as body but the shell does not: `want` is the word
+# both markers are built from, `groups_selected` and `SELECTED` are how the suite
+# decides which group runs, and `  if want land; then` at an indent, `if want land
+# ;then`, `then # comment`, `if groups_selected land` and `case "$SELECTED"` are
+# all of that shape and all body as far as the two exact markers go.
+function moves(s) {
+  if (s ~ /(^|[^A-Za-z0-9_])want([^A-Za-z0-9_]|$)/) return 1
+  if (index(s, "groups_selected")) return 1
+  if (index(s, "SELECTED")) return 1
+  return 0
+}
+# `if` and `fi` as the first word of a command - at the start of a line after
+# whitespace, or after `;`, `&&`, `||`, `then`, `else` or `do` - over one side of a
+# hunk. A `fi` with nothing open on that side, or an `if` still open at its end,
+# means the change moved a guard outside the marker shapes: the hunk reads as body
+# while the shell closes a section inside it, or keeps one open past it.
+function wcount(s,   n, t, i, d, first, w) {
+  d = 0; first = 1
+  n = split(s, t, /[[:space:]]+/)
+  for (i = 1; i <= n; i++) {
+    w = t[i]
+    if (w == "" || !first) continue
+    if (w == "if") d++
+    else if (w == "fi") d--
+    first = (w == "then" || w == "else" || w == "do")
+  }
+  return d
+}
+function cmds(s,   d) {
+  d = 0
+  while (match(s, /;|&&|\|\|/)) {
+    d += wcount(substr(s, 1, RSTART - 1))
+    s = substr(s, RSTART + RLENGTH)
+  }
+  return d + wcount(s)
+}
+function depth(pre, n,   i, d) {
+  d = 0
+  for (i = 1; i <= n; i++) {
+    d += cmds(pre == "add" ? plus[i] : minus[i])
+    if (d < 0) return -1
+  }
+  return d
+}
+function guard(   i) {
+  for (i = 1; i <= nminus; i++) if (moves(minus[i])) return 1
+  for (i = 1; i <= nplus; i++) if (moves(plus[i])) return 1
+  if (depth("rem", nminus) != 0) return 1
+  if (depth("add", nplus) != 0) return 1
+  return 0
+}
+# One hunk: the reasons the change already had come first, so a marker or a range
+# over two sections keeps its own name, and the guard covers what is left.
+function hunk() {
+  if (on > 0 && bodies("old", oa, oa + on - 1) > 1) stop("span")
+  if (nn > 0 && bodies("new", na, na + nn - 1) > 1) stop("span")
+  if (on > 0 && marked("old", oa, oa + on - 1)) stop("marker")
+  if (nn > 0 && marked("new", na, na + nn - 1)) stop("marker")
+  if (guard()) stop("guard")
   if (on > 0) pick("old", oa, oa + on - 1)
   if (nn > 0) pick("new", na, na + nn - 1)
-  nh++
 }
+BEGIN { load(ENVIRON["SECTIONS_OLD"], "old"); load(ENVIRON["SECTIONS_NEW"], "new") }
+# The `---`/`+++` headers come before the first hunk; from it on a `+` or `-` line
+# is content, even when the content itself starts with one. The sign is dropped
+# before the line is kept: a `+fi` is a `fi` to the shell.
+/^@@ / {
+  if (nh > 0) hunk()
+  a = $2; sub(/^-/, "", a); m = split(a, p, ","); oa = p[1] + 0; on = (m > 1 ? p[2] + 0 : 1)
+  a = $3; sub(/^\+/, "", a); m = split(a, p, ","); na = p[1] + 0; nn = (m > 1 ? p[2] + 0 : 1)
+  nh++
+  nplus = 0; nminus = 0
+  next
+}
+nh > 0 && /^\+/ { plus[++nplus] = substr($0, 2); next }
+nh > 0 && /^-/  { minus[++nminus] = substr($0, 2); next }
 END {
+  if (!bad && nh > 0) hunk()
   if (bad) exit 0
   if (nh == 0) stop("nohunk")
   add("partition")
@@ -1763,9 +1838,18 @@ impact_section_paths() {
 
 # What one changed `sections` file selects: one `S <path> <target>...` line, or
 # `S <path> FULL <reason>` when the diff cannot place every hunk. Never nothing,
-# and never a target the suite being verified does not list: `--list` is run from
-# this tree, so an answer it has already lost is refused rather than passed to a
-# runner that would take it for a use case.
+# and never a target the suite being verified does not list.
+#
+# Nothing of the file is executed until the last hunk has been placed: the pick is
+# the only step before `--list`, and every answer but `OK` returns from it. So
+# `./test/run.sh --list` runs only when every hunk sits inside one section body, on
+# both sides - which is the same statement as every line outside the sections, the
+# preamble that holds `--list` and reads the groups, being the authority's own
+# text. It runs the suite the stamp names and nothing else: `$VERIFY_T0` is the
+# working tree's tree, so the file executed is the file parsed above, uncommitted
+# edits included, and mode B's `land` runs the base's `--explain` on the PR
+# checkout - that tree's suite, never the author's. An answer the suite no longer
+# lists is refused rather than passed to a runner that would take it for a use case.
 impact_section_answer() {
   isa_p=$1
   isa_full() { printf 'S %s FULL sections_%s:%s\n' "$isa_p" "$1" "$isa_p"; }
@@ -1798,6 +1882,10 @@ impact_section_answer() {
     FULL\ *) isa_full "${isa_pick#FULL }"; return 0 ;;
     *) isa_full diff; return 0 ;;
   esac
+  # Reached only with every hunk placed inside a section body: the lines outside
+  # the sections - the preamble, and `--list` with the groups it prints - are the
+  # authority's own text, which is why running it here says nothing new and can be
+  # trusted. Anything uncertain has already answered FULL above.
   isa_list=$(cd "$ROOT" && ./test/run.sh --list 2>/dev/null) || { isa_full list; return 0; }
   isa_list=" $(printf '%s\n' "$isa_list" | tr '\n' ' ') "
   for isa_g1 in $isa_g; do
@@ -1868,15 +1956,23 @@ RS_OUT
 
 # What --changed would select for this change, and why: no gates, no tests, no
 # record, and the stamp left as it is.
+#
+# The profile names that decision and nothing more - no classification of its own:
+# checks where the outcome is docs-only, scoped for a selection, full for the suite.
+# With no selector there is no required set, so what the change requires is the
+# whole suite: full, though a named run is still recorded as what it ran.
 explain() {
   echo "harness: --explain - the change against $(printf '%.7s' "$VERIFY_AUTH"); nothing runs and nothing is recorded"
   if [ -n "$VERIFY_TRIGGER" ]; then
     echo "harness: selection: FULL $VERIFY_TRIGGER - a mandatory trigger, before any selector"
+    echo "harness: profile: full - FULL $VERIFY_TRIGGER, a mandatory trigger"
   elif [ "$VERIFY_NEEDS" != tests ]; then
     echo "harness: selection: docs-only - nothing that needs tests changed"
+    echo "harness: profile: checks - the docs-only outcome: static gates, no tests"
   elif [ "$VERIFY_ENABLED" = no ]; then
     echo "harness: selection: none - no selector is enabled on the default branch, so a named run"
     echo "  runs what it names and --full the suite"
+    echo "harness: profile: full - no selector enabled, so the whole suite is required"
   else
     if [ -n "$VERIFY_MAP" ]; then
       echo "harness: the impact map, $VERIFY_MAP, base and head:"
@@ -1887,8 +1983,10 @@ explain() {
     run_selector
     if [ -n "$VERIFY_FULL" ]; then
       echo "harness: selection: FULL $VERIFY_FULL"
+      echo "harness: profile: full - the selection falls back to the full suite"
     else
       echo "harness: selection: $(printf '%s\n' "$VERIFY_COMPUTED" | tr '\n' ' ' | sed 's/ $//')"
+      echo "harness: profile: scoped - the $(printf '%s\n' "$VERIFY_COMPUTED" | wc -l | tr -d ' ') target(s) the selection computed"
     fi
   fi
 }
@@ -1955,12 +2053,20 @@ finish() {
     echo "  and this evidence is not its. Nothing is recorded. Verify again." >&2
     exit 1
   fi
+  # The profile, named from the mode as --explain names it: a reuse takes the
+  # profile of the tests it stands on.
+  case $fin_mode/$VERIFY_EV_OF in
+    docs-only/*) fin_profile=checks ;;
+    full/*|reused/full) fin_profile=full ;;
+    *) fin_profile=scoped ;;
+  esac
   VERIFY_DRAFT=$(mktemp "$ROOT/.harness/stamp.draft.$$.XXXXXX")
   {
     printf '%s\n' "norma.stamp/2" \
       "at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
       "branch=$VERIFY_BRANCH" \
       "mode=$fin_mode" \
+      "profile=$fin_profile" \
       "selection=$fin_selection"
     for fin_target in "$@"; do printf 'target=%s\n' "$fin_target"; done
     printf '%s\n' "base=$VERIFY_BASE" \
