@@ -32,8 +32,8 @@ that also rewrites a skill and a template is three changes; land them separately
 Every behaviour change to `core/` or `bin/` arrives with a test in
 [`../../test/run.sh`](../../test/run.sh). Conventions and helpers:
 [`../04-testing.md`](../04-testing.md). Write the failing test first - the whole
-suite takes about nine minutes, which is a reason to write the test early, not to
-skip it.
+suite takes minutes even in parallel, which is a reason to write the test early,
+not to skip it.
 
 ## Step 3 - Implement
 

@@ -5,10 +5,13 @@ scripts/harness/verify <what you were verifying>   # the gate: parse + the suite
 test/run.sh                                        # the suite alone, while iterating
 test/run.sh land                                   # one group, while iterating on land
 test/run.sh --list                                 # the group names, one per line
+test/run.sh --parallel                             # every group, a few at a time
+test/run.sh --jobs 2 gate stamp                    # two at a time, those groups
 ```
 
-One suite, currently 2469 tests, about nine minutes locally. It is split into 22
-section groups plus `partition`, a static check of the split itself. Each test
+One suite, currently 2681 tests, about thirteen minutes locally - less with
+`--jobs`: it is split into 22 section groups plus `partition`, a static check of
+the split itself. Each test
 belongs to exactly one group, and no assertion sits outside a guard. With no
 argument every group runs in file order, which is what the gate does after
 parsing every shell file: **until F2 wires the impact map into `config.sh`,
@@ -18,6 +21,19 @@ name must match exactly, `--list` takes no other argument, and an unknown,
 malformed or empty one exits 2 with a message and runs nothing. The shared
 helpers at the top always load, and so does the selector's fixture block, which
 `trusted` and `reuse` read too.
+
+**The groups also run in parallel.** `test/run.sh --parallel` - what
+`scripts/harness/config.sh` runs, so the gate uses it too - hands the selected
+groups to `test/parallel.sh`: one child, `sh test/run.sh <group>`, per group, each
+with its own log, at most N at a time. The report is the serial report, byte for
+byte, printed in `--list` order and closed by ONE summed summary line, so a group
+that finishes early cannot reorder it. N is `--jobs`, then `NORMA_TEST_JOBS`, then
+a default of `min(4, cpus/2)` lowered by the 1-minute load average: a heuristic
+read once at the start, not a scheduler and not a lock, so three agents verifying
+in three worktrees treat the machine as one. A child that exits without printing
+a summary line cannot have passed - it is named, counted as one failure and fails
+the run - and INT, TERM and HUP kill every child and its descendants and remove
+the logs. With no flag the suite is exactly the serial one it has always been.
 
 `test/run.sh --list` prints, in file order: `gate`, `stamp`, `lifecycle`,
 `contract`, `run`, `records`, `clock`, `floor`, `hook`, `selector`, `trusted`,
