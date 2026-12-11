@@ -252,14 +252,16 @@ conf_alone() {
 }
 
 # Succeeds when the default branch's config.sh, read as text, holds a `.`, `source`
-# or `eval` command outside a comment line - at the top, behind a test, inside a
-# function, on a line of its own: a way to run a file the pull request can change,
-# whatever the empty directory showed. Not a parser: read wider than the shell
-# would, on purpose - a false match only leaves the pull request to the owner. A
-# file run any other way (sh ./x, $(cat x)) it does not see.
+# or `eval` command outside a comment line, wherever a word can start: at the top,
+# behind a test, inside a function, as `case $1 in a) . x`, `if . x`, `elif . x`,
+# `while . x`, `until . x`, `! . x`, `X=1 . x`, `command . x`, `builtin source x`,
+# in backticks, after a line continuation - a way to run a file the pull request
+# can change, whatever the empty directory showed. Not a parser: read wider than
+# the shell would, on purpose - a false match only leaves the pull request to the
+# owner. A file run any other way (sh ./x, exec sh x, $(cat x)) it does not see.
 conf_includes() {
   printf '%s\n' "$conf" | grep -v '^[[:space:]]*#' \
-    | grep -Eq '(^|[;&|({]|then|do|else)[[:space:]]*(\.|source|eval)[[:space:]]'
+    | grep -Eq '(^|[[:space:];&|(){}\`!=])(\.|source|eval)([[:space:]]|\\$)'
 }
 
 # From the default branch, for the reason --landing reads from there: read from the

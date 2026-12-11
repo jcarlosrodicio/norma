@@ -6413,18 +6413,55 @@ assert_eq "(f) a conditional include in the base's config.sh is the owner's to l
 assert_has "(f) saying why" "$OUT" "holds a ., source or eval command"
 assert_no "(f) merging nothing" "$LOG" "pr merge"
 rm -rf "$R.remote"; done_repo
-for lb_fn in 'harness_select() { . ./tools/policy.sh; }' 'harness_test_all() {
+# Every shape a word can start in, each inside a function body so the empty
+# directory still gets to the end and only the text check can refuse it: the
+# `case $1 in a) . x` shape has no separator the old pattern knew, and neither do
+# `if/elif/while/until . x`, `! . x`, `X=1 . x`, `command . x`, `builtin source x`,
+# a backtick include or one whose path is on the next line. $1 is the label.
+for lb_case in \
+  'plain function|harness_select() { . ./tools/policy.sh; }' \
+  'newline body|harness_test_all() {
   . tools/policy.sh
   :
+}' \
+  'case arm|harness_select() { case $1 in *) . ./tools/policy.sh;; esac; }' \
+  'if condition|harness_test_all() { if . ./tools/policy.sh; then :; fi; }' \
+  'elif condition|harness_select() { if :; then :; elif . ./x; then :; fi; }' \
+  'while condition|harness_select() { while . ./x; do :; done; }' \
+  'until condition|harness_select() { until . ./x; do :; done; }' \
+  'negated|harness_select() { ! . ./x; }' \
+  'backticks|harness_select() { lb_x=`. ./tools/policy.sh`; }' \
+  'assignment prefix|harness_select() { X=1 . ./x; }' \
+  'command|harness_select() { command . ./x; }' \
+  'builtin|harness_select() { builtin source ./x; }' \
+  'continuation|harness_select() {
+  case $1 in
+    *) .\
+      ./tools/policy.sh ;;
+  esac
 }'; do
+  lb_what=${lb_case%%|*}
+  lb_fn=${lb_case#*|}
   lb_real "$lb_fn"
   gate --full
   LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts"
   landing 7
-  assert_eq "(f) an include inside a function is the owner's to land, even on a full run: ${lb_fn%%(*}" "$RC" 1
-  assert_has "(f) saying so: ${lb_fn%%(*}" "$OUT" "holds a ., source or eval command"
+  assert_eq "(f) $lb_what: an include inside a function is the owner's to land, even on a full run" "$RC" 1
+  assert_has "(f) $lb_what: refused by the text check" "$OUT" "holds a ., source or eval command"
   rm -rf "$R.remote"; done_repo
 done
+# The pattern is read from core/land, not copied, so the control tests the one
+# land uses. It must leave norma's own config.sh and every profile alone: a false
+# match would hand this repository's own pull requests to the owner.
+CI_FN=$(sed -n '/^conf_includes() {$/,/^}$/p' "$HOME_DIR/core/land")
+assert_has "the land section can read conf_includes" "$CI_FN" "grep -Eq"
+ci_hits=""
+for ci_own in "$HOME_DIR/scripts/harness/config.sh" "$HOME_DIR"/profiles/*.sh; do
+  if ( conf=$(cat "$ci_own"); eval "$CI_FN"; conf_includes ); then
+    ci_hits="$ci_hits ${ci_own##*/}"
+  fi
+done
+assert_eq "control: the text check matches nothing in norma's own config.sh or profiles" "$ci_hits" ""
 BRANCH_ONLY=""
 # A value of HARNESS_LAND_VERIFY land does not know is refused, never read as ci.
 new_repo; with_land

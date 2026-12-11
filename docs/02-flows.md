@@ -685,22 +685,31 @@ request is the owner's to land (`land --owner`):
   because it sources or reads a file beside it - makes every pull request the
   owner's under mode B, since that file is the branch's and no path rule names
   it. So does one whose **text** holds a `.`, `source` or `eval` command outside
-  a comment line - at the top, behind a test such as `[ -f x ] && . x`, or inside
-  a function body like `harness_select` or `harness_test_all`, where the empty
-  directory never reaches. `land` reads that text with a pattern, not a parser,
-  and a false match only leaves the pull request to the owner. `land` itself
-  evaluates the base's `config.sh` from an empty directory too, so a file it
+  a comment line, wherever a word can start: at the top, behind a test such as
+  `[ -f x ] && . x`, inside a function body like `harness_select` or
+  `harness_test_all`, as `case $1 in a) . x`, `if . x`, `elif . x`, `while . x`,
+  `until . x`, `! . x`, `X=1 . x`, `command . x`, `builtin source x`, in backticks,
+  after a line continuation - the empty directory never reaches any of those.
+  `land` reads that text with a pattern, not a parser: it matches the word
+  wherever a word may start, so a false match only leaves the pull request to the
+  owner, and a lone `.` on a line, which does nothing, is not matched. `land`
+  itself evaluates the base's `config.sh` from an empty directory too, so a file it
   sources by a relative path is never the branch's run inside `land`. Keep the
   whole policy in `config.sh`.
 
-What that guarantees: a base `config.sh` with no `.`, `source` or `eval` anywhere,
-evaluated from an empty directory, runs no file of the branch's in `land` or in
-the base gate's classification. Its limits: a branch file run another way - `sh
-./x`, `$(cat x)`, a command or a `harness_select` that runs a branch script - is
-not detected, and is protected only when its path is an owner, full or select
-path (`HARNESS_LAND_OWNER_PATHS`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`);
-the stamp stays self-attested (D9, below); and the server-side strict rule with no
-bypass actors is a precondition `land` does not check.
+That empty-directory evaluation is not mode B's alone: `land` runs it under mode A
+too, so a base `config.sh` that sources a relative file at the top level fails
+there as well - `CONF_DOUBT`, and only the owner lands.
+
+What that guarantees: a base `config.sh` with no `.`, `source` or `eval` anywhere a
+word starts, evaluated from an empty directory, runs no file of the branch's in
+`land` or in the base gate's classification. Its limits: a branch file run another
+way - `sh ./x`, `exec sh x`, `$(cat x)`, a command or a `harness_select` that runs
+a branch script - is not detected, and is protected only when its path is an owner,
+full or select path (`HARNESS_LAND_OWNER_PATHS`, `HARNESS_FULL_PATHS`,
+`HARNESS_SELECT_PATHS`); the stamp stays self-attested (D9, below); and the
+server-side strict rule with no bypass actors is a precondition `land` does not
+check.
 
 What the branch's tests themselves run - a test file, `package.json`'s `test`
 script - stays the branch's: the stamp says the suite passed, not that it is as
