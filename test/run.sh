@@ -2393,8 +2393,11 @@ done_repo
 
 fi # want hook
 
-# The selector and trusted groups share this helper block, and reuse reads
-# `last_event`, so it loads whether or not either group is selected.
+# The selector, trusted and reuse groups share this helper block: reuse reads
+# `last_event`, and trusted re-runs the selector's suite under dash. Nothing else
+# uses any of it, so the guard names all three - a change here selects those
+# three, instead of the whole suite.
+if want selector || want trusted || want reuse; then
 # ------------------------------------------------ the project's selector (P2) ----
 # A config whose selector writes what it read to $SIG/selector.in and answers
 # with $SIG/answer - or fails while $SIG/fail exists. Both live outside the
@@ -2437,6 +2440,7 @@ sel_answer() {
   printf '%b' "$1" > "$SIG/answer"
   gate --changed
 }
+fi # want selector trusted reuse
 
 selector_suite() {
 if want selector; then
@@ -3025,6 +3029,180 @@ assert_eq "a map the change itself adds enables no selector" "$RC" 2
 assert_has "saying so" "$OUT" "define harness_select"
 gate unit
 assert_has "and a named run runs what it names" "$OUT" "STUB selected: unit"
+done_repo
+
+# ---- `sections`: a changed file selects by its own sections (0.30.0) ----
+# The authority's map declares one for a stub suite whose sections sit at fixed
+# lines, so a test can edit a body, a marker, or the gap between two sections:
+#
+#   1 #!/bin/sh
+#   2 groups="alpha beta partition"
+#   3 case ${1:-} in
+#   4   --list) printf "%s\n" $groups; exit 0 ;;
+#   5 esac
+#   6 if want alpha; then
+#   7 echo alpha
+#   8 fi # want alpha
+#   9
+#  10 if want beta; then
+#  11 echo beta
+#  12 fi # want beta
+#  13
+#  14 if want gamma; then
+#  15 echo gamma
+#  16 fi # want gamma
+#
+# gamma is there on purpose: --list does not print it, so a hunk in its body
+# proves the unknown-group fallback. `partition` is printed, as the answer
+# always carries it.
+#
+# Written line by line, not as one quoted block: a marker has to start at column
+# 0 in the fixture, and a line starting like one in this file would be read as a
+# guard by the partition check below.
+SEC_MAP='sections test/run.sh'
+sec_repo() {
+  new_repo; with_gate; with_run
+  set_list HARNESS_CODE_PATHS "src test"
+  printf '.harness/\n' > .gitignore
+  printf '%s\n' "${1:-$SEC_MAP}" > impact.map
+  mkdir -p test src && echo one > src/a.ts
+  printf '%s\n' \
+    '#!/bin/sh' \
+    'groups="alpha beta partition"' \
+    'case ${1:-} in' \
+    '  --list) printf "%s\n" $groups; exit 0 ;;' \
+    'esac' \
+    'if want alpha; then' \
+    'echo alpha' \
+    'fi # want alpha' \
+    '' \
+    'if want beta; then' \
+    'echo beta' \
+    'fi # want beta' \
+    '' \
+    'if want gamma; then' \
+    'echo gamma' \
+    'fi # want gamma' > test/run.sh
+  chmod +x test/run.sh
+  git add -A && git -c core.hooksPath=/dev/null commit -qm harness
+  git switch -qc feature
+  with_ctx
+}
+# Edits the file in place through a temporary the tree never sees half-written.
+# `cat` rather than a rename: a rename would replace the file, and with it the
+# executable bit the suite is run with. The command names the file itself.
+sec_edit() { "$@" > sec.new && cat sec.new > test/run.sh && rm -f sec.new; }
+
+sec_repo
+sec_edit sed 's/^echo alpha$/echo alpha changed/' test/run.sh
+gate --changed
+assert_eq "a hunk inside one section runs" "$RC" 0
+assert_has "  that group and partition" "$OUT" "STUB selected: alpha partition"
+assert_has "  and the event counts both" "$(last_event)" '"computed": 2'
+gate --explain
+assert_has "  --explain names the file's sections" "$OUT" "test/run.sh: sections alpha partition"
+assert_has "  and gives the selection" "$OUT" "selection: alpha partition"
+done_repo
+
+sec_repo
+sec_edit sed 's/^echo alpha$/echo alpha changed/; s/^echo beta$/echo beta changed/' test/run.sh
+gate --changed
+assert_has "hunks in two sections run both" "$OUT" "STUB selected: alpha beta partition"
+done_repo
+
+sec_repo
+printf 'echo tail\n' >> test/run.sh
+gate --explain
+assert_has "a line outside every section is FULL, and --explain says why" "$OUT" \
+  "test/run.sh: FULL sections_outside:test/run.sh"
+gate --changed
+assert_eq "  the stamp records the reason" "$(stamp_field selection)" "FULL sections_outside:test/run.sh"
+assert_has "  and the whole suite runs" "$OUT" "STUB all"
+done_repo
+
+sec_repo
+sec_edit sed 's/^if want alpha; then$/if want alpha; then /' test/run.sh
+gate --changed
+assert_eq "a hunk on a marker line is FULL" "$(stamp_field selection)" "FULL sections_marker:test/run.sh"
+done_repo
+
+sec_repo
+sec_edit sed '/^echo alpha$/d' test/run.sh
+gate --changed
+assert_has "a pure deletion inside a section selects it" "$OUT" "STUB selected: alpha partition"
+done_repo
+
+sec_repo
+sec_edit awk 'NR == 10 { print "echo gap" } { print }' test/run.sh
+gate --changed
+assert_eq "a pure insertion between sections is FULL" "$(stamp_field selection)" \
+  "FULL sections_outside:test/run.sh"
+done_repo
+
+sec_repo
+# Every line from alpha's body to beta's is touched, markers included, so the
+# diff cannot split the hunk: it lies over two sections, and both stay balanced.
+sec_edit sed '7s/$/ x/; 8s/$/ /; 9s/^$/# gap/; 10s/$/ /; 11s/$/ x/' test/run.sh
+gate --changed
+assert_eq "a hunk over two sections is FULL" "$(stamp_field selection)" "FULL sections_span:test/run.sh"
+done_repo
+
+sec_repo
+sec_edit sed 's/^echo gamma$/echo gamma changed/' test/run.sh
+gate --changed
+assert_eq "a group the suite does not list is FULL" "$(stamp_field selection)" \
+  "FULL sections_unknown:gamma:test/run.sh"
+done_repo
+
+sec_repo
+sec_edit sed 's/^fi # want alpha$/fi # want beta/' test/run.sh
+gate --changed
+assert_eq "a closing marker that names other groups is FULL" "$(stamp_field selection)" \
+  "FULL sections_unbalanced:test/run.sh"
+done_repo
+
+sec_repo
+sec_edit sed 's/^echo alpha$/if want alpha; then/' test/run.sh
+gate --changed
+assert_eq "a marker inside a section is FULL" "$(stamp_field selection)" "FULL sections_nested:test/run.sh"
+done_repo
+
+sec_repo
+git rm -q test/run.sh
+gate --changed
+assert_eq "a deleted sections file is FULL" "$(stamp_field selection)" "FULL sections_deleted:test/run.sh"
+done_repo
+
+sec_repo
+git mv test/run.sh test/suite.sh
+gate --changed
+assert_eq "a renamed sections file is FULL" "$(stamp_field selection)" "FULL sections_deleted:test/run.sh"
+done_repo
+
+sec_repo
+printf 'x\000\n' >> test/run.sh
+gate --changed
+assert_eq "a binary sections file is FULL" "$(stamp_field selection)" "FULL sections_binary:test/run.sh"
+done_repo
+
+# A branch adding the line cannot narrow its own change: the base's `path FULL`
+# is touched, and only the base's map may declare sections at all.
+sec_repo 'path test/run.sh FULL'
+printf '%s\n' "$SEC_MAP" > impact.map
+sec_edit sed 's/^echo alpha$/echo alpha changed/' test/run.sh
+gate --changed
+assert_has "a branch that adds sections to the map does not narrow itself" \
+  "$(stamp_field selection)" "FULL impact_map:base:"
+done_repo
+
+sec_repo 'uc pay spec/pay.test.ts
+path src/** pay
+sections test/run.sh'
+echo changed >> src/a.ts
+sec_edit sed 's/^echo alpha$/echo alpha changed/' test/run.sh
+gate --changed
+assert_has "the sections answer joins the rest of the change set" "$OUT" \
+  "STUB selected: spec/pay.test.ts alpha partition"
 done_repo
 
 fi # want selector
@@ -7174,11 +7352,12 @@ listed=$(printf '%s\n' $LIST | sort -u)
 assert_eq "the guards name exactly the groups --list prints" "$guarded" "$listed"
 
 balanced=$(awk '
-  /^if want [a-z][a-z]*; then$/ {
+  /^if want [a-z][a-z]*( \|\| want [a-z][a-z]*)*; then$/ {
     name = $0; sub(/^if want /, "", name); sub(/; then$/, "", name)
+    gsub(/ \|\| want /, " ", name)
     stack[++depth] = name; next
   }
-  /^fi # want [a-z][a-z]*$/ {
+  /^fi # want [a-z][a-z]*( [a-z][a-z]*)*$/ {
     name = $0; sub(/^fi # want /, "", name)
     if (depth == 0) print NR ": closes " name " with nothing open"
     else if (stack[depth] != name) print NR ": closes " stack[depth] " as " name
@@ -7190,10 +7369,11 @@ assert_eq "every guard opens and closes once, under its own name" "$balanced" ""
 
 # Assertions can follow `;`, `&&`, `||`, `(` and `)` (a case arm), or come after
 # `then`/`else`. The scan starts at the first guard, so the preamble's own
-# `ok`/`no` definitions are not counted.
+# `ok`/`no` definitions are not counted. A guard naming several groups - one
+# block shared by them - counts as one, opened and closed by the same names.
 outside=$(awk '
-  /^if want [a-z][a-z]*; then$/ { depth++; started = 1; next }
-  /^fi # want [a-z][a-z]*$/     { depth--; next }
+  /^if want [a-z][a-z]*( \|\| want [a-z][a-z]*)*; then$/ { depth++; started = 1; next }
+  /^fi # want [a-z][a-z]*( [a-z][a-z]*)*$/               { depth--; next }
   {
     if (!started || depth != 0) next
     if ($0 ~ /^[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||

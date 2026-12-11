@@ -390,6 +390,15 @@ their **union**, so a change can only add to its own obligations:
 - the map itself is a relevant path: never documentation, and a change to it
   selects what its touched lines name - a touched `FULL` or `NONE` rule is
   `FULL impact_map:<line>`.
+- `sections <path>` names one exact file whose own diff decides instead: every
+  hunk must sit inside one `if want ...; then` ... `fi # want ...` section body
+  on each side, and the hunk selects the groups those sections name, plus
+  `partition` (the suite's own check that its groups add up). Anything a diff
+  cannot place inside exactly one section - a marker, a line outside every
+  section, a range over two, an added, deleted or binary file, a failing diff, a
+  group the suite does not list - is `FULL sections_<why>:<path>`. Only the
+  authority's map may declare one, and a touched `sections` line is itself
+  `FULL impact_map:<side>:<line>`.
 
 `verify --explain` prints, per changed path, the use cases each side's map
 gives it and why, then the selection `--changed` would run - with no gates, no

@@ -1484,13 +1484,28 @@ begin() {
 
 # The declarative selector: the impact map, read on both sides - the authority's
 # (base) and this tree's (head) - and asked about every relevant path of the
-# change. Three kinds of line, `#` to the end of a line a comment:
+# change. Four kinds of line, `#` to the end of a line a comment:
 #
-#   uc    <id> <target>...     a use case and the targets that prove it
-#   path  <glob> <id>...       a changed path matching <glob> selects those use cases
-#   path  <glob> FULL          ... or the full suite
-#   path  <glob> NONE          ... or reaches no use case, and runs the floor
-#   floor <target>...          what a NONE path runs
+#   uc       <id> <target>...  a use case and the targets that prove it
+#   path     <glob> <id>...    a changed path matching <glob> selects those use cases
+#   path     <glob> FULL       ... or the full suite
+#   path     <glob> NONE       ... or reaches no use case, and runs the floor
+#   floor    <target>...       what a NONE path runs
+#   sections <path>            a changed file selects by its own sections (below)
+#
+# `sections` names one exact file - no glob - and stands in for its `path` rule:
+# the file's own diff decides. A section is an `if want <g>; then` line - or
+# `if want <a> || want <b> ...; then` - through its matching `fi # want ...` line,
+# and its body is the lines strictly between the two. Every hunk must lie inside
+# one section body of the authority's version on its old side, and of this tree's
+# on its new side; it selects the groups both those sections name. A change to
+# the file selects `partition` as well, the suite's own check that its groups add
+# up. Anything a diff cannot place inside exactly one section is `FULL` with a
+# reason: a hunk touching a marker, a line outside every section, a range over
+# two, a file added, deleted or binary, a diff that fails or holds no hunk,
+# nested or unbalanced markers, a group the verified suite's `--list` does not
+# print. Only the authority's map may declare one, so the working tree cannot
+# narrow its own run with it; a touched `sections` line is `FULL impact_map`.
 #
 # A glob reads as HARNESS_FULL_PATHS does - `**` any depth, `*` and `?` within a
 # directory - matched case-sensitively against the whole path. The selection is the
@@ -1530,7 +1545,21 @@ function addt(list,   n, k, t) {
   for (k = 1; k <= n; k++) if (!(t[k] in sel)) { sel[t[k]] = 1; order[++ns] = t[k] }
 }
 function say(text) { if (mode == "explain") print "  " text }
-BEGIN { mode = ENVIRON["VERIFY_IM_MODE"]; mapf = ENVIRON["VERIFY_IM_MAP"]; side_name["A"] = "base"; side_name["W"] = "head" }
+BEGIN {
+  mode = ENVIRON["VERIFY_IM_MODE"]; mapf = ENVIRON["VERIFY_IM_MAP"]
+  side_name["A"] = "base"; side_name["W"] = "head"
+  nn = split(ENVIRON["VERIFY_IM_SEC"], sec, "\n")
+  for (n = 1; n <= nn; n++) {
+    if (sec[n] == "") continue
+    m = split(sec[n], sf, " ")
+    if (m < 3 || sf[1] != "S") continue
+    SECPATH[sf[2]] = 1
+    if (sf[3] == "FULL") { SECFULL[sf[2]] = sf[4]; continue }
+    g = ""
+    for (k = 3; k <= m; k++) g = g (k == 3 ? "" : " ") sf[k]
+    SECG[sf[2]] = g
+  }
+}
 {
   s = substr($0, 1, 1)
   line = substr($0, 3)
@@ -1556,6 +1585,11 @@ BEGIN { mode = ENVIRON["VERIFY_IM_MODE"]; mapf = ENVIRON["VERIFY_IM_MAP"]; side_
   } else if (f[1] == "floor") {
     if (nf < 2 || (s in FL) || line ~ /(^| )(-|FULL( |$))/) { bad("invalid_map:" where); next }
     FL[s] = substr(norm, 7)
+  } else if (f[1] == "sections") {
+    # One exact path: no glob, no second field. A head may write the line - the
+    # change to the map is then FULL like any other - but only the base is read.
+    if (nf != 2 || index(f[2], "*") || index(f[2], "?") || index(f[2], "[") \
+        || index(f[2], "]") || index(f[2], "\\") || index(f[2], "^")) { bad("invalid_map:" where); next }
   } else bad("invalid_map:" where)
 }
 END {
@@ -1581,14 +1615,14 @@ END {
           got = ""
           if (f[1] == "uc") { addt(T[s, f[2]]); got = " " f[2] }
           else if (f[1] == "floor") { addt(FL[s]); got = " the floor" }
-          else if (f[3] == "FULL" || f[3] == "NONE") { bad("impact_map:" LW[s, k]); got = " FULL" }
+          else if (f[1] == "sections" || f[3] == "FULL" || f[3] == "NONE") { bad("impact_map:" LW[s, k]); got = " FULL" }
           else { for (m = 3; m <= n; m++) { addt(T[s, f[m]]); got = got " " f[m] } }
           say(p ": " LW[s, k] " touched (" LN[s, k] ") ->" got)
         }
       }
       continue
     }
-    got = ""; none = 0; fullhit = ""
+    got = ""; none = 0; fullhit = ""; secbad = 0
     for (si = 1; si <= 2; si++) {
       s = si == 1 ? "A" : "W"
       for (r = 1; r <= nr[s]; r++) {
@@ -1602,7 +1636,12 @@ END {
     # A base NONE always runs the base floor: a head rule adds to it, never replaces it.
     if (fullhit != "") { bad(fullhit); say(p ": FULL " fullhit) }
     else {
+      if (p in SECPATH) {
+        if (p in SECFULL) { bad(SECFULL[p]); say(p ": FULL " SECFULL[p]); secbad = 1 }
+        else { addt(SECG[p]); got = got " sections " SECG[p] }
+      }
       if (got != "") say(p ":" got)
+      if (secbad) continue
       if (none && !("A" in FL)) { bad("floor:" p); say(p ": NONE in the base, which has no floor -> FULL floor:" p) }
       else if (none) { addt(FL["A"]); addt(FL["W"]); say(p ": NONE in the base -> the floor") }
       if (got == "" && !none) { bad("unmapped:" p); say(p ": no rule of the base classifies it -> FULL unmapped:" p) }
@@ -1612,14 +1651,181 @@ END {
   if (full != "") { print "FULL " full; exit 0 }
   for (k = 1; k <= ns; k++) print order[k]
 }'
+
+# The two halves of a `sections` answer, computed here rather than in the map's
+# awk because they read the file itself. The first prints one version's markers
+# (`M <line>`) and sections (`S <open> <close> <group>...`), or `BAD nested` /
+# `BAD unbalanced`; a marker is `if want ...; then` / `fi # want ...` at column 0,
+# which is how the suite writes them, and the two must name the same groups.
+SECTIONS_TABLE_AWK='
+function fail(why) { print "BAD " why; bad = 1; exit }
+{
+  if ($0 ~ /^if want [a-z][a-z]*( \|\| want [a-z][a-z]*)*; then[ ]*$/) {
+    if (open) fail("nested")
+    open = 1
+    groups = $0
+    sub(/^if want /, "", groups)
+    sub(/;[ ]*then[ ]*$/, "", groups)
+    gsub(/ \|\| want /, " ", groups)
+    start = NR
+    print "M " NR
+    next
+  }
+  if ($0 ~ /^fi # want [a-z][a-z]*( [a-z][a-z]*)*[ ]*$/) {
+    if (!open) fail("unbalanced")
+    name = $0
+    sub(/^fi # want /, "", name)
+    sub(/[ ]+$/, "", name)
+    if (name != groups) fail("unbalanced")
+    print "S " start " " NR " " groups
+    print "M " NR
+    open = 0
+    next
+  }
+}
+END { if (!bad && open) print "BAD unbalanced" }
+'
+
+# The second reads the diff and both tables: every hunk must be held by one body
+# on the side it has lines on, and it selects those sections' groups. `partition`
+# goes with them, the suite's own check that the groups add up.
+SECTIONS_PICK_AWK='
+function add(g) { if (!(g in seen)) { seen[g] = 1; order[++no] = g } }
+function load(tbl, pre,   n, i, m, k, f, g) {
+  n = split(tbl, L, "\n")
+  for (i = 1; i <= n; i++) {
+    if (L[i] == "") continue
+    m = split(L[i], f, " ")
+    if (f[1] == "M") { nmk[pre]++; mk[pre, nmk[pre]] = f[2] + 0 }
+    else if (f[1] == "S") {
+      nb[pre]++
+      bs[pre, nb[pre]] = f[2] + 0
+      be[pre, nb[pre]] = f[3] + 0
+      g = ""
+      for (k = 4; k <= m; k++) g = g (k == 4 ? "" : " ") f[k]
+      bg[pre, nb[pre]] = g
+    }
+  }
+}
+function bodies(pre, a, b,   i, n) {
+  n = 0
+  for (i = 1; i <= nb[pre]; i++) if (a <= be[pre, i] - 1 && b >= bs[pre, i] + 1) n++
+  return n
+}
+function held(pre, a, b,   i) {
+  for (i = 1; i <= nb[pre]; i++) if (a > bs[pre, i] && b < be[pre, i]) return i
+  return 0
+}
+function marked(pre, a, b,   i) {
+  for (i = 1; i <= nmk[pre]; i++) if (mk[pre, i] >= a && mk[pre, i] <= b) return 1
+  return 0
+}
+function stop(why) { print "FULL " why; bad = 1; exit }
+function pick(pre, a, b,   n, i) {
+  if (a > b) return
+  n = bodies(pre, a, b)
+  if (n > 1) stop("span")
+  if (marked(pre, a, b)) stop("marker")
+  i = held(pre, a, b)
+  if (i == 0) { if (n == 0) stop("outside"); stop("span") }
+  add(bg[pre, i])
+}
+BEGIN { load(ENVIRON["SECTIONS_OLD"], "old"); load(ENVIRON["SECTIONS_NEW"], "new") }
+/^@@ / {
+  a = $2; sub(/^-/, "", a); m = split(a, p, ","); oa = p[1] + 0; on = (m > 1 ? p[2] + 0 : 1)
+  a = $3; sub(/^\+/, "", a); m = split(a, p, ","); na = p[1] + 0; nn = (m > 1 ? p[2] + 0 : 1)
+  if (on > 0) pick("old", oa, oa + on - 1)
+  if (nn > 0) pick("new", na, na + nn - 1)
+  nh++
+}
+END {
+  if (bad) exit 0
+  if (nh == 0) stop("nohunk")
+  add("partition")
+  g = ""
+  for (i = 1; i <= no; i++) g = g (i == 1 ? "" : " ") order[i]
+  print "OK " g
+}
+'
+
+# The paths the authority's map declares `sections`, one per line. A line the map
+# parser refuses - or one whose path holds a glob character - is left out here:
+# the parser's refusal is what runs, and a glob would only word-split below.
+impact_section_paths() {
+  awk '{
+    sub(/#.*/, "")
+    if (NF != 2 || $1 != "sections") next
+    if (index($2, "*") || index($2, "?") || index($2, "[") || index($2, "]") \
+        || index($2, "\\") || index($2, "^")) next
+    print $2
+  }'
+}
+
+# What one changed `sections` file selects: one `S <path> <target>...` line, or
+# `S <path> FULL <reason>` when the diff cannot place every hunk. Never nothing,
+# and never a target the suite being verified does not list: `--list` is run from
+# this tree, so an answer it has already lost is refused rather than passed to a
+# runner that would take it for a use case.
+impact_section_answer() {
+  isa_p=$1
+  isa_full() { printf 'S %s FULL sections_%s:%s\n' "$isa_p" "$1" "$isa_p"; }
+  isa_st=$(git -c core.quotepath=false diff-tree -r --name-status --no-renames \
+    --ignore-submodules=none "$VERIFY_AUTH" "$VERIFY_T0" -- "$isa_p") || { isa_full git; return 0; }
+  isa_k=$(printf '%s\n' "$isa_st" | cut -f1)
+  case $isa_k in
+    A) isa_full added; return 0 ;;
+    D) isa_full deleted; return 0 ;;
+    T) isa_full typechanged; return 0 ;;
+    R*) isa_full renamed; return 0 ;;
+    C*) isa_full copied; return 0 ;;
+    M) ;;
+    *) isa_full status; return 0 ;;
+  esac
+  isa_d=$(git -c core.quotepath=false diff -U0 --no-color --no-ext-diff --no-textconv \
+    --no-renames "$VERIFY_AUTH" "$VERIFY_T0" -- "$isa_p") || { isa_full git; return 0; }
+  case $isa_d in *"Binary files "*) isa_full binary; return 0 ;; esac
+  isa_old=$(git show "$VERIFY_AUTH:$isa_p") || { isa_full git; return 0; }
+  isa_new=$(git show "$VERIFY_T0:$isa_p") || { isa_full git; return 0; }
+  isa_told=$(printf '%s\n' "$isa_old" | awk "$SECTIONS_TABLE_AWK") || { isa_full git; return 0; }
+  isa_tnew=$(printf '%s\n' "$isa_new" | awk "$SECTIONS_TABLE_AWK") || { isa_full git; return 0; }
+  case $isa_told in *"BAD "*) isa_full "${isa_told##*BAD }"; return 0 ;; esac
+  case $isa_tnew in *"BAD "*) isa_full "${isa_tnew##*BAD }"; return 0 ;; esac
+  isa_pick=$(printf '%s\n' "$isa_d" \
+    | SECTIONS_OLD=$isa_told SECTIONS_NEW=$isa_tnew awk "$SECTIONS_PICK_AWK") \
+    || { isa_full git; return 0; }
+  case $isa_pick in
+    OK\ *) isa_g=${isa_pick#OK } ;;
+    FULL\ *) isa_full "${isa_pick#FULL }"; return 0 ;;
+    *) isa_full diff; return 0 ;;
+  esac
+  isa_list=$(cd "$ROOT" && ./test/run.sh --list 2>/dev/null) || { isa_full list; return 0; }
+  isa_list=" $(printf '%s\n' "$isa_list" | tr '\n' ' ') "
+  for isa_g1 in $isa_g; do
+    case $isa_list in
+      *" $isa_g1 "*) ;;
+      *) isa_full "unknown:$isa_g1"; return 0 ;;
+    esac
+  done
+  printf 'S %s %s\n' "$isa_p" "$isa_g"
+}
 impact_select() {
   is_names=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || return 1
   is_names=$(printf '%s\n' "$is_names" | code_names) || return 1
   is_base=$(git show "$VERIFY_AUTH:$VERIFY_MAP") || return 1
+  # Only the base's map declares `sections` - the head's word can add a line and
+  # so a FULL answer, never throw one away - and the answer is computed only for
+  # a path the change set actually holds.
+  is_sec=""
+  for is_p in $(printf '%s\n' "$is_base" | impact_section_paths); do
+    printf '%s\n' "$is_names" | grep -Fxq -e "$is_p" || continue
+    is_sec="$is_sec$(impact_section_answer "$is_p")
+"
+  done
   {
     printf '%s\n' "$is_base" | sed 's/^/A /'
     if [ -f "$ROOT/$VERIFY_MAP" ]; then sed 's/^/W /' "$ROOT/$VERIFY_MAP"; fi
-  } | VERIFY_IM_NAMES=$is_names VERIFY_IM_MAP=$VERIFY_MAP VERIFY_IM_MODE=$1 awk "$IMPACT_AWK"
+  } | VERIFY_IM_NAMES=$is_names VERIFY_IM_MAP=$VERIFY_MAP VERIFY_IM_MODE=$1 \
+      VERIFY_IM_SEC=$is_sec awk "$IMPACT_AWK"
 }
 
 # Asks the selector, when the verdict above left it the question. Sets
