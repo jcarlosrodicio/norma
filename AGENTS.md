@@ -53,8 +53,10 @@ VERSION            the vendored-content version, stamped into each project
   the hook are the pieces that do the enforcing; they had no coverage at all until
   late, which was the worst gap in this repository.
 - **`test/run.sh` passes before you commit**, and its count goes in the commit
-  message. It is not fast - about nine minutes on a Mac, about two in CI - and it
-  still passes before every commit.
+  message. It is not fast - several minutes even in parallel - and it still
+  passes before every commit. The gate runs it in parallel (`--parallel`, see
+  [`docs/04-testing.md`](docs/04-testing.md)); `test/run.sh` alone is still the
+  serial suite.
 - **Bump `VERSION`** when vendored content changes - `core/`, `skills/`,
   `profiles/`, `templates/` - so `doctor` can tell a consumer it is behind.
 - **`--docs-only` is for `docs/`, `README.md` and `AGENTS.md`.** Everything else

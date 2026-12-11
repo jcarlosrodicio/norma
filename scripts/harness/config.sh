@@ -43,7 +43,7 @@ HARNESS_LAND_OWNER_PATHS=".githooks/**"
 HARNESS_REVIEW_TIERS=on
 HARNESS_REVIEW_DEEP_PATHS="core/**"
 
-SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit core/pre-merge-commit test/run.sh test/fixtures/config.sh scripts/harness/config.sh"
+SHELL_FILES="install.sh bin/norma core/verify core/run core/land core/pre-commit core/pre-merge-commit test/run.sh test/parallel.sh test/fixtures/config.sh scripts/harness/config.sh"
 
 # The static gates: every shell file parses under sh, the vendored copies are this
 # checkout's own, and the same files parse under dash too - the pass the remote CI
@@ -92,20 +92,23 @@ HARNESS_IMPACT_MAP="impact.map"
 harness_test_selected() {
   # The targets are test/run.sh's groups (`test/run.sh --list`), as impact.map
   # selects them. Anything else named - what you were verifying, in words - is not
-  # a group, and then the whole suite runs, as it did before the map: about nine
-  # minutes on a Mac.
+  # a group, and then the whole suite runs, as it did before the map.
+  #
+  # Either way the suite runs in parallel (`--parallel`: one child per group,
+  # bounded, see test/parallel.sh), so a full verification is a few minutes
+  # instead of nine. `./test/run.sh` alone is still the serial suite.
   hts_groups=" $(./test/run.sh --list | tr '\n' ' ') "
   for hts_target in "$@"; do
     case $hts_groups in
       *" $hts_target "*) ;;
       *)
         echo "harness: '$hts_target' is not a test group - the whole suite runs"
-        run ./test/run.sh
+        run ./test/run.sh --parallel
         return ;;
     esac
   done
-  if [ $# -eq 0 ]; then run ./test/run.sh; return; fi
-  run ./test/run.sh "$@"
+  if [ $# -eq 0 ]; then run ./test/run.sh --parallel; return; fi
+  run ./test/run.sh --parallel "$@"
 }
 
-harness_test_all() { run ./test/run.sh; }
+harness_test_all() { run ./test/run.sh --parallel; }
