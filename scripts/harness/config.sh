@@ -94,9 +94,10 @@ harness_test_selected() {
   # selects them. Anything else named - what you were verifying, in words - is not
   # a group, and then the whole suite runs, as it did before the map.
   #
-  # Either way the suite runs in parallel (`--parallel`: one child per group,
-  # bounded, see test/parallel.sh), so a full verification is a few minutes
-  # instead of nine. `./test/run.sh` alone is still the serial suite.
+  # Either way the suite runs in parallel (`--parallel`: one child per group, at
+  # most a job count read once from cpus and load at the start - not a lock, see
+  # test/parallel.sh), so a full verification takes a few minutes instead of the
+  # serial run's ten or more. `./test/run.sh` alone is still the serial suite.
   hts_groups=" $(./test/run.sh --list | tr '\n' ' ') "
   for hts_target in "$@"; do
     case $hts_groups in
