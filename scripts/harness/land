@@ -7,7 +7,8 @@
 #   scripts/harness/land --landing [<pr>]   prints who lands: owner or agent
 #   scripts/harness/land --review <pr> [tier=<t>] blocking=<n> unresolved=<n>
 #                                           posts a review's verdict on the head
-#   scripts/harness/land --tier <pr>        prints the minimum review tier, and why
+#   scripts/harness/land --tier [<pr>]      prints the minimum review tier, and why -
+#                                           without <pr>, of this checkout's change
 #
 # Who may run it is the project's decision, recorded in docs/harness/mandatory-steps.md
 # step 9 as one line under `### Landing`: `Landing: owner` or `Landing: agent`.
@@ -100,7 +101,7 @@
 #   HARNESS_REVIEW_MAX_ROUNDS   the round budget, 3 when unset.
 set -eu
 
-usage() { echo "usage: scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>] | --landing [<pr>] | --review <pr> [tier=<t>] blocking=<n> unresolved=<n> | --tier <pr>" >&2; exit 2; }
+usage() { echo "usage: scripts/harness/land [--owner] <pr> [<owner>/<repo>#<pr>] | --landing [<pr>] | --review <pr> [tier=<t>] blocking=<n> unresolved=<n> | --tier [<pr>]" >&2; exit 2; }
 
 # The default branch as origin has it - never the working tree, which the branch
 # being merged could have changed. Empty when origin names none.
@@ -186,15 +187,18 @@ case "${1:-}" in
     case "$BLOCKING" in ''|*[!0-9]*) usage ;; esac
     case "$UNRESOLVED" in ''|*[!0-9]*) usage ;; esac
     REVIEWING=1; set -- "$review_pr" ;;
-  # Without a pull request it would read the change from verify --files; that form is not implemented yet.
+  # Without a pull request: the change in this checkout, as verify --files reads it.
   --tier)
-    [ $# -eq 2 ] || usage
+    [ $# -le 2 ] || usage
     TIERING=1; shift ;;
 esac
-[ $# -ge 1 ] && [ $# -le 2 ] || usage
-[ -z "$ASKING" ] || [ $# -eq 1 ] || usage
-PR=$1
-case "$PR" in ''|*[!0-9]*) usage ;; esac
+PR=""
+if [ -z "$TIERING" ] || [ $# -gt 0 ]; then
+  [ $# -ge 1 ] && [ $# -le 2 ] || usage
+  [ -z "$ASKING" ] || [ $# -eq 1 ] || usage
+  PR=$1
+  case "$PR" in ''|*[!0-9]*) usage ;; esac
+fi
 CO_REPO=""
 CO_PR=""
 if [ $# -eq 2 ]; then
@@ -282,14 +286,14 @@ if [ "$HARNESS_REVIEW_TIERS" = on ]; then
     || { echo "land: HARNESS_REVIEW_TIERS is on - a verdict names its tier: --review <pr> tier=<deep|standard|quick> blocking=<n> unresolved=<n>" >&2; exit 2; }
 fi
 
-REPO=$(git remote get-url origin | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([^/]+/[^/]+)$#\1#')
+REPO=$(git remote get-url origin 2>/dev/null | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([^/]+/[^/]+)$#\1#')
 OWNER=${REPO%%/*}
 # GitHub names are case-insensitive, so the comparison is too.
-[ "$(printf '%s' "$CO_REPO#$CO_PR" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$REPO#$PR" | tr 'A-Z' 'a-z')" ] || usage
+[ -z "$PR" ] || [ "$(printf '%s' "$CO_REPO#$CO_PR" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$REPO#$PR" | tr 'A-Z' 'a-z')" ] || usage
 # The active gh account may be another one - a work account beside a personal one.
 # The token of the account named like the owner is the one that can see the
 # repository; when there is none, or a token was given, gh's own choice stands.
-if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
+if [ -n "$PR" ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
   GH_TOKEN=$(gh auth token --user "$OWNER" 2>/dev/null || true)
   if [ -n "$GH_TOKEN" ]; then export GH_TOKEN; else unset GH_TOKEN; fi
 fi
@@ -515,14 +519,26 @@ min_tier() {
   MIN=""
   WHY=""
   T_UPGRADE=""
-  t_n=$(field "$PR" "$REPO" changedFiles 2>/dev/null || true)
-  case "$t_n" in ''|*[!0-9]*) MIN=deep; because "its file count could not be read"; return 0 ;; esac
-  [ "$t_n" -lt 3000 ] || { MIN=deep; because "it changes $t_n files, more than GitHub lists"; return 0; }
-  T_FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { MIN=deep; because "its files could not be listed"; return 0; }
-  [ -n "$T_FILES" ] || { MIN=deep; because "its file list came back empty"; return 0; }
-  t_conf=$(pr_config "$1") \
-    || { MIN=deep; because "its scripts/harness/config.sh could not be read"; return 0; }
+  if [ -z "$PR" ]; then
+    # This checkout's change: the gate's change set and the config.sh being
+    # changed, as text. A name git quotes cannot be matched, so it is a doubt.
+    t_cs=$(scripts/harness/verify --files 2>/dev/null) \
+      || { MIN=deep; because "its change set could not be read with scripts/harness/verify --files"; return 0; }
+    T_FILES=$(printf '%s\n' "$t_cs" | cut -f2-)
+    [ -n "$T_FILES" ] || { MIN=deep; because "its file list came back empty"; return 0; }
+    case "$T_FILES" in '"'*|*'
+"'*) MIN=deep; because "a path git quotes cannot be matched"; return 0 ;; esac
+    t_conf=$(cat scripts/harness/config.sh 2>/dev/null || true)
+  else
+    t_n=$(field "$PR" "$REPO" changedFiles 2>/dev/null || true)
+    case "$t_n" in ''|*[!0-9]*) MIN=deep; because "its file count could not be read"; return 0 ;; esac
+    [ "$t_n" -lt 3000 ] || { MIN=deep; because "it changes $t_n files, more than GitHub lists"; return 0; }
+    T_FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+      || { MIN=deep; because "its files could not be listed"; return 0; }
+    [ -n "$T_FILES" ] || { MIN=deep; because "its file list came back empty"; return 0; }
+    t_conf=$(pr_config "$1") \
+      || { MIN=deep; because "its scripts/harness/config.sh could not be read"; return 0; }
+  fi
   t_deep="$HARNESS_REVIEW_DEEP_PATHS $(from_change HARNESS_REVIEW_DEEP_PATHS "$t_conf")"
   t_select="$HARNESS_SELECT_PATHS $(from_change HARNESS_SELECT_PATHS "$t_conf")"
   t_full="$HARNESS_FULL_PATHS $(from_change HARNESS_FULL_PATHS "$t_conf")"
@@ -636,6 +652,15 @@ upgrade_note() {
   say "scripts/harness/ counted as a norma upgrade, identical to the norma installed here - a merge run from a checkout not at ${1%"${1#???????}"}, or without that norma, recomputes the minimum as deep and refuses this tier; tier=deep avoids that" >&2
 }
 
+if [ -n "$TIERING" ] && [ -z "$PR" ]; then
+  # No head to recompute from: scripts/harness/ is never taken as an upgrade here.
+  min_tier "" floor
+  echo "$MIN"
+  printf '%s\n' "$WHY" | while IFS= read -r t_r; do say "$MIN: $t_r" >&2; done
+  [ "$HARNESS_REVIEW_TIERS" = on ] \
+    || say "HARNESS_REVIEW_TIERS is not on in config.sh on the default branch - land holds no verdict to this minimum" >&2
+  exit 0
+fi
 if [ -n "$TIERING" ]; then
   h=$(field "$PR" "$REPO" headRefOid 2>/dev/null || true)
   case "$h" in ''|*[!0-9a-f]*) fail "could not read the head commit of $REPO#$PR" ;; esac

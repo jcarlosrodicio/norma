@@ -250,6 +250,17 @@ whose delta specs had not been applied. The stage re-runs `verify` afterwards,
 because an archive rewrites files and the hook rightly refuses content the
 stamped tree does not hold.
 
+**The review is briefed by the harness, not by the author.** Before `review`, the
+orchestrator runs `scripts/harness/run brief`, which writes
+`.harness/review-brief.md` from what nobody implementing the change wrote: the run
+and its requirement, the change set and its stat against the authority with test
+files flagged, `verify --explain` (impact, selection, profile), the stamp (tree,
+mode, profile, targets, and whether its tree is HEAD's), the minimum tier from
+`land --tier`, a few focus lines from the paths, and pointers to `REVIEW.md` and
+`docs/harness/`. What it cannot get - no run, no stamp, an `--explain` that fails -
+it says. The reviewer can raise the tier and require more verification, never
+lower it.
+
 ### The same loop with nobody watching
 
 `skills/auto-run-task/SKILL.md` runs those same stages when the human handed over a
