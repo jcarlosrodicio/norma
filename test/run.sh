@@ -3737,6 +3737,124 @@ PR_AUTH=$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/verify")
 assert_has "the gate has an authority_base" "$PR_AUTH" "MERGE_HEAD"
 assert_eq "the hook's is its own, byte for byte" \
   "$(sed -n '/^authority_base() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_AUTH"
+
+# The paths no list can call documentation are land's own: its HARNESS_OWN_PATHS
+# and REVIEW.md, the same words in the gate.
+words_of() { sed -n "/^$1=\"/,/\"\$/p" "$2" | sed "s/^$1=//" | tr -d '"' | tr -s ' \n' '\n\n' | grep -v '^$' | sort; }
+assert_eq "the gate's policy paths are land's owner paths and REVIEW.md" \
+  "$(words_of VERIFY_POLICY_PATHS "$HOME_DIR/core/verify")" \
+  "$( { words_of HARNESS_OWN_PATHS "$HOME_DIR/core/land"; echo '**/REVIEW.md'; } | sort)"
+
+# Under mode B - the authority's HARNESS_LAND_VERIFY=local - land merges on this
+# gate's word alone, so a change runs with no tests only when the authority
+# declares every path documentation on its HARNESS_DOCS_ONLY_PATHS, and none is
+# code, a full trigger, a policy file or named like a test (0.31.1, D8). What is
+# not declared is FULL docs_undeclared: --explain, --changed and --docs-only say
+# the same, and the full suite is the way out.
+DB_DECLARED="harness: selection: docs-only - declared: every changed path is on the default branch's HARNESS_DOCS_ONLY_PATHS"
+DB_FULL="harness: selection: FULL docs_undeclared - a mandatory trigger"
+# $1: what the authority adds to config.sh.
+docs_b_repo() {
+  sel_repo; with_ctx
+  on_master append_conf "HARNESS_LAND_VERIFY=local
+$1"
+}
+DB_LIST='HARNESS_DOCS_ONLY_PATHS="docs/** README.md **/*.md"'
+
+docs_b_repo "$DB_LIST"
+echo guide > docs/guide.md
+gate --explain
+assert_has "mode B: a declared documentation path is docs-only, saying it is declared" "$OUT" "$DB_DECLARED"
+assert_has "and profile checks" "$OUT" "harness: profile: checks"
+gate --changed
+assert_eq "--changed runs it as docs-only" "$(stamp_field mode)" "docs-only"
+gate --docs-only
+assert_eq "so does --docs-only" "$RC" 0
+done_sel
+
+# Needing no tests by the code paths is not being documentation: each of these is
+# outside HARNESS_CODE_PATHS and no full trigger, and not on the list.
+for DB_PATH in package.json fixtures/users.json db/migrations/001.sql schema/api.json tools/unknown.bin; do
+  docs_b_repo "$DB_LIST"
+  mkdir -p "$(dirname "$DB_PATH")" && echo changed > "$DB_PATH"
+  gate --explain
+  assert_has "mode B: $DB_PATH, not declared, needs the full suite" "$OUT" "$DB_FULL"
+  assert_has "naming $DB_PATH" "$OUT" "    $DB_PATH"
+  assert_has "and the way out" "$OUT" "scripts/harness/verify --full"
+  done_sel
+done
+
+# The binding exclusions win over the list: a policy file, a name like a test's,
+# an executable document listed as a full trigger.
+for DB_PATH in AGENTS.md docs/harness/mandatory-steps.md docs/REVIEW.md docs/guide.test.md; do
+  docs_b_repo "$DB_LIST"
+  mkdir -p "$(dirname "$DB_PATH")" && echo changed > "$DB_PATH"
+  gate --explain
+  assert_has "mode B: $DB_PATH, on the list but excluded, needs the full suite" "$OUT" "$DB_FULL"
+  assert_has "naming $DB_PATH" "$OUT" "    $DB_PATH"
+  done_sel
+done
+docs_b_repo "$DB_LIST"
+on_master set_list HARNESS_FULL_PATHS "**.lock docs/cli-reference.md"
+echo flags > docs/cli-reference.md
+gate --explain
+assert_has "mode B: an executable document listed as a full trigger stays one, whatever the docs list says" "$OUT" "harness: selection: FULL docs/cli-reference.md"
+echo lock > deps.lock
+gate --explain
+assert_has "and so does a lockfile" "$OUT" "harness: selection: FULL"
+done_sel
+
+# A mixed change: one undeclared path is enough, and only it is named.
+docs_b_repo "$DB_LIST"
+echo guide > docs/guide.md && echo '{}' > package.json
+gate --explain
+assert_has "mode B: documentation and a manifest together need the full suite" "$OUT" "$DB_FULL"
+assert_has "naming the manifest" "$OUT" "    package.json"
+assert_no "and not the documentation" "$OUT" "    docs/guide.md"
+gate --changed
+assert_eq "--changed runs the full suite" "$RC" 0
+assert_eq "recorded as full" "$(stamp_field mode)" "full"
+assert_eq "for that reason" "$(stamp_field selection)" "FULL docs_undeclared"
+assert_has "saying what is not declared" "$OUT" "Not declared:"
+gate --docs-only
+assert_eq "--docs-only refuses it" "$RC" 2
+assert_has "naming the manifest" "$OUT" "    package.json"
+assert_has "and the way out" "$OUT" "scripts/harness/verify --full"
+gate --full
+assert_eq "the full suite is the way out" "$RC" 0
+done_sel
+
+# No list, no docs-only under mode B.
+docs_b_repo ""
+echo guide > docs/guide.md
+gate --explain
+assert_has "mode B with no HARNESS_DOCS_ONLY_PATHS: documentation needs the full suite" "$OUT" "$DB_FULL"
+assert_has "saying none is declared" "$OUT" "The default branch declares no HARNESS_DOCS_ONLY_PATHS."
+gate --docs-only
+assert_eq "and --docs-only refuses" "$RC" 2
+done_sel
+
+# The list is the authority's: a branch that declares its own changes config.sh,
+# which is the harness - the full suite - and its list is never read.
+docs_b_repo ""
+echo guide > docs/guide.md
+append_conf "$DB_LIST"
+gate --explain
+assert_has "a branch declaring its own docs list needs the full suite" "$OUT" "harness: selection: FULL scripts/harness/"
+git checkout -q -- scripts/harness/config.sh
+git switch -q master && append_conf "$DB_LIST" && git add scripts/harness/config.sh && git -c core.hooksPath=/dev/null commit -qm list
+git switch -q feature
+gate --explain
+assert_has "a list the default branch declared after the branch left it is not read either: the authority is where the branch left it" "$OUT" "$DB_FULL"
+done_sel
+
+# Outside mode B, docs-only is what it was - the gap the hook, the selector and
+# --changed still share, documented in docs/01-architecture.md.
+sel_repo; with_ctx
+echo '{}' > package.json
+gate --explain
+assert_has "without mode B, a manifest outside the code paths is still docs-only" "$OUT" "harness: selection: docs-only - nothing that needs tests changed"
+done_sel
 fi # want trusted
 
 if want reuse; then
@@ -6205,7 +6323,7 @@ done_repo
 # a clean checkout at the head instead - its tree the head's, its base the base
 # branch's tip as fetched and as GitHub reports it, and covering what the BASE's
 # gate, run with --explain, requires. The gate here is a stub: EXPLAIN is its
-# selection line (docs-only by default), AGAINST the base it names, EXPLAIN_FAIL a
+# selection line (docs-only, declared, by default), AGAINST the base it names, EXPLAIN_FAIL a
 # gate that fails and NO_SELECTION one that says nothing.
 new_repo; with_land
 printf 'gh.log*\nland.*\n.harness/\n' >> .git/info/exclude
@@ -6213,7 +6331,9 @@ cat > scripts/harness/verify <<'LBEOF'
 #!/bin/sh
 [ -z "${EXPLAIN_FAIL:-}" ] || exit 1
 echo "harness: --explain - the change against ${AGAINST:-$(git merge-base origin/master HEAD | cut -c1-7)}; nothing runs and nothing is recorded"
-[ -n "${NO_SELECTION:-}" ] || echo "harness: selection: ${EXPLAIN:-docs-only - nothing that needs tests changed}"
+sel=${EXPLAIN:-}
+[ -n "$sel" ] || sel="docs-only - declared: every changed path is on the default branch's HARNESS_DOCS_ONLY_PATHS"
+[ -n "${NO_SELECTION:-}" ] || echo "harness: selection: $sel"
 LBEOF
 chmod +x scripts/harness/verify
 git add -A && git commit -qm base --no-verify
@@ -6332,7 +6452,27 @@ assert_has "saying so" "$OUT" "the stamp is docs-only, and me/app#7 changes what
 assert_no "merging nothing" "$LOG" "pr merge"
 unset EXPLAIN
 landing 7
-assert_eq "a docs-only stamp lands a change the base's gate calls docs-only" "$RC" 0
+assert_eq "a docs-only stamp lands a change the base's gate calls docs-only, declared" "$RC" 0
+# Any other docs-only line - a gate from before 0.31.1, or one that does not say
+# every path is declared - lands nothing untested: the full suite is required.
+export EXPLAIN="docs-only - nothing that needs tests changed"
+landing 7
+assert_eq "a docs-only line that does not say the paths are declared lands no docs-only stamp" "$RC" 1
+assert_has "saying why and the way out" "$OUT" "the gate of master says me/app#7 needs no tests, but not that every path is on its HARNESS_DOCS_ONLY_PATHS (docs-only - nothing that needs tests changed) - on local evidence that lands nothing untested: scripts/harness/verify --full; nothing merged"
+assert_no "merging nothing" "$LOG" "pr merge"
+lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
+landing 7
+assert_eq "nor a selection" "$RC" 1
+lb_stamp full "$LANDING_TREE" "$LB_BASE"
+landing 7
+assert_eq "a full run lands it" "$RC" 0
+export EXPLAIN="FULL docs_undeclared - a mandatory trigger, before any selector"
+lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
+landing 7
+assert_eq "a docs-only stamp where the base's gate finds paths not declared is refused" "$RC" 1
+assert_has "the full suite is required" "$OUT" "requires the full suite of me/app#7 (FULL docs_undeclared"
+unset EXPLAIN
+lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
 export EXPLAIN="FULL scripts/harness/verify - a mandatory trigger, before any selector"
 lb_stamp changed "$LANDING_TREE" "$LB_BASE" 'target=src/a\n'
 landing 7
@@ -6458,7 +6598,7 @@ lb_policy() {
   shift
   gate "$@"
 }
-LB_FAKE='if [ "${1:-}" = --explain ]; then echo "harness: --explain - the change against $(printf "%.7s" "$VERIFY_AUTH"); nothing runs and nothing is recorded"; echo "harness: selection: docs-only - nothing that needs tests changed"; exit_ok; fi'
+LB_FAKE='if [ "${1:-}" = --explain ]; then echo "harness: --explain - the change against $(printf "%.7s" "$VERIFY_AUTH"); nothing runs and nothing is recorded"; echo "harness: selection: docs-only - declared: every changed path is on the default branch'"'"'s HARNESS_DOCS_ONLY_PATHS"; exit_ok; fi'
 lb_real
 gate --full
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE FILES=src/a.ts"
@@ -7924,6 +8064,11 @@ sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/conf
 echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "nor when land is on local evidence" "$OUT" "takes any green checks as green"
+assert_has "but on local evidence with no docs list it says documentation needs the full suite" "$OUT" "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS"
+echo 'HARNESS_DOCS_ONLY_PATHS="docs/**"' >> scripts/harness/config.sh
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_no "not once the list is declared" "$OUT" "HARNESS_DOCS_ONLY_PATHS (docs/**"
+sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
 sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
 assert_has "and checking the land script is there" "$OUT" "ok  scripts/harness/land present and executable"
 rm scripts/harness/land

@@ -208,6 +208,10 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   at all, and a code workflow switched off leaves only the ones that build
   nothing. The check reads the lines as written, unquoted, so a quoted value
   warns too;
+- a **warning** under `HARNESS_LAND_VERIFY=local` with no
+  `HARNESS_DOCS_ONLY_PATHS` (0.31.1): mode B then lands no change without tests,
+  documentation included, so every pull request needs the full suite. Read the
+  same way;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`
@@ -405,6 +409,7 @@ before verifying a merge, so the merge brings in the policy it will be judged by
 | No test target named | 2 | Naming the selection is part of the step: a reviewer must be able to judge whether the subset was right. |
 | *(new in 0.29.0)* A target that is empty, starts with `-`, holds a control character or a newline, or is `FULL` | 2 | A target is a target. `--passWithNoTests` is an option that passes everything, a newline would forge a line in the stamp, and `--full` is how to ask for the full suite. An unknown `-x` option is a usage error for the same reason. |
 | `--docs-only` with a path that needs tests in the change | 2 | The mode exists for documentation. Code, `scripts/harness/**`, `.githooks/**`, `config.sh` and anything matching `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` need tests; *(new in 0.29.0)* the harness and the trigger lists used to pass. The refusal lists the paths and points at named targets or `--full`. |
+| *(new in 0.31.1)* `--docs-only` under mode B - the default branch's `HARNESS_LAND_VERIFY=local` - with a path not on the default branch's `HARNESS_DOCS_ONLY_PATHS`, or on it and a policy file or named like a test; or with no such list at all | 2 | Under mode B nothing but the gate's word stands between a change and the default branch, so "nothing that needs tests changed" by the code paths is not enough (D8): a manifest, a lockfile, a fixture, a migration or a schema outside `HARNESS_CODE_PATHS` needs none by that reading. Only the default branch declares documentation; a branch's own list is never read. The refusal names each path and points at `--full`, which `--explain`, `--changed` (`FULL docs_undeclared`) and `land` all accept. |
 | *(new in 0.29.0)* `--changed` with no authority commit | 2 | There is no change set, and nothing is enabled: a working tree's selector cannot switch itself on. Fetch the default branch, or name the tests. |
 | *(new in 0.29.0)* `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` not one literal, double-quoted line | 2 | The hook reads them with `sed`; a value that evaluates to something else would be read two ways. In the default branch's `config.sh`, `--full` still runs, to verify the fix. |
 | *(new in 0.29.0)* A file marked `assume-unchanged`, or `skip-worktree` with the file present | 2 | The tree would name the indexed blob while the tests read the working copy. The paths are named, with `git update-index --no-assume-unchanged` / `--no-skip-worktree`. A sparse checkout's absent files are not refused. Event `reason=identity`. |
@@ -595,6 +600,7 @@ working outside a repository sees.
 | GitHub refuses the merge - the head moved after the checks passed, among other reasons | 1 | The merge is pinned to the commit that went green; a later push is code no check ran on. |
 | The pull request cannot be brought up to date with its base, or is still behind after three updates | 1 | Only a repository that merges up-to-date branches asks for it; a base moving faster than CI is a race `land` would never win. |
 | The pull request is behind its base, and every file it touches is on a `HARNESS_LAND_NO_CI` path, so no check would verify the updated head | 1 | An update makes a new head, and the only thing that verifies a new head is CI. Without one, `land` would merge the base's commits combined with this branch's - a tree neither side's checks ran on. Bring the branch up to date locally, verify that tree, push it, and land again. |
+| *(new in 0.31.1)* Under mode B, the base's gate says `docs-only` without saying every path is declared - a gate from before 0.31.1, or any `docs-only - ` line but `docs-only - declared: ...` - and the stamp is not `full` | 1 | A classification `land` cannot rely on fails closed: the full suite is the way out. Under mode B a 0.31.1 gate prints the declared line only when every changed path is on the default branch's `HARNESS_DOCS_ONLY_PATHS`; otherwise its selection is `FULL docs_undeclared`, which needs a `full` stamp like any other `FULL`. |
 | Under mode B, after the merge, the commit the pull request landed as cannot be read, or its tree is not the stamped one | 1, after merging | The merge is pinned to the head, not to the base: without the server's strict rule, a pull request that lands between the check and the merge is combined with this one into a tree nobody verified. Whatever the method, the landed commit has the head's tree exactly when nothing else came in. The merge is done - this is detection, not prevention - so the message names the tree that landed and says to verify the base now; the companion, if any, is not merged. |
 | The companion does not merge cleanly, or GitHub refuses its merge - with its own message, not a guess at why | 1 | The first pull request is already merged and the message says so, so whoever reads it knows exactly which half is missing. |
 
@@ -668,8 +674,13 @@ nothing merged, unless:
   must be against the stamp's base and carry exactly one `selection:` line, read as
   a string: `FULL ...` or `none - ...` (no selector enabled) requires a stamp of
   mode `full`; a list of targets requires `full`, or `changed`/`selected` whose
-  `target=` lines include every one of them; `docs-only - ...` accepts any mode.
-  A `docs-only` stamp is accepted only there. A `reused` stamp counts as the run it
+  `target=` lines include every one of them; `docs-only - declared: ...` accepts
+  any mode. A `docs-only` stamp is accepted only there. **Any other `docs-only - `
+  line requires `full`** *(0.31.1)*: under mode B the gate prints the declared
+  line only when every changed path is on the authority's
+  `HARNESS_DOCS_ONLY_PATHS` (below), so a line without it - a base gate from
+  before 0.31.1, or one that does not say so - is a classification `land` cannot
+  rely on, and it fails closed. A `reused` stamp counts as the run it
   reused - its `evidence_mode=` and its `target=` lines - and a reuse of anything
   but `full`, `changed` or `selected` is refused. An explanation that fails or does
   not parse refuses. `land` never repeats the selection itself.

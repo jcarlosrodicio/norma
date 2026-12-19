@@ -31,6 +31,16 @@ HARNESS_LAND_NO_CI="**"
 # Mode B (docs/02-flows.md): land merges on the stamp in the checkout at the head, which it checks itself.
 HARNESS_LAND_VERIFY=local
 
+# Under mode B a change lands with no tests only when every path is declared
+# documentation here (0.31.1). Not README.md nor docs/03-skills.md: the suite
+# reads both - see HARNESS_FULL_PATHS. Not AGENTS.md nor docs/harness/: policy
+# files, which no list can declare.
+HARNESS_DOCS_ONLY_PATHS="docs/01-architecture.md docs/02-flows.md docs/04-testing.md docs/proposals/**"
+
+# Documents the suite reads (test/run.sh compares the review rounds they state
+# with the skill's): a change to one can break a test, so it runs the suite.
+HARNESS_FULL_PATHS="README.md docs/03-skills.md"
+
 # With CI off the hook is the only gate that binds, so a change that weakens it is
 # the owner's to land, whatever HARNESS_LAND_FIXED_PATHS hands over. The owner's
 # call, 2026-12-10; interim until mode B.

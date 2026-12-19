@@ -542,6 +542,44 @@ The patterns are GitHub's glob syntax, matched without regard to case by a copy 
 cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
 `**/*.lock` is one anywhere.
 
+**Docs-only under mode B: declared, not inferred** *(0.31.1, decision D8 kept)*.
+"No verification-relevant path" is a reading by exclusion: whatever is not code
+nor a full trigger needs no tests, so a manifest, a lockfile, a fixture, a
+migration, a schema or a document a test reads passes as documentation unless the
+project happened to list it in `HARNESS_FULL_PATHS`. Under mode B `land` merges on
+the gate's word alone, so there the gate asks for a declaration as well:
+
+- **The list is `HARNESS_DOCS_ONLY_PATHS`, the authority's alone** - read in the
+  trusted read's shell, never from the working tree, like the inert list it is
+  kept apart from: declaring a change documentation and declaring that a change
+  leaves earlier evidence standing are different contracts. A branch cannot
+  declare its own; a change to `config.sh` is a full trigger anyway. Matched with
+  regard to case, the narrower reading.
+- **Mode B is the authority's `HARNESS_LAND_VERIFY=local`**, read the same way.
+- **Every changed path must be on the list**, and **none may be excluded**,
+  whatever the list says: verification-relevant (code, the harness, the hook, a
+  full trigger); named like a test (the floor guard's names); or a **policy
+  file** - `land`'s `HARNESS_OWN_PATHS` and `**/REVIEW.md`, the same words in the
+  gate's `VERIFY_POLICY_PATHS`, which a test keeps equal. No list, or an empty
+  one: nothing is documentation under mode B.
+- Otherwise the selection is **`FULL docs_undeclared`**, a mandatory trigger like
+  any other: `--explain` prints it with the paths not declared and the way out,
+  `--changed` runs the full suite and says why, `--docs-only` refuses naming them,
+  and `land` requires a `full` stamp. A pattern that cannot be read is
+  `FULL docs_unreadable`. A declared change prints
+  `docs-only - declared: every changed path is on the default branch's
+  HARNESS_DOCS_ONLY_PATHS`, the one docs-only line `land` takes untested.
+
+**The gap this leaves, documented rather than closed** *(0.31.1)*. Outside mode
+B, `--docs-only`, `--changed`, the selector and the hook's docs-only rule still
+read docs-only by exclusion, as above; and the `checks` profile is that same
+outcome, not the "demonstrably inert" tier of the 0.30.0 proposal (§4.3). That
+tier's fixed exclusion list (manifests and tool configuration at any depth,
+`.gitignore`/`.gitattributes`, `openspec`, the impact map), `HARNESS_SHIPPED_PATHS`
+and the search for references were phase F3, which was never implemented. Under
+mode A, CI runs on the change whatever the gate says; under mode B, the list
+above is what stands in for F3.
+
 **`verify --changed`, in order:**
 
 1. Not enabled: refused, exit 2.
@@ -557,7 +595,10 @@ cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
    `HARNESS_SELECT_PATHS`: `FULL <that path>`.
 4. Only then: no verification-relevant path is a docs-only run - static gates
    only, **recorded as `mode=docs-only`**, so the hook's docs-only rule sees it for
-   what it is.
+   what it is. **Under mode B** *(0.31.1)* - the authority's
+   `HARNESS_LAND_VERIFY=local` - it is one only when every changed path is also on
+   the authority's `HARNESS_DOCS_ONLY_PATHS` and none is excluded (below);
+   otherwise `FULL docs_undeclared`, naming the paths.
 5. `harness_select`, the change set on stdin. Its answer is validated, and
    anything that fails the validation runs the full suite with a reason:
    - a non-zero exit: `FULL selector_failed`;

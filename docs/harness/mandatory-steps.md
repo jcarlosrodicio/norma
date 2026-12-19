@@ -48,7 +48,7 @@ Bump `VERSION` when vendored content changes: `core/`, `skills/`, `profiles/`,
 
 ```
 scripts/harness/verify <what you were verifying>
-scripts/harness/verify --docs-only     # docs/, README.md, AGENTS.md only
+scripts/harness/verify --docs-only     # HARNESS_DOCS_ONLY_PATHS only
 ```
 
 It parses every shell file, then runs the whole suite. The selection is recorded
@@ -61,7 +61,10 @@ it. `docs/01-architecture.md` has the table.
 
 `--docs-only` refuses the moment the change touches `bin/`, `core/`, `profiles/`,
 `skills/`, `templates/`, `test/`, `scripts/` or `install.sh`, and the hook refuses code
-committed against a docs-only stamp.
+committed against a docs-only stamp. This repository lands on local evidence (mode
+B), so since 0.31.1 it also refuses any path not on `HARNESS_DOCS_ONLY_PATHS` in
+`scripts/harness/config.sh` - `README.md` and `docs/03-skills.md`, which the suite
+reads, and `AGENTS.md` and `docs/harness/`, which are policy: `--full` for those.
 
 shellcheck is deliberately not in the gates - it is not installed here, and
 wiring in a linter nobody has means the gate changes behaviour the day somebody
