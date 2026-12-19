@@ -561,6 +561,17 @@ the gate's word alone, so there the gate asks for a declaration as well:
   `config.sh` that names `HARNESS_LAND_VERIFY` is a comment or sets it to nothing or
   `ci`, mode B is **unknown**, and nothing is documentation - `--explain` and
   `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why.
+  That reading is textual, and so is its limit: a `config.sh` that sets the
+  variable without naming it - from a file it sources, or through `eval` - and
+  fails the trusted read is taken as not mode B, and the gate says docs-only
+  there. `land` still refuses it: a `config.sh` it cannot evaluate, or one that
+  sources a file or holds an `eval`, leaves the pull request to the owner, and the
+  docs-only line of such a gate is not the declared one, so it needs a `full`
+  stamp. The cost is a
+  local docs-only that `land` turns down, not an untested merge. Failing closed on
+  every trust error would close it, at the price of docs-only for every project
+  whose `config.sh` the trusted read cannot evaluate - the owner's call, not taken
+  in 0.31.1.
 - **It judges the whole change**, from the authority to the tree being verified -
   what `land` judges - including under `--docs-only` with something staged: the
   staged shortcut would let a commit through that `land` then refuses.
