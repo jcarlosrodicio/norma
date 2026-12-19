@@ -655,21 +655,24 @@ starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorde
   `base` is not `-`, is an ancestor of `HEAD` - or, while a merge is in progress,
   of `MERGE_HEAD`, because the authority the merge brings in is in neither `HEAD`
   nor this branch until the merge commit exists - and **is the authority commit
-  now**, or one it descends from **when what came in between needs no tests**
-  (0.31.0). The authority's `config.sh` is the policy, so an unchanged base is an
-  unchanged policy. A base that moved on stands only when every path that differs
-  between the two bases is neither code, nor a full trigger, nor the harness or
-  the hook - `config.sh`, and so the policy, among them - nor named like a test,
-  judged by the authority's policy now: the same judgment `--docs-only` makes. A
-  documentation pull request that lands first then costs a merge and a reuse,
-  not a rerun; code that landed refuses, naming it, because two changes that each
-  pass alone can break together without touching each other's lines. What came
-  in is measured from the base the tests ran against - `evidence_base`, which a
-  reuse carries - so a second move is judged from there too. A path the base
-  brought in need not be in the inert list **only where this change left it as
-  the authority has it**: one this change also touched holds content neither side
-  verified, and is judged like any other. A base the authority does not descend
-  from refuses.
+  now**, or one it descends from **when everything that came in between is
+  inert** (0.31.0; narrowed in 0.31.1). The authority's `config.sh` is the policy,
+  so an unchanged base is an unchanged policy. A base that moved on stands only
+  when every path that differs between the two bases is **in the authority's
+  `HARNESS_REUSE_INERT_PATHS`**, and neither code, nor a full trigger, nor the
+  harness or the hook - `config.sh`, and so the policy, among them - nor named
+  like a test, whatever the list says: the same two conditions as the change's
+  own paths below. A documentation pull request that lands first then costs a
+  merge and a reuse, not a rerun; code that landed refuses, naming it, because two
+  changes that each pass alone can break together without touching each other's
+  lines. *0.31.0 took anything that needed no tests - the `--docs-only` reading -
+  and so a dependency bump, a fixture or a schema outside the code paths came in
+  under tests that never saw it; 0.31.1 asks the list for every one of them.*
+  What came in is measured from the base the tests ran against - `evidence_base`,
+  which a reuse carries - so a second move is judged from there too, everything
+  both moves brought in included. A path both the base and this change touched
+  is held to the list like any other: none escapes it, overlapping or not. A base
+  the authority does not descend from refuses.
 - **Trust.** The inert list is read only from the authority's `config.sh`, in the
   trusted read's shell - never from the working tree, which can neither declare
   nor widen it. With no authority commit, or after a trust error, there is no
