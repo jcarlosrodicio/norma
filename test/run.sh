@@ -3946,13 +3946,79 @@ gate --reuse
 assert_eq "a stamp with a key repeated is refused" "$RC" 2
 done_reuse
 
-# Base: the authority commit as it is now, contained in HEAD.
+# Base: the authority commit as it is now, contained in HEAD - or one it descends
+# from, when what came in between needs no tests (0.31.0).
 reuse_ready
+BASE0=$(git rev-parse master)
 git switch -q master && echo up > up.txt && git add up.txt && git -c core.hooksPath=/dev/null commit -qm up
+MOVED=$(git rev-parse HEAD)
 git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
 gate --reuse
-assert_eq "the base moved - the default branch merged in - refuses" "$RC" 2
-assert_has "saying so" "$OUT" "the base moved"
+assert_eq "the base moved, bringing in only what needs no tests - the evidence stands" "$RC" 0
+assert_has "saying what came in" "$OUT" "the base moved on to"
+assert_eq "published against the base as it is now" "$(stamp_field base)" "$MOVED"
+assert_eq "as a reuse of the tests that ran" "$(stamp_field evidence)" "$EVIDENCE"
+assert_eq "naming the base they ran against" "$(stamp_field evidence_base)" "$BASE0"
+# A second move is judged from where the tests ran: what the first brought in is
+# still the authority's here, so it is not asked to be on the inert list.
+git switch -q master && echo up2 > up2.txt && git add up2.txt && git -c core.hooksPath=/dev/null commit -qm up2
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "a second move bringing in only what needs no tests - the evidence still stands" "$RC" 0
+assert_eq "still naming the base the tests ran against" "$(stamp_field evidence_base)" "$BASE0"
+done_reuse
+
+# A path the base brought in and this change also touched holds content nobody
+# verified: it is judged like any other, and refused unless the list names it.
+reuse_repo
+printf '1\n2\n3\n4\n5\n' > f.json && git add f.json && git -c core.hooksPath=/dev/null commit -qm f
+git switch -q master && git -c core.hooksPath=/dev/null merge -q --no-edit feature
+git switch -q feature
+printf '1\n2\n3\n4\nmine\n' > f.json
+gate --full
+git add -A && git -c core.hooksPath=/dev/null commit -qm mine
+git switch -q master && printf 'theirs\n' > g.txt && printf 'theirs\n2\n3\n4\n5\n' > f.json && git add -A && git -c core.hooksPath=/dev/null commit -qm theirs
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "a path both the base and this change touched is not reused on the base's word" "$RC" 2
+assert_has "naming it" "$OUT" "f.json  - not in the default branch's HARNESS_REUSE_INERT_PATHS"
+assert_no "and not the one only the base brought" "$OUT" "g.txt  -"
+done_reuse
+
+reuse_ready
+git switch -q master && echo code > src/c.ts && git add src/c.ts && git -c core.hooksPath=/dev/null commit -qm code
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "the base moved, bringing in code - refuses" "$RC" 2
+assert_has "saying the base moved" "$OUT" "the base moved"
+assert_has "on what came in" "$OUT" "what came in needs tests"
+assert_has "and naming what needs tests" "$OUT" "src/c.ts"
+done_reuse
+
+reuse_ready
+git switch -q master && echo lock > deps.lock && git add deps.lock && git -c core.hooksPath=/dev/null commit -qm lock
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "the base moved, bringing in a full trigger - refuses" "$RC" 2
+assert_has "on what came in" "$OUT" "what came in needs tests"
+assert_has "naming it" "$OUT" "deps.lock"
+done_reuse
+
+reuse_ready
+git switch -q master && mkdir -p tools && echo t > tools/x_test.sh && git add tools && git -c core.hooksPath=/dev/null commit -qm t
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "the base moved, bringing in a file named like a test - refuses" "$RC" 2
+assert_has "on what came in" "$OUT" "what came in needs tests"
+assert_has "naming it" "$OUT" "tools/x_test.sh"
+done_reuse
+
+reuse_ready
+git -c core.hooksPath=/dev/null commit -qm own --allow-empty
+stamp_set base "$(git rev-parse HEAD)"
+gate --reuse
+assert_eq "a base on record the authority does not descend from refuses" "$RC" 2
+assert_has "saying so" "$OUT" "which does not descend from it"
 done_reuse
 
 reuse_ready

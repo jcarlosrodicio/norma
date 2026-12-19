@@ -1093,6 +1093,8 @@ VERIFY_EV_EVIDENCE=""
 VERIFY_EV_SELECTION=""
 VERIFY_EV_TARGETS=""
 VERIFY_EV_DELTA=""
+VERIFY_EV_BASE=""
+VERIFY_EV_BASE_IN=""
 VERIFY_EV_HINT="scripts/harness/verify <test target>..."
 reuse_refused() {
   echo "harness: --reuse refused - $1" >&2
@@ -1223,11 +1225,17 @@ fi
 #     its own tree - or a reuse, which names the evidence it stood on and the mode
 #     that ran, so a reuse of a reuse still points at the tree the tests ran on;
 #   - made on this branch, against a base HEAD still contains and that is the
-#     authority commit now: the same base is the same trusted policy;
+#     authority commit now: the same base is the same trusted policy - or one the
+#     authority descends from, when what came in since the tests ran needs no
+#     tests: no code, no full trigger, nothing named like a test, by the
+#     authority's policy now (0.31.0). A documentation pull request landing first
+#     then costs a merge and a reuse, not a rerun. The base the tests ran against
+#     is the stamp's evidence_base, or its base when it has none;
 #   - every path that differs between the evidence's tree and this one is inert:
-#     listed by the authority's HARNESS_REUSE_INERT_PATHS, and neither code, a
-#     full trigger, the harness, the hook, nor named like a test, whatever that
-#     list says;
+#     listed by the authority's HARNESS_REUSE_INERT_PATHS - or, when the base moved,
+#     one that came in with it and holds the authority's content here, untouched by
+#     this change - and neither code, a full trigger, the harness, the hook, nor
+#     named like a test, whatever that list says;
 #   - what this change requires is what the evidence ran: the full suite did, or
 #     the selector, asked about this change now, answers a subset of its targets
 #     (that last part runs after config.sh, which defines the selector).
@@ -1277,8 +1285,35 @@ if [ "$1" = "--reuse" ]; then
     [ -n "$rj_mh" ] && [ -f "$rj_mh" ] && git merge-base --is-ancestor "$rj_base" MERGE_HEAD 2>/dev/null \
       || reuse_refused "the verification on record was made against $rj_base, which this branch does not contain (or git could not tell)."
   fi
-  [ "$rj_base" = "$VERIFY_AUTH" ] \
-    || reuse_refused "the base moved: the verification on record was made against $(printf '%.7s' "$rj_base"), and the authority commit is now $(printf '%.7s' "$VERIFY_AUTH") - the default branch came in, and its policy with it."
+  # The base moved on: the evidence stands only when the authority descends from
+  # the base on record and from the one the tests ran against, and what came in
+  # since the tests ran needs no tests, judged by the policy of the authority now -
+  # the same judgment that lets a change run docs-only. Code that came in could
+  # break this change's code without touching a line of it (two changes that each
+  # compile alone): any of it refuses. The tests' base is carried by a reuse as
+  # evidence_base, so a second move is judged from where the tests ran, not from
+  # the first reuse.
+  case $(printf '%s\n' "$VERIFY_EV_TEXT" | grep -c '^evidence_base=') in
+    0) VERIFY_EV_BASE=$rj_base ;;
+    1) VERIFY_EV_BASE=$(ev_field evidence_base) || reuse_refused "$rj_bad"
+       case $VERIFY_EV_BASE in ''|*[!0-9a-f]*) reuse_refused "$rj_bad" ;; esac ;;
+    *) reuse_refused "$rj_bad" ;;
+  esac
+  rj_moved="the base moved: the tests on record ran against $(printf '%.7s' "$VERIFY_EV_BASE"), and the authority commit is now $(printf '%.7s' "$VERIFY_AUTH")"
+  for rj_b in "$rj_base" "$VERIFY_EV_BASE"; do
+    [ "$rj_b" = "$VERIFY_AUTH" ] || git merge-base --is-ancestor "$rj_b" "$VERIFY_AUTH" 2>/dev/null \
+      || reuse_refused "the base moved: the verification on record names $(printf '%.7s' "$rj_b"), and the authority commit is now $(printf '%.7s' "$VERIFY_AUTH"), which does not descend from it."
+  done
+  if [ "$VERIFY_EV_BASE" != "$VERIFY_AUTH" ]; then
+    VERIFY_EV_BASE_IN=$(names_between "$VERIFY_EV_BASE" "$VERIFY_AUTH") \
+      || reuse_refused "git could not compare the base on record with the authority commit."
+    rj_brel=$(printf '%s\n' "$VERIFY_EV_BASE_IN" | relevant_names) \
+      || reuse_refused "a HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS pattern cannot be read."
+    rj_btest=$(printf '%s\n' "$VERIFY_EV_BASE_IN" | grep -E "$FLOOR_TEST") || [ $? -eq 1 ] \
+      || reuse_refused "the test-name pattern cannot be read."
+    [ -z "$rj_brel$rj_btest" ] \
+      || reuse_refused "$rj_moved, and what came in needs tests:" "$(printf '%s\n%s\n' "$rj_brel" "$rj_btest" | awk 'NF && !seen[$0]++')"
+  fi
   [ "$rj_tree" != "$VERIFY_T0" ] \
     || reuse_refused "the stamp on record already names this tree, and it is still in place: there is nothing to reuse it for."
   [ "$(git cat-file -t "$rj_ev" 2>/dev/null)" = tree ] \
@@ -1295,6 +1330,18 @@ if [ "$1" = "--reuse" ]; then
     || reuse_refused "the test-name pattern cannot be read."
   rj_out=$(printf '%s\n' "$VERIFY_EV_DELTA" | grep -Ev "^($(path_regex "$VERIFY_INERT"))\$") || [ $? -eq 1 ] \
     || reuse_refused "a HARNESS_REUSE_INERT_PATHS pattern cannot be read."
+  # What the base brought in was judged above: such a path need not be in the
+  # list - but only where this change left it as the authority has it. A path this
+  # change also touched holds content neither side verified, and stays judged.
+  if [ -n "$VERIFY_EV_BASE_IN" ] && [ -n "$rj_out" ]; then
+    rj_own=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") \
+      || reuse_refused "git could not compare this tree with the authority commit."
+    rj_out=$( { printf '%s\n' "$VERIFY_EV_BASE_IN" | sed 's/^/B /'; printf '%s\n' "$rj_own" | sed 's/^/C /'
+        printf '%s\n' "$rj_out" | sed 's/^/O /'; } \
+      | awk '{ t = substr($0, 1, 1); p = substr($0, 3) } p == "" { next }
+        t == "B" { b[p] = 1; next } t == "C" { c[p] = 1; next }
+        !(p in b) || (p in c) { print p }')
+  fi
   if [ -n "$rj_rel$rj_test$rj_out" ]; then
     reuse_refused "these paths changed since the tests ran, and are not inert:" "$( {
       printf '%s\n' "$rj_rel" | sed 's/^/R /'
@@ -2072,7 +2119,7 @@ finish() {
     printf '%s\n' "base=$VERIFY_BASE" \
       "tree=$VERIFY_T0" \
       "evidence=${VERIFY_EV_EVIDENCE:-$VERIFY_T0}"
-    [ -z "$VERIFY_EV_OF" ] || printf 'evidence_mode=%s\n' "$VERIFY_EV_OF"
+    [ -z "$VERIFY_EV_OF" ] || printf 'evidence_mode=%s\nevidence_base=%s\n' "$VERIFY_EV_OF" "$VERIFY_EV_BASE"
     printf '%s\n' "run_id=${fin_run:--}"
   } > "$VERIFY_DRAFT"
   if [ -n "$VERIFY_HELD" ]; then
@@ -2136,6 +2183,8 @@ if [ "$1" = "--reuse" ]; then
   RECORD_EVIDENCE=$VERIFY_EV_EVIDENCE
   RECORD_DELTA=$(printf '%s\n' "$VERIFY_EV_DELTA" | wc -l | tr -d ' ')
   echo "harness: reuse - $RECORD_DELTA path(s) changed since the tests ran on tree $VERIFY_EV_EVIDENCE, every one inert:"
+  [ -z "$VERIFY_EV_BASE_IN" ] \
+    || echo "  the base moved on to $(printf '%.7s' "$VERIFY_AUTH"), bringing in $(printf '%s\n' "$VERIFY_EV_BASE_IN" | wc -l | tr -d ' ') path(s) that need no tests"
   echo "  static gates only, no tests"
   harness_gates
   set --
@@ -2147,8 +2196,13 @@ RU_TARGETS
   finish reused "$VERIFY_EV_SELECTION" "$@"
   if [ "$VERIFY_EV_OF" = full ]; then ru_ran="the full suite"; else ru_ran="a selection of $# targets"; fi
   echo "harness: reused - the tests ($ru_ran) ran on tree $VERIFY_EV_EVIDENCE, not on this one. The"
-  echo "  $RECORD_DELTA path(s) in between are the default branch's declared inert paths; nothing shows that"
-  echo "  no test reads them."
+  if [ -n "$VERIFY_EV_BASE_IN" ]; then
+    echo "  $RECORD_DELTA path(s) in between are declared inert or came in with the base needing no tests;"
+    echo "  nothing shows that no test reads them."
+  else
+    echo "  $RECORD_DELTA path(s) in between are the default branch's declared inert paths; nothing shows that"
+    echo "  no test reads them."
+  fi
   exit_ok
 fi
 

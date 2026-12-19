@@ -125,12 +125,14 @@ base=<the authority commit, or ->
 tree=<the tree verified>
 evidence=<the tree whose tests vouch for this stamp: the tree itself, or for reused the tree they ran on>
 evidence_mode=<reused only: the mode that evidence ran in - full, selected or changed>
+evidence_base=<reused only, since 0.31.0: the base the evidence's tests ran against>
 run_id=<the run's id, or ->
 ```
 
 A reused stamp keeps the `selection` and `target` lines of the evidence it stands
 on, so a reuse of a reuse still names the tests that ran and the tree they ran on.
-A fresh stamp has no `evidence_mode` line, exactly as before reuse existed.
+A fresh stamp has no `evidence_mode` line, exactly as before reuse existed, and no
+`evidence_base`: a reuse reads its absence as the stamp's own `base`.
 
 `profile` names the gate's decision and adds none: `checks` for `docs-only` - the
 only profile that runs no test, and no broader than docs-only is - `full` for
@@ -653,9 +655,21 @@ starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorde
   `base` is not `-`, is an ancestor of `HEAD` - or, while a merge is in progress,
   of `MERGE_HEAD`, because the authority the merge brings in is in neither `HEAD`
   nor this branch until the merge commit exists - and **is the authority commit
-  now**. The authority's `config.sh` is the policy, so an unchanged base is an
-  unchanged policy; a merge or a rebase onto the default branch moves it and
-  refuses.
+  now**, or one it descends from **when what came in between needs no tests**
+  (0.31.0). The authority's `config.sh` is the policy, so an unchanged base is an
+  unchanged policy. A base that moved on stands only when every path that differs
+  between the two bases is neither code, nor a full trigger, nor the harness or
+  the hook - `config.sh`, and so the policy, among them - nor named like a test,
+  judged by the authority's policy now: the same judgment `--docs-only` makes. A
+  documentation pull request that lands first then costs a merge and a reuse,
+  not a rerun; code that landed refuses, naming it, because two changes that each
+  pass alone can break together without touching each other's lines. What came
+  in is measured from the base the tests ran against - `evidence_base`, which a
+  reuse carries - so a second move is judged from there too. A path the base
+  brought in need not be in the inert list **only where this change left it as
+  the authority has it**: one this change also touched holds content neither side
+  verified, and is judged like any other. A base the authority does not descend
+  from refuses.
 - **Trust.** The inert list is read only from the authority's `config.sh`, in the
   trusted read's shell - never from the working tree, which can neither declare
   nor widen it. With no authority commit, or after a trust error, there is no
