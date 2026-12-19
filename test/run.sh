@@ -3979,14 +3979,19 @@ done_reuse
 # Needing no tests is not being inert: a dependency bump, a fixture or a schema
 # outside the code paths needs none by the docs-only reading, and the tests on
 # record ran without it. Each one the base brings in refuses unless the list names
-# it - the case 0.31.0 let through.
+# it - the case 0.31.0 let through. The branch takes the merge with -s ours and
+# then changes only a listed path, so nothing between the evidence and this tree
+# names the path: the judgment of what the base brought is the only one that can
+# refuse it - and the branch would still land on a base that has it.
 for RU_IN in package.json fixtures/users.json db/migrations/001.sql schema/api.json; do
   reuse_ready
   git switch -q master && mkdir -p "$(dirname "$RU_IN")" && echo changed > "$RU_IN" && git add "$RU_IN" && git -c core.hooksPath=/dev/null commit -qm in
-  git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+  git switch -q feature && git -c core.hooksPath=/dev/null merge -q -s ours --no-edit master
+  mkdir -p docs && echo note > docs/note.md && git add docs && git -c core.hooksPath=/dev/null commit -qm note
   gate --reuse
   assert_eq "the base moved, bringing in $RU_IN - not on the list, refuses" "$RC" 2
   assert_has "naming $RU_IN" "$OUT" "    $RU_IN"
+  assert_has "as what came in, not on the list: $RU_IN" "$OUT" "what came in is not in the default branch's HARNESS_REUSE_INERT_PATHS"
   done_reuse
 done
 
