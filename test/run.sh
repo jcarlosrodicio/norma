@@ -4118,26 +4118,53 @@ assert_eq "a stamp with a key repeated is refused" "$RC" 2
 done_reuse
 
 # Base: the authority commit as it is now, contained in HEAD - or one it descends
-# from, when what came in between needs no tests (0.31.0).
+# from, when what came in between is on the inert list (0.31.1; 0.31.0 took
+# anything that needed no tests).
 reuse_ready
 BASE0=$(git rev-parse master)
-git switch -q master && echo up > up.txt && git add up.txt && git -c core.hooksPath=/dev/null commit -qm up
+git switch -q master && echo up > docs/up.md && git add docs && git -c core.hooksPath=/dev/null commit -qm up
 MOVED=$(git rev-parse HEAD)
 git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
 gate --reuse
-assert_eq "the base moved, bringing in only what needs no tests - the evidence stands" "$RC" 0
+assert_eq "the base moved, bringing in only declared inert paths - the evidence stands" "$RC" 0
 assert_has "saying what came in" "$OUT" "the base moved on to"
 assert_eq "published against the base as it is now" "$(stamp_field base)" "$MOVED"
 assert_eq "as a reuse of the tests that ran" "$(stamp_field evidence)" "$EVIDENCE"
 assert_eq "naming the base they ran against" "$(stamp_field evidence_base)" "$BASE0"
-# A second move is judged from where the tests ran: what the first brought in is
-# still the authority's here, so it is not asked to be on the inert list.
-git switch -q master && echo up2 > up2.txt && git add up2.txt && git -c core.hooksPath=/dev/null commit -qm up2
+# A second move is judged from where the tests ran, so everything both moves
+# brought in is judged again.
+git switch -q master && echo up2 > reports/up2.md && git add reports && git -c core.hooksPath=/dev/null commit -qm up2
 git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
 gate --reuse
-assert_eq "a second move bringing in only what needs no tests - the evidence still stands" "$RC" 0
+assert_eq "a second move bringing in only declared inert paths - the evidence still stands" "$RC" 0
 assert_eq "still naming the base the tests ran against" "$(stamp_field evidence_base)" "$BASE0"
+git switch -q master && echo '{"lib":"2"}' > package.json && git add package.json && git -c core.hooksPath=/dev/null commit -qm bump
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "a third move bringing in what the list does not name refuses" "$RC" 2
+assert_has "on what came in" "$OUT" "what came in is not in the default branch's HARNESS_REUSE_INERT_PATHS"
+assert_has "naming it" "$OUT" "    package.json"
+assert_no "and not what the earlier moves brought, which the list names" "$OUT" "up2.md"
 done_reuse
+
+# Needing no tests is not being inert: a dependency bump, a fixture or a schema
+# outside the code paths needs none by the docs-only reading, and the tests on
+# record ran without it. Each one the base brings in refuses unless the list names
+# it - the case 0.31.0 let through. The branch takes the merge with -s ours and
+# then changes only a listed path, so nothing between the evidence and this tree
+# names the path: the judgment of what the base brought is the only one that can
+# refuse it - and the branch would still land on a base that has it.
+for RU_IN in package.json fixtures/users.json db/migrations/001.sql schema/api.json; do
+  reuse_ready
+  git switch -q master && mkdir -p "$(dirname "$RU_IN")" && echo changed > "$RU_IN" && git add "$RU_IN" && git -c core.hooksPath=/dev/null commit -qm in
+  git switch -q feature && git -c core.hooksPath=/dev/null merge -q -s ours --no-edit master
+  mkdir -p docs && echo note > docs/note.md && git add docs && git -c core.hooksPath=/dev/null commit -qm note
+  gate --reuse
+  assert_eq "the base moved, bringing in $RU_IN - not on the list, refuses" "$RC" 2
+  assert_has "naming $RU_IN" "$OUT" "    $RU_IN"
+  assert_has "as what came in, not on the list: $RU_IN" "$OUT" "what came in is not in the default branch's HARNESS_REUSE_INERT_PATHS"
+  done_reuse
+done
 
 # A path the base brought in and this change also touched holds content nobody
 # verified: it is judged like any other, and refused unless the list names it.
@@ -4152,8 +4179,25 @@ git switch -q master && printf 'theirs\n' > g.txt && printf 'theirs\n2\n3\n4\n5\
 git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
 gate --reuse
 assert_eq "a path both the base and this change touched is not reused on the base's word" "$RC" 2
-assert_has "naming it" "$OUT" "f.json  - not in the default branch's HARNESS_REUSE_INERT_PATHS"
-assert_no "and not the one only the base brought" "$OUT" "g.txt  -"
+assert_has "naming it" "$OUT" "    f.json"
+assert_has "as what came in, not on the list" "$OUT" "what came in is not in the default branch's HARNESS_REUSE_INERT_PATHS"
+done_reuse
+
+# Where the list names it, the path both touched is inert by the authority's word,
+# as it was in 0.31.0: the overlap protection is that no path - touched by both
+# sides or not - escapes the list.
+reuse_repo
+printf '1\n2\n3\n4\n5\n' > docs/f.md && git add docs && git -c core.hooksPath=/dev/null commit -qm f
+git switch -q master && git -c core.hooksPath=/dev/null merge -q --no-edit feature
+git switch -q feature
+echo two >> src/a.ts
+printf '1\n2\n3\n4\nmine\n' > docs/f.md
+gate --full
+git add -A && git -c core.hooksPath=/dev/null commit -qm mine
+git switch -q master && printf 'theirs\n2\n3\n4\n5\n' > docs/f.md && git add -A && git -c core.hooksPath=/dev/null commit -qm theirs
+git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+gate --reuse
+assert_eq "a listed path both the base and this change touched is reused" "$RC" 0
 done_reuse
 
 reuse_ready
