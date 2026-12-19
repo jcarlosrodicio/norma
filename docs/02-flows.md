@@ -203,6 +203,11 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   somebody else's identity;
 - `scripts/harness/land` present and executable;
 - the config contract complete, and whether it still has `TODO`;
+- a **warning** while `land` waits for CI with no `HARNESS_LAND_REQUIRED_CHECKS`
+  and no `HARNESS_LAND_VERIFY=local` (0.31.0): green would then mean any checks
+  at all, and a code workflow switched off leaves only the ones that build
+  nothing. The check reads the lines as written, unquoted, so a quoted value
+  warns too;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`
@@ -585,10 +590,12 @@ working outside a repository sees.
 | `gh` older than 2.50.0, where `gh pr checks` has no `--json` | 1 | `--json` on `gh pr checks` is how the checks' buckets are read at all, and Ubuntu 24.04 ships gh 2.45. Asked at the start of the merge path, before the CI wait and before any write: a gh that cannot answer would otherwise spend the wait and update the branch - a write - only to fail after it, leaving a head nobody asked for. |
 | CI red - a check that ended `fail` or `cancel`, a job its workflow's `timeout-minutes` killed among them - or no check at all on a pull request that touches a path CI runs on | 1 | No check is not a pass, and neither is a cancellation: `gh` counts one as neither a failure nor a success, so the watch exits 0 with nothing that passed. What each check ended as is read from its bucket, and only `pass` and `skipping` are green - GitHub itself treats a skipped required check as satisfied, and a `neutral` conclusion, which `gh` files in `skipping`, counts as one too. The two are said differently: no checks names `HARNESS_LAND_NO_CI`, so a documentation pull request is not mistaken for a red one. |
 | The checks on the head cannot be read, their buckets cannot be parsed, or the list comes back empty | 1 | The exit status of the watch is not the answer - that is what let a cancellation through - so an answer nobody can read has none, and silence is never green: the bucket read answers with a word for each case, and `land` takes only the one that means green, so an empty list is not green either. |
+| Under mode A, a check named in `HARNESS_LAND_REQUIRED_CHECKS` is not among those that passed or were skipped - or the checks cannot be read to tell | 1 | Green is only as good as the checks that ran. A code workflow switched off on the server leaves the planning check and the review status green over code nothing built - the shape of a consumer's broken default branch, two pull requests verified alone on the same base. The refusal names the missing checks. |
 | New checks still appearing after five rounds of green | 1 | Something keeps registering workflows; green is not settled. |
 | GitHub refuses the merge - the head moved after the checks passed, among other reasons | 1 | The merge is pinned to the commit that went green; a later push is code no check ran on. |
 | The pull request cannot be brought up to date with its base, or is still behind after three updates | 1 | Only a repository that merges up-to-date branches asks for it; a base moving faster than CI is a race `land` would never win. |
 | The pull request is behind its base, and every file it touches is on a `HARNESS_LAND_NO_CI` path, so no check would verify the updated head | 1 | An update makes a new head, and the only thing that verifies a new head is CI. Without one, `land` would merge the base's commits combined with this branch's - a tree neither side's checks ran on. Bring the branch up to date locally, verify that tree, push it, and land again. |
+| Under mode B, after the merge, the commit the pull request landed as cannot be read, or its tree is not the stamped one | 1, after merging | The merge is pinned to the head, not to the base: without the server's strict rule, a pull request that lands between the check and the merge is combined with this one into a tree nobody verified. Whatever the method, the landed commit has the head's tree exactly when nothing else came in. The merge is done - this is detection, not prevention - so the message names the tree that landed and says to verify the base now; the companion, if any, is not merged. |
 | The companion does not merge cleanly, or GitHub refuses its merge - with its own message, not a guess at why | 1 | The first pull request is already merged and the message says so, so whoever reads it knows exactly which half is missing. |
 
 Every refusal before the first merge leaves both pull requests as they were. After
@@ -619,7 +626,7 @@ minimum, it says a merge from a checkout not at the head, or without that norma,
 recomputes it as deep, and that `tier=deep` avoids the refusal; `--review` says
 the same when it posts a lower tier.
 
-`land` reads `HARNESS_LAND_NO_CI`, `HARNESS_LAND_OWNER_PATHS`, `HARNESS_LAND_FIXED_PATHS`, `HARNESS_LAND_REVIEW`, `HARNESS_LAND_METHOD`, `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS` and the `HARNESS_REVIEW_*` settings the same way, from
+`land` reads `HARNESS_LAND_NO_CI`, `HARNESS_LAND_REQUIRED_CHECKS`, `HARNESS_LAND_OWNER_PATHS`, `HARNESS_LAND_FIXED_PATHS`, `HARNESS_LAND_REVIEW`, `HARNESS_LAND_METHOD`, `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS` and the `HARNESS_REVIEW_*` settings the same way, from
 `config.sh` on the default branch - the pull request's own `config.sh` is only read
 as text, for lists that can raise its minimum tier, never run: a branch that empties its own CI wait with
 `HARNESS_LAND_NO_CI="**"` still waits. The default branch's `config.sh` is evaluated
@@ -722,8 +729,13 @@ the check above holds at the moment `land` reads the base: without the rule,
 whatever lands on the base between that read and the merge is merged in, combined
 with this head, unverified. The rule must have **no bypass actors**: anyone who can merge past it
 can land a head nobody verified against the base it lands on. `land` does not read
-the rule yet - its automated check is deferred (see the proposal's server-side
-preconditions); setting mode B without it is the owner's error.
+the rule - its automated check is deferred (see the proposal's server-side
+preconditions), and a private repository on GitHub's free plan cannot have one at
+all (the rules API answers 403). What `land` checks instead is the outcome: after
+the merge, the commit the pull request landed as must carry the stamped tree, and
+when something landed in between it does not - `land` fails, naming the tree that
+landed and saying to verify the base. That detects the race; it does not prevent
+it.
 Before merging, `land` prints `accepted on local evidence: stamp tree <t>, mode <m>,
 run <id>` and posts it as a comment on the pull request; a comment that cannot be
 posted refuses. Self-attested (D9): the
