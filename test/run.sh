@@ -4679,13 +4679,19 @@ case "$1 $2" in
     # check and this merge, and the merge combines the two, as GitHub would without
     # the strict rule
     if [ -n "${MERGE_RACE:-}" ]; then
-      tip=$(git --git-dir="$BASE_REMOTE" rev-parse master)
-      blob=$(echo other | git hash-object -w --stdin)
-      GIT_INDEX_FILE="$FAKE_LOG.idx" git read-tree "$tip"
-      GIT_INDEX_FILE="$FAKE_LOG.idx" git update-index --add --cacheinfo "100644,$blob,OTHER.md"
-      other=$(git commit-tree -p "$tip" -m other "$(GIT_INDEX_FILE="$FAKE_LOG.idx" git write-tree)")
-      merged=$(git commit-tree -p "$other" -p HEAD -m merged "$(git merge-tree --write-tree "$other" HEAD)")
-      git push -q "$BASE_REMOTE" "$merged:refs/heads/master" 2>/dev/null
+      # Built in BASE_REMOTE alone, as GitHub would: the commit exists in this
+      # checkout only once land fetches it.
+      head=$(git rev-parse HEAD)
+      git push -q --no-verify "$BASE_REMOTE" "$head:refs/heads/race-head" 2>/dev/null
+      rg() { git --git-dir="$BASE_REMOTE" "$@"; }
+      tip=$(rg rev-parse master)
+      blob=$(echo other | rg hash-object -w --stdin)
+      GIT_INDEX_FILE="$FAKE_LOG.idx" rg read-tree "$tip"
+      GIT_INDEX_FILE="$FAKE_LOG.idx" rg update-index --add --cacheinfo "100644,$blob,OTHER.md"
+      other=$(rg commit-tree -p "$tip" -m other "$(GIT_INDEX_FILE="$FAKE_LOG.idx" rg write-tree)")
+      merged=$(rg commit-tree -p "$other" -p "$head" -m merged "$(rg merge-tree --write-tree "$other" "$head")")
+      rg update-ref refs/heads/master "$merged"
+      rg update-ref -d refs/heads/race-head
       echo "$merged" > "$FAKE_LOG.merged"
     fi
     exit 0 ;;
@@ -6348,11 +6354,12 @@ landing 7
 assert_eq "a merge whose commit cannot be read fails" "$RC" 1
 assert_has "saying the base's tree is not known" "$OUT" "merged me/app#7, but could not read the commit it landed as, so whether master holds the verified tree is not known - verify master"
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_RACE=1"
-landing 7
+landing 7 me/site#3
 assert_eq "a merge combined with what landed in between fails" "$RC" 1
 assert_has "after merging" "$LOG" "pr merge 7 -R me/app"
 assert_has "saying the tree that landed is not the verified one" "$OUT" "something landed on master between the check and the merge, and the two were combined unverified - verify master now"
 assert_has "naming the verified tree" "$OUT" "not the verified $LANDING_TREE"
+assert_has "and the companion it did not merge" "$OUT" "me/site#3 was not merged"
 BRANCH_ONLY=""
 rm -rf "$R.remote"
 done_repo

@@ -203,6 +203,11 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   somebody else's identity;
 - `scripts/harness/land` present and executable;
 - the config contract complete, and whether it still has `TODO`;
+- a **warning** while `land` waits for CI with no `HARNESS_LAND_REQUIRED_CHECKS`
+  and no `HARNESS_LAND_VERIFY=local` (0.31.0): green would then mean any checks
+  at all, and a code workflow switched off leaves only the ones that build
+  nothing. The check reads the lines as written, unquoted, so a quoted value
+  warns too;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`
