@@ -71,6 +71,12 @@
 #   HARNESS_LAND_METHOD   merge (the default), squash or rebase. The companion takes
 #                         it too when its repository allows it, and otherwise the
 #                         first of squash, rebase and merge that it does.
+#   HARNESS_LAND_REQUIRED_CHECKS  comma-separated names of the checks that must
+#                         have run and passed (or been skipped) on the head before
+#                         land merges under mode A - the ones that verify code.
+#                         Green is otherwise any set of checks that ends green, and
+#                         a workflow disabled on the server leaves the others green
+#                         over code nothing built. Unset: whatever checks appear.
 #   HARNESS_LAND_VERIFY   local, or unset (ci): mode B. land waits for no CI -
 #                         HARNESS_LAND_NO_CI no longer matters - and merges only
 #                         from a clean checkout at the head, on a stamp there whose
@@ -85,7 +91,9 @@
 #                         rule - branches up to date before merging - on the base,
 #                         with no bypass actors: without it, what lands after the
 #                         check is merged in unverified. land does not check the
-#                         rule yet. The base's gate sources the checkout's
+#                         rule; it checks the outcome instead: after the merge, the
+#                         tree that landed must be the stamped one, or land fails
+#                         saying the base needs verifying - detected, not prevented. The base's gate sources the checkout's
 #                         config.sh, so under Landing: agent a pull request that
 #                         could change it is the owner's: any change to
 #                         scripts/harness/ but a norma upgrade, whatever
@@ -229,6 +237,7 @@ HARNESS_LAND_FIXED_PATHS=""
 HARNESS_LAND_REVIEW=""
 HARNESS_LAND_METHOD=merge
 HARNESS_LAND_VERIFY=""
+HARNESS_LAND_REQUIRED_CHECKS=""
 # Emptied first, these too: a value in the environment is not the default branch's.
 HARNESS_REVIEW_TIERS=""
 HARNESS_REVIEW_DEEP_PATHS=""
@@ -1005,6 +1014,28 @@ wait_for_ci() {
       esac
     done
     [ -n "$green" ] || fail "checks on $REPO#$PR kept appearing - nothing merged"
+    # Green is only as good as the checks that ran: a workflow switched off on the
+    # server leaves the rest - a planning check, a review status - green over code
+    # nothing built. The checks named here must be among those that passed.
+    if [ -n "$HARNESS_LAND_REQUIRED_CHECKS" ]; then
+      set +e
+      ran=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq '.[] | select(.bucket == "pass" or .bucket == "skipping") | .name'); rc=$?
+      set -e
+      [ $rc -eq 0 ] || fail "could not read the checks of $REPO#$PR - nothing merged"
+      missing=""
+      old_ifs=$IFS; IFS=,
+      set -f
+      for c in $HARNESS_LAND_REQUIRED_CHECKS; do
+        IFS=$old_ifs
+        c=$(printf '%s' "$c" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        [ -z "$c" ] || printf '%s\n' "$ran" | grep -qxF -e "$c" || missing="$missing, $c"
+        IFS=,
+      done
+      set +f
+      IFS=$old_ifs
+      [ -z "$missing" ] \
+        || fail "the checks on $REPO#$PR are green, but the required ${missing#, } did not pass - a workflow switched off or skipped? nothing merged"
+    fi
   else
     say "$REPO#$PR touches only paths CI does not run on - no checks to wait for"
   fi
@@ -1110,6 +1141,30 @@ local_evidence() {
       fi ;;
   esac
   ACCEPTED="accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"
+}
+
+# Mode B, after the merge: the tree that landed must be the tree the stamp is for.
+# The base was the stamp's when local_evidence looked, and the merge is pinned to
+# the head, not to the base: without the server's strict rule, a pull request that
+# lands in between is combined with this one into a tree nobody verified. Whatever
+# the method - a merge commit, a squash, a rebase - the commit the pull request
+# landed as has the head's tree exactly when nothing else came in. Detected here,
+# not prevented: the merge is done, so land fails saying what to verify.
+landed_tree() {
+  lt_oid=""
+  for _ in 1 2 3 4 5 6; do
+    lt_oid=$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q .mergeCommit.oid 2>/dev/null || true)
+    case "$lt_oid" in ''|*[!0-9a-f]*) lt_oid="" ;; *) break ;; esac
+    sleep 5
+  done
+  [ -n "$lt_oid" ] \
+    || fail "merged $REPO#$PR, but could not read the commit it landed as, so whether $le_ref holds the verified tree is not known - verify $le_ref"
+  git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null || true
+  lt_tree=$(git rev-parse -q --verify "$lt_oid^{tree}" 2>/dev/null || true)
+  [ -n "$lt_tree" ] \
+    || fail "merged $REPO#$PR as ${lt_oid%"${lt_oid#???????}"}, but could not read its tree, so whether $le_ref holds the verified tree is not known - verify $le_ref"
+  [ "$lt_tree" = "$le_tree" ] \
+    || fail "merged $REPO#$PR, but $le_ref received tree $lt_tree, not the verified $le_tree: something landed on $le_ref between the check and the merge, and the two were combined unverified - verify $le_ref now"
 }
 
 # Merges a pull request pinned to a head, with a method, then deletes its branch - after moving
@@ -1239,6 +1294,7 @@ while :; do
   behind || fail "GitHub refused to merge $REPO#$PR - nothing merged"
 done
 say "merged $REPO#$PR"
+[ "$HARNESS_LAND_VERIFY" != local ] || landed_tree
 
 if [ -n "$CO_PR" ]; then
   [ "$(mergeable "$CO_PR" "$CO_REPO")" = MERGEABLE ] \

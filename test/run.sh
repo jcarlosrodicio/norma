@@ -4557,6 +4557,12 @@ case "$1 $2" in
           *) echo CLEAN ;;
         esac ;;
       headRefName) echo feature ;;
+      # the commit the pull request landed as: the one MERGE_RACE made, MERGE_OID,
+      # or the head checked out - a merge onto a base that did not move
+      mergeCommit)
+        if [ -e "$FAKE_LOG.merged" ]; then cat "$FAKE_LOG.merged"
+        elif [ -n "${MERGE_OID:-}" ]; then echo "$MERGE_OID"
+        else git rev-parse HEAD; fi ;;
       changedFiles) echo "${CHANGED_FILES:-1}" ;;
       # a stacked pull request (8 or 9) is based on feature until something moves
       # it; CHILD_BASE says where it already points
@@ -4669,6 +4675,19 @@ case "$1 $2" in
       late) [ -e "$FAKE_LOG.tried" ] || { touch "$FAKE_LOG.tried"; exit 1; } ;;
       always) exit 1 ;;
     esac
+    # MERGE_RACE: another pull request lands on master in BASE_REMOTE between land's
+    # check and this merge, and the merge combines the two, as GitHub would without
+    # the strict rule
+    if [ -n "${MERGE_RACE:-}" ]; then
+      tip=$(git --git-dir="$BASE_REMOTE" rev-parse master)
+      blob=$(echo other | git hash-object -w --stdin)
+      GIT_INDEX_FILE="$FAKE_LOG.idx" git read-tree "$tip"
+      GIT_INDEX_FILE="$FAKE_LOG.idx" git update-index --add --cacheinfo "100644,$blob,OTHER.md"
+      other=$(git commit-tree -p "$tip" -m other "$(GIT_INDEX_FILE="$FAKE_LOG.idx" git write-tree)")
+      merged=$(git commit-tree -p "$other" -p HEAD -m merged "$(git merge-tree --write-tree "$other" HEAD)")
+      git push -q "$BASE_REMOTE" "$merged:refs/heads/master" 2>/dev/null
+      echo "$merged" > "$FAKE_LOG.merged"
+    fi
     exit 0 ;;
 esac
 EOF
@@ -4694,7 +4713,7 @@ landing() {
     git update-ref refs/remotes/origin/master HEAD
     git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
   fi
-  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline"
+  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline" "$R/gh.log.merged" "$R/gh.log.idx"
   set +e
   OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
     sh scripts/harness/land "$@" 2>&1)
@@ -6139,6 +6158,29 @@ landing 7
 assert_eq "without HARNESS_LAND_VERIFY land still lands on CI" "$RC" 0
 assert_has "waiting for its checks" "$LOG" "pr checks 7 -R me/app --watch"
 assert_no "and reading no stamp" "$OUT" "local evidence"
+# HARNESS_LAND_REQUIRED_CHECKS: green is only as good as the checks that ran. The
+# #664/#665 shape: the code workflow switched off on the server, a planning check
+# and the review status green - nothing built the code.
+cp scripts/harness/config.sh "$R/config.keep"
+echo 'HARNESS_LAND_REQUIRED_CHECKS="verify (linux), ci"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"planning","bucket":"pass"},{"name":"norma/review","bucket":"pass"}]'
+landing 7
+assert_eq "green checks without the required ones are refused" "$RC" 1
+assert_has "naming the ones missing" "$OUT" "the checks on me/app#7 are green, but the required verify (linux), ci did not pass - a workflow switched off or skipped? nothing merged"
+assert_no "merging nothing" "$LOG" "pr merge"
+export CHECKS_JSON='[{"name":"ci","bucket":"pass"},{"name":"planning","bucket":"pass"}]'
+landing 7
+assert_eq "one of them missing is refused" "$RC" 1
+assert_has "naming that one" "$OUT" "but the required verify (linux) did not pass"
+export CHECKS_JSON='[{"name":"ci","bucket":"pass"},{"name":"verify (linux)","bucket":"skipping"}]'
+landing 7
+assert_eq "every required check passed or skipped lands it" "$RC" 0
+assert_has "merging it" "$LOG" "pr merge 7 -R me/app"
+export CHECKS_JSON_FAIL=1
+landing 7
+assert_eq "checks that cannot be read for the required ones are refused" "$RC" 1
+unset CHECKS_JSON CHECKS_JSON_FAIL
+cp "$R/config.keep" scripts/harness/config.sh
 echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
 git add -A && git commit -qm modeb --no-verify
 # origin is a bare repository from here on, so land's fetch of the base is real;
@@ -6173,8 +6215,9 @@ assert_has "naming both trees" "$OUT" "and $(git rev-parse HEAD | cut -c1-7) is 
 assert_no "merging nothing" "$LOG" "pr merge"
 # The mutant: the same land without the tree comparison lands that stamp, so the
 # assertion above is what holds the comparison in place. Being a change to the
-# checkout itself, it skips the clean-checkout check too.
-sed 's/\[ "\$le_tree" = "\$le_head_tree" \]/true/; s/\[ -z "\$le_dirty" \]/true/' scripts/harness/land > "$R/land.mutant"
+# checkout itself, it skips the clean-checkout check too, and the comparison after
+# the merge, which would otherwise catch the tree that landed.
+sed 's/\[ "\$le_tree" = "\$le_head_tree" \]/true/; s/\[ -z "\$le_dirty" \]/true/; s/\[ "\$lt_tree" = "\$le_tree" \]/true/' scripts/harness/land > "$R/land.mutant"
 cp scripts/harness/land "$R/land.keep"; cp "$R/land.mutant" scripts/harness/land
 landing 7
 assert_eq "a land that skips the tree comparison would land it (the mutant)" "$RC" 0
@@ -6297,6 +6340,19 @@ landing 7
 assert_eq "a branch that rewrites its own gate to say docs-only is still refused" "$RC" 1
 assert_has "on the base's gate's word" "$OUT" "the stamp is docs-only, and me/app#7 changes what needs tests"
 unset EXPLAIN
+# After the merge, the tree that landed is the stamped one - unless something
+# landed on the base between the check and the merge (no strict rule on the
+# server), which land cannot prevent and says. Last here: the race moves the base.
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=nothing"
+landing 7
+assert_eq "a merge whose commit cannot be read fails" "$RC" 1
+assert_has "saying the base's tree is not known" "$OUT" "merged me/app#7, but could not read the commit it landed as, so whether master holds the verified tree is not known - verify master"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_RACE=1"
+landing 7
+assert_eq "a merge combined with what landed in between fails" "$RC" 1
+assert_has "after merging" "$LOG" "pr merge 7 -R me/app"
+assert_has "saying the tree that landed is not the verified one" "$OUT" "something landed on master between the check and the merge, and the two were combined unverified - verify master now"
+assert_has "naming the verified tree" "$OUT" "not the verified $LANDING_TREE"
 BRANCH_ONLY=""
 rm -rf "$R.remote"
 done_repo
@@ -7787,6 +7843,15 @@ OUT=$("$NORMA" doctor 2>&1); RC=$?
 set -e
 assert_eq "passes on a fresh install" "$RC" 0
 assert_has "warning about the templates it cannot fill" "$OUT" "TODO(harness)"
+assert_has "and that land takes any green checks as green" "$OUT" "land waits for CI and takes any green checks as green"
+echo 'HARNESS_LAND_REQUIRED_CHECKS="ci"' >> scripts/harness/config.sh
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_no "not once the required checks are named" "$OUT" "takes any green checks as green"
+sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
+echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_no "nor when land is on local evidence" "$OUT" "takes any green checks as green"
+sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
 assert_has "and checking the land script is there" "$OUT" "ok  scripts/harness/land present and executable"
 rm scripts/harness/land
 set +e

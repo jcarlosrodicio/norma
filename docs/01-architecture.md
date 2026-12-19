@@ -1248,6 +1248,17 @@ The decisions inside it:
   an empty list. The cost is a version: `--json` on `gh pr checks` arrived
   in gh 2.50.0, so `land` needs that or newer - below it it refuses at the start
   of the merge path, before the wait and before any write, and nothing merges.
+- **Green names its checks** (0.31.0). Green is only as good as the checks that
+  ran: a repository that switches its code workflow off on the server keeps the
+  others - a planning check, the `norma/review` status - and they end green over
+  code nothing built. That is how two pull requests that each verified alone, on
+  the same base, broke a consumer's default branch together: neither was behind
+  (no strict rule), and nothing compiled the pair. `HARNESS_LAND_REQUIRED_CHECKS`,
+  comma-separated check names on the default branch's `config.sh`, makes each of
+  them a condition: once the rest is green, every named check must be among those
+  in `pass` or `skipping`, or `land` refuses naming the ones missing. Unset, green
+  is what it was. `norma doctor` warns while a repository waits for CI with the
+  list unset; one with no CI lands on local evidence (mode B) instead.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
