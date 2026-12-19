@@ -564,10 +564,11 @@ the gate's word alone, so there the gate asks for a declaration as well:
   That reading is textual, and so is its limit: a `config.sh` that sets the
   variable without naming it - from a file it sources, or through `eval` - and
   fails the trusted read is taken as not mode B, and the gate says docs-only
-  there. `land` still refuses it: a `config.sh` it cannot evaluate, or one that
-  sources a file or holds an `eval`, leaves the pull request to the owner, and the
-  docs-only line of such a gate is not the declared one, so it needs a `full`
-  stamp. The cost is a
+  there. `land` still does not merge it untested: a `config.sh` it cannot
+  evaluate leaves the pull request to the owner and `land` on its defaults - mode A,
+  waiting for CI; one it can evaluate that sources a file or holds an `eval` leaves
+  it to the owner as well, and the docs-only line of such a gate is not the
+  declared one, so local evidence needs a `full` stamp. The cost is a
   local docs-only that `land` turns down, not an untested merge. Failing closed on
   every trust error would close it, at the price of docs-only for every project
   whose `config.sh` the trusted read cannot evaluate - the owner's call, not taken
