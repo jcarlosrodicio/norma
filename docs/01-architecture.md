@@ -483,9 +483,17 @@ changes for it.
 - **Fail closed.** That shell prints what it found and a last line saying it got
   that far. Anything short of it - an `exit`, `set -u` meeting an unset name, a
   sourced file that is missing - is a **trust error**, recorded as `trust=error`.
-  A trust error narrows nothing: a change that needs tests runs the full suite as
-  `FULL trust_error`, named run or `--changed`; the mandatory triggers and the
-  docs-only rule are still judged, from the literal lists. So **`config.sh`'s top
+  A trust error narrows nothing: a change runs the full suite as
+  `FULL trust_error`, named run or `--changed`, and since 0.31.1 that includes a
+  change that needs no tests - what the authority declares documentation is not
+  known, so nothing is, and `--docs-only` refuses. The mandatory triggers are still
+  judged first, from the literal lists. Four cases, kept apart: a `config.sh` that
+  evaluates and leaves `HARNESS_LAND_VERIFY` unset or `ci` (mode A: docs-only from
+  the code paths); one that evaluates and sets it to `local` (mode B: docs-only
+  only as declared, below); one that does not evaluate (a trust error: no
+  docs-only); and no authority commit, or one with no `config.sh` yet - a first
+  install, which touches `scripts/harness/` and runs the full suite anyway (no
+  policy to lose: docs-only from the code paths). So **`config.sh`'s top
   level must be self-contained**: a function may source a file when it is called,
   and then reads the working tree's copy - list it in `HARNESS_SELECT_PATHS` - but
   a `config.sh` that sources a file at its top level gets the full suite from
@@ -557,22 +565,12 @@ the gate's word alone, so there the gate asks for a declaration as well:
   regard to case, the narrower reading, and in the syntax of the other lists: an
   entry matches paths, so `docs/` matches nothing - write `docs/**`.
 - **Mode B is the authority's `HARNESS_LAND_VERIFY=local`**, read the same way.
-  After a trust error it cannot be read: unless every line of the authority's
-  `config.sh` that names `HARNESS_LAND_VERIFY` is a comment or sets it to nothing or
-  `ci`, mode B is **unknown**, and nothing is documentation - `--explain` and
-  `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why.
-  That reading is textual, and so is its limit: a `config.sh` that sets the
-  variable without naming it - from a file it sources, or through `eval` - and
-  fails the trusted read is taken as not mode B, and the gate says docs-only
-  there. `land` still does not merge it untested: a `config.sh` it cannot
-  evaluate leaves the pull request to the owner and `land` on its defaults - mode A,
-  waiting for CI; one it can evaluate that sources a file or holds an `eval` leaves
-  it to the owner as well, and the docs-only line of such a gate is not the
-  declared one, so local evidence needs a `full` stamp. The cost is a
-  local docs-only that `land` turns down, not an untested merge. Failing closed on
-  every trust error would close it, at the price of docs-only for every project
-  whose `config.sh` the trusted read cannot evaluate - the owner's call, not taken
-  in 0.31.1.
+  After a trust error it cannot be read, and its text is not parsed in its place:
+  any trust error leaves no docs-only (above), mode B or not. `--explain` and
+  `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why. The
+  full suite that is left is recorded as `FULL trust_error`, never as a `--full`
+  somebody asked for, and it does not stand in for the policy: `land`, unable to
+  evaluate that `config.sh` either, leaves the merge to the owner.
 - **It judges the whole change**, from the authority to the tree being verified -
   what `land` judges - including under `--docs-only` with something staged: the
   staged shortcut would let a commit through that `land` then refuses.

@@ -3545,12 +3545,17 @@ gate spec/b.test.ts
 assert_eq "a named run that touches code is full too" "$(stamp_field selection)" "FULL trust_error"
 done_sel
 
-# A trust error decides nothing narrower than full, but the mandatory triggers
-# are still judged first, and a change that needs no tests is still docs-only.
+# A trust error decides nothing narrower than full: since 0.31.1 that includes a
+# change that needs no tests - what the authority declares documentation is not
+# known. The mandatory triggers are still judged first.
 sel_repo; on_master with_lists_file; with_ctx
 echo '# d' > docs/note.md
 gate --changed
-assert_eq "with a trust error, a change that needs no tests is still docs-only" "$(stamp_field mode)" "docs-only"
+assert_eq "with a trust error, a change that needs no tests runs the full suite" "$(stamp_field mode)" "full"
+assert_eq "as a trust error" "$(stamp_field selection)" "FULL trust_error"
+gate --docs-only
+assert_eq "and --docs-only refuses it" "$RC" 2
+assert_has "saying why" "$OUT" "could not be evaluated in an empty directory (a trust error)"
 echo x > deps.lock
 gate --docs-only
 assert_eq "and --docs-only still refuses a trigger" "$RC" 2
@@ -3884,21 +3889,38 @@ assert_has "mode B with no list: an empty change is not docs-only" "$OUT" "$DB_F
 assert_no "and never says declared" "$OUT" "docs-only - declared"
 done_sel
 
-# A trust error: the authority's config.sh cannot be evaluated, so whether land
-# takes local evidence is not known. When it may, nothing is documentation.
+# A trust error: the authority's config.sh cannot be evaluated, so neither whether
+# land takes local evidence nor what it declares documentation is known - whether
+# or not its text names HARNESS_LAND_VERIFY. Nothing is documentation.
 docs_b_repo '[ -d .git ] || exit 1'
 echo '{}' > package.json
 gate --explain
 assert_has "mode B after a trust error: the full suite" "$OUT" "harness: selection: FULL trust_error"
 gate --docs-only
 assert_eq "and --docs-only refuses" "$RC" 2
-assert_has "saying why" "$OUT" "could not be evaluated (a trust error)"
+assert_has "saying why" "$OUT" "(a trust error)"
 done_sel
 sel_repo; with_ctx
 on_master append_conf '[ -d .git ] || exit 1'
-echo '{}' > package.json
+echo guide > docs/guide.md
+gate --explain
+assert_has "a trust error where config.sh never names HARNESS_LAND_VERIFY: the full suite too" "$OUT" "harness: selection: FULL trust_error"
 gate --docs-only
-assert_eq "a trust error where config.sh never names HARNESS_LAND_VERIFY changes nothing" "$RC" 0
+assert_eq "and --docs-only refuses" "$RC" 2
+done_sel
+sel_repo; on_master with_lists_file; with_ctx
+mkdir -p tools && echo 'HARNESS_LAND_VERIFY=local' > tools/lists.sh
+echo guide > docs/guide.md
+gate --docs-only
+assert_eq "mode B set from a file config.sh sources, unreadable: --docs-only refuses" "$RC" 2
+done_sel
+# No authority commit: no policy was lost, and docs-only is read from the code
+# paths as before - the start of a repository, not an error.
+sel_repo; with_ctx
+git branch -qm master trunk
+echo guide > docs/guide.md
+gate --docs-only
+assert_eq "with no authority commit, --docs-only takes documentation" "$RC" 0
 done_sel
 
 # Outside mode B, docs-only is what it was - the gap the hook, the selector and

@@ -839,13 +839,13 @@ if [ "$VERIFY_TRUST" = authority ] && [ "$(trusted landverify)" = local ]; then
   VERIFY_MODE_B=yes
   VERIFY_DOCS_LIST=$(flat "$(trusted docs)")
 elif [ "$VERIFY_TRUST" = error ]; then
-  # The authority's config.sh could not be evaluated, so whether land takes local
-  # evidence is not known. Unless every line that names HARNESS_LAND_VERIFY there
-  # is a comment or sets it to nothing or ci, it may: mode B is unknown, and with
-  # no list to read, nothing is documentation by its word.
-  vb_other=$(printf '%s\n' "$VERIFY_AUTH_CONF" | grep 'HARNESS_LAND_VERIFY' | grep -Ev '^[[:space:]]*#' \
-    | grep -Ev "^[[:space:]]*(export[[:space:]]+)?HARNESS_LAND_VERIFY=(\"\"|''|ci|\"ci\"|'ci')?[[:space:]]*(#.*)?\$") || :
-  [ -z "$vb_other" ] || VERIFY_MODE_B=unknown
+  # The authority's config.sh exists and could not be evaluated: what it says -
+  # whether land takes local evidence, what it declares documentation - is not
+  # known, and no reading of its text stands in for evaluating it. Losing that
+  # cannot buy a narrower verification: nothing is documentation (0.31.1). With
+  # no authority commit, or one with no config.sh yet - a first install - there is
+  # no policy to have lost: docs-only is read from the code paths, as before.
+  VERIFY_MODE_B=unknown
 fi
 
 # What no list can call documentation: the files that tell an agent what to do or
@@ -1465,9 +1465,11 @@ if [ "$1" = "--docs-only" ]; then
   # is staged alone would let a commit through that land then refuses.
   if [ "$VERIFY_MODE_B" = unknown ]; then
     echo "harness: --docs-only refused." >&2
-    echo "  The default branch's config.sh could not be evaluated (a trust error), and it may set" >&2
-    echo "  HARNESS_LAND_VERIFY=local: under land's local evidence nothing is documentation unless that" >&2
-    echo "  config.sh declares it. Verify it with the full suite: scripts/harness/verify --full" >&2
+    echo "  The default branch's config.sh could not be evaluated in an empty directory (a trust error)," >&2
+    echo "  so what it declares documentation is not known, and nothing is. Its top level must be" >&2
+    echo "  self-contained (docs/01-architecture.md, \"Fail closed\"). Until it is, verify with the full" >&2
+    echo "  suite - scripts/harness/verify --full, recorded as FULL trust_error, which grants nothing a" >&2
+    echo "  readable config.sh would not: land, unable to evaluate it either, leaves the merge to the owner." >&2
     exit 2
   fi
   if [ "$VERIFY_MODE_B" = yes ]; then
