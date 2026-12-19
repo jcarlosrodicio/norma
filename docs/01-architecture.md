@@ -554,8 +554,16 @@ the gate's word alone, so there the gate asks for a declaration as well:
   kept apart from: declaring a change documentation and declaring that a change
   leaves earlier evidence standing are different contracts. A branch cannot
   declare its own; a change to `config.sh` is a full trigger anyway. Matched with
-  regard to case, the narrower reading.
+  regard to case, the narrower reading, and in the syntax of the other lists: an
+  entry matches paths, so `docs/` matches nothing - write `docs/**`.
 - **Mode B is the authority's `HARNESS_LAND_VERIFY=local`**, read the same way.
+  After a trust error it cannot be read: unless every line of the authority's
+  `config.sh` that names `HARNESS_LAND_VERIFY` is a comment or sets it to nothing or
+  `ci`, mode B is **unknown**, and nothing is documentation - `--explain` and
+  `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why.
+- **It judges the whole change**, from the authority to the tree being verified -
+  what `land` judges - including under `--docs-only` with something staged: the
+  staged shortcut would let a commit through that `land` then refuses.
 - **Every changed path must be on the list**, and **none may be excluded**,
   whatever the list says: verification-relevant (code, the harness, the hook, a
   full trigger); named like a test (the floor guard's names); or a **policy

@@ -26,7 +26,8 @@
   (the full run is CI's job on the pull request) and records the result. It refuses
   to run without a target: naming what you selected is part of the step.
   `--docs-only` is for a change that touches no code, and refuses the moment it sees
-  a code file. Everything stack-specific lives in `scripts/harness/config.sh`.
+  a code file - and, when `land` takes local evidence, any path `config.sh`'s
+  `HARNESS_DOCS_ONLY_PATHS` does not declare. Everything stack-specific lives in `scripts/harness/config.sh`.
 - `.githooks/pre-commit` enforces it - no stamp, a stale stamp, or the default
   branch and the commit is refused, whatever agent you are. After a fresh clone:
   `git config core.hooksPath .githooks`.

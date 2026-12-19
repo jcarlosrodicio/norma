@@ -3848,6 +3848,59 @@ gate --explain
 assert_has "a list the default branch declared after the branch left it is not read either: the authority is where the branch left it" "$OUT" "$DB_FULL"
 done_sel
 
+# --docs-only judges the whole change under mode B, staged or not: the staged
+# shortcut would pass a commit that land, judging the whole change, refuses.
+docs_b_repo "$DB_LIST"
+echo '{}' > package.json && git add package.json && git -c core.hooksPath=/dev/null commit -qm manifest
+echo g2 > docs/g2.md && git add docs/g2.md
+gate --docs-only
+assert_eq "mode B: --docs-only with documentation staged over a committed manifest refuses" "$RC" 2
+assert_has "naming the manifest" "$OUT" "    package.json"
+gate --explain
+assert_has "as --explain says" "$OUT" "$DB_FULL"
+done_sel
+
+# Policy files are matched ignoring case, as land matches them; the list with
+# regard to it.
+for DB_PATH in agents.md docs/Harness/steps.md sub/claude.md; do
+  docs_b_repo "$DB_LIST"
+  mkdir -p "$(dirname "$DB_PATH")" && echo changed > "$DB_PATH"
+  gate --explain
+  assert_has "mode B: $DB_PATH, a policy file in another case, needs the full suite" "$OUT" "$DB_FULL"
+  done_sel
+done
+
+# A list that cannot be read classifies nothing.
+docs_b_repo 'HARNESS_DOCS_ONLY_PATHS="docs/[a"'
+echo guide > docs/guide.md
+gate --explain
+assert_has "mode B: a HARNESS_DOCS_ONLY_PATHS pattern that cannot be read needs the full suite" "$OUT" "harness: selection: FULL docs_unreadable"
+done_sel
+
+# No change at all is no declaration either, when there is no list.
+docs_b_repo ""
+gate --explain
+assert_has "mode B with no list: an empty change is not docs-only" "$OUT" "$DB_FULL"
+assert_no "and never says declared" "$OUT" "docs-only - declared"
+done_sel
+
+# A trust error: the authority's config.sh cannot be evaluated, so whether land
+# takes local evidence is not known. When it may, nothing is documentation.
+docs_b_repo '[ -d .git ] || exit 1'
+echo '{}' > package.json
+gate --explain
+assert_has "mode B after a trust error: the full suite" "$OUT" "harness: selection: FULL trust_error"
+gate --docs-only
+assert_eq "and --docs-only refuses" "$RC" 2
+assert_has "saying why" "$OUT" "could not be evaluated (a trust error)"
+done_sel
+sel_repo; with_ctx
+on_master append_conf '[ -d .git ] || exit 1'
+echo '{}' > package.json
+gate --docs-only
+assert_eq "a trust error where config.sh never names HARNESS_LAND_VERIFY changes nothing" "$RC" 0
+done_sel
+
 # Outside mode B, docs-only is what it was - the gap the hook, the selector and
 # --changed still share, documented in docs/01-architecture.md.
 sel_repo; with_ctx
@@ -8061,10 +8114,14 @@ echo 'HARNESS_LAND_REQUIRED_CHECKS="ci"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "not once the required checks are named" "$OUT" "takes any green checks as green"
 sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
-echo 'HARNESS_LAND_VERIFY=local' >> scripts/harness/config.sh
+echo 'HARNESS_LAND_VERIFY="local"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "nor when land is on local evidence" "$OUT" "takes any green checks as green"
 assert_has "but on local evidence with no docs list it says documentation needs the full suite" "$OUT" "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS"
+echo 'HARNESS_DOCS_ONLY_PATHS=""' >> scripts/harness/config.sh
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_has "an empty docs list declares nothing" "$OUT" "land on local evidence lands no change without tests"
+sed '$d' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
 echo 'HARNESS_DOCS_ONLY_PATHS="docs/**"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "not once the list is declared" "$OUT" "HARNESS_DOCS_ONLY_PATHS (docs/**"

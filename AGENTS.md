@@ -60,8 +60,8 @@ VERSION            the vendored-content version, stamped into each project
 - **Bump `VERSION`** when vendored content changes - `core/`, `skills/`,
   `profiles/`, `templates/` - so `doctor` can tell a consumer it is behind.
 - **`--docs-only` is for the paths in `HARNESS_DOCS_ONLY_PATHS`** (in
-  `scripts/harness/config.sh`): `docs/` but `docs/harness/` and
-  `docs/03-skills.md`. Everything else here is shipped, tested, read by a test
+  `scripts/harness/config.sh`): three named files in `docs/` and
+  `docs/proposals/**` - a new document goes on that list first. Everything else here is shipped, tested, read by a test
   (`README.md`, `docs/03-skills.md`) or policy (`AGENTS.md`, `docs/harness/`), and
   the gate refuses: verify those with `--full`.
 - **English** for code, comments, commit messages, skills and templates. These

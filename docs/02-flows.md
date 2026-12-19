@@ -409,7 +409,7 @@ before verifying a merge, so the merge brings in the policy it will be judged by
 | No test target named | 2 | Naming the selection is part of the step: a reviewer must be able to judge whether the subset was right. |
 | *(new in 0.29.0)* A target that is empty, starts with `-`, holds a control character or a newline, or is `FULL` | 2 | A target is a target. `--passWithNoTests` is an option that passes everything, a newline would forge a line in the stamp, and `--full` is how to ask for the full suite. An unknown `-x` option is a usage error for the same reason. |
 | `--docs-only` with a path that needs tests in the change | 2 | The mode exists for documentation. Code, `scripts/harness/**`, `.githooks/**`, `config.sh` and anything matching `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` need tests; *(new in 0.29.0)* the harness and the trigger lists used to pass. The refusal lists the paths and points at named targets or `--full`. |
-| *(new in 0.31.1)* `--docs-only` under mode B - the default branch's `HARNESS_LAND_VERIFY=local` - with a path not on the default branch's `HARNESS_DOCS_ONLY_PATHS`, or on it and a policy file or named like a test; or with no such list at all | 2 | Under mode B nothing but the gate's word stands between a change and the default branch, so "nothing that needs tests changed" by the code paths is not enough (D8): a manifest, a lockfile, a fixture, a migration or a schema outside `HARNESS_CODE_PATHS` needs none by that reading. Only the default branch declares documentation; a branch's own list is never read. The refusal names each path and points at `--full`, which `--explain`, `--changed` (`FULL docs_undeclared`) and `land` all accept. |
+| *(new in 0.31.1)* `--docs-only` under mode B - the default branch's `HARNESS_LAND_VERIFY=local` - with a path of the whole change, staged or not, not on the default branch's `HARNESS_DOCS_ONLY_PATHS`, or on it and a policy file or named like a test; or with no such list at all; or after a trust error, when the default branch's `config.sh` may set mode B | 2 | Under mode B nothing but the gate's word stands between a change and the default branch, so "nothing that needs tests changed" by the code paths is not enough (D8): a manifest, a lockfile, a fixture, a migration or a schema outside `HARNESS_CODE_PATHS` needs none by that reading. Only the default branch declares documentation; a branch's own list is never read. The refusal names each path and points at `--full`, which `--explain`, `--changed` (`FULL docs_undeclared`) and `land` all accept. |
 | *(new in 0.29.0)* `--changed` with no authority commit | 2 | There is no change set, and nothing is enabled: a working tree's selector cannot switch itself on. Fetch the default branch, or name the tests. |
 | *(new in 0.29.0)* `HARNESS_CODE_PATHS`, `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` not one literal, double-quoted line | 2 | The hook reads them with `sed`; a value that evaluates to something else would be read two ways. In the default branch's `config.sh`, `--full` still runs, to verify the fix. |
 | *(new in 0.29.0)* A file marked `assume-unchanged`, or `skip-worktree` with the file present | 2 | The tree would name the indexed blob while the tests read the working copy. The paths are named, with `git update-index --no-assume-unchanged` / `--no-skip-worktree`. A sparse checkout's absent files are not refused. Event `reason=identity`. |
@@ -436,13 +436,16 @@ commit being prepared, so an unrelated dirty tree does not block a documentation
 commit - and the whole change when nothing is staged: *(new in 0.29.0)* the change
 set from the authority commit to the tree being verified, committed work
 included, which is the set `--changed` reads. A branch that already committed code
-stages its documentation before `--docs-only`, or verifies with targets.
+stages its documentation before `--docs-only`, or verifies with targets - except
+under mode B, where `--docs-only` always judges the whole change, as `land` does
+(0.31.1).
 
 *(New in 0.29.0)* A selection that cannot be trusted is not refused: it **falls
 back to the full suite**, printed (`harness: the selection falls back to the full
 suite: FULL <reason>`) and recorded as `mode=full` with that reason - a full
 trigger path, `git_error`, `trust_error`, `selector_failed`, `selector_empty`,
-`selector_invalid`, `selector_missing`, `merge_undetermined`, or the selector's own
+`selector_invalid`, `selector_missing`, `merge_undetermined`, under mode B
+`docs_undeclared` and `docs_unreadable` (0.31.1), or the selector's own
 `FULL <reason>`.
 
 A **trust error** - the default branch's `config.sh` could not be evaluated in

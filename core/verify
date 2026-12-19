@@ -23,6 +23,7 @@ harness: name the tests that touch this task.
   scripts/harness/verify --changed         # the selection config.sh's harness_select computes
   scripts/harness/verify --full            # only for cross-cutting changes
   scripts/harness/verify --docs-only       # the change touches nothing that needs tests
+                                           # (under land's local evidence: only declared docs)
   scripts/harness/verify --reuse           # only inert paths changed since the last verification
   scripts/harness/verify --floor           # only report what may lower the bar
   scripts/harness/verify --files           # only print the change set a selector reads
@@ -837,6 +838,14 @@ VERIFY_DOCS_LIST=""
 if [ "$VERIFY_TRUST" = authority ] && [ "$(trusted landverify)" = local ]; then
   VERIFY_MODE_B=yes
   VERIFY_DOCS_LIST=$(flat "$(trusted docs)")
+elif [ "$VERIFY_TRUST" = error ]; then
+  # The authority's config.sh could not be evaluated, so whether land takes local
+  # evidence is not known. Unless every line that names HARNESS_LAND_VERIFY there
+  # is a comment or sets it to nothing or ci, it may: mode B is unknown, and with
+  # no list to read, nothing is documentation by its word.
+  vb_other=$(printf '%s\n' "$VERIFY_AUTH_CONF" | grep 'HARNESS_LAND_VERIFY' | grep -Ev '^[[:space:]]*#' \
+    | grep -Ev "^[[:space:]]*(export[[:space:]]+)?HARNESS_LAND_VERIFY=(\"\"|''|ci|\"ci\"|'ci')?[[:space:]]*(#.*)?\$") || :
+  [ -z "$vb_other" ] || VERIFY_MODE_B=unknown
 fi
 
 # What no list can call documentation: the files that tell an agent what to do or
@@ -1455,9 +1464,20 @@ if [ "$1" = "--docs-only" ]; then
     printf 'The harness, the hook, config.sh, HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
     exit 2
   fi
-  # Under mode B the same commit must be documentation by the authority's word.
+  # Under mode B the change must be documentation by the authority's word - the
+  # whole change, from the authority to this tree, which is what land judges: what
+  # is staged alone would let a commit through that land then refuses.
+  if [ "$VERIFY_MODE_B" = unknown ]; then
+    echo "harness: --docs-only refused." >&2
+    echo "  The default branch's config.sh could not be evaluated (a trust error), and it may set" >&2
+    echo "  HARNESS_LAND_VERIFY=local: under land's local evidence nothing is documentation unless that" >&2
+    echo "  config.sh declares it. Verify it with the full suite: scripts/harness/verify --full" >&2
+    exit 2
+  fi
   if [ "$VERIFY_MODE_B" = yes ]; then
-    VT_UNDECLARED=$(printf '%s\n' "$VT_CHANGED" | docs_undeclared) \
+    VT_WHOLE=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") \
+      || { echo "harness: --docs-only - git could not list the change" >&2; exit 2; }
+    VT_UNDECLARED=$(printf '%s\n%s\n' "$VT_WHOLE" "$VT_CHANGED" | awk '$0 != "" && !seen[$0]++' | docs_undeclared) \
       || { echo "harness: --docs-only - a HARNESS_DOCS_ONLY_PATHS or policy pattern cannot be read" >&2; exit 2; }
     if [ -n "$VT_UNDECLARED" ] || [ -z "$VERIFY_DOCS_LIST" ]; then
       echo "harness: --docs-only refused." >&2
@@ -1515,7 +1535,7 @@ elif [ "$1" = "--changed" ] || [ "$1" = "--explain" ] || { [ "$VERIFY_ENABLED" !
   # the authority's HARNESS_DOCS_ONLY_PATHS - everything, when it declares none -
   # runs the full suite, a trigger like any other, so --explain, --changed and land
   # all say the same thing and the way out is one every reading accepts.
-  if [ "$VERIFY_NEEDS" = none ] && [ "$VERIFY_MODE_B" = yes ]; then
+  if [ "$VERIFY_NEEDS" = none ] && [ "$VERIFY_MODE_B" != no ]; then
     vt_docs_in=""
     [ "$VERIFY_CS_STATE" = empty ] || vt_docs_in=$vt_names
     if ! VERIFY_DOCS_OUT=$(printf '%s\n' "$vt_docs_in" | docs_undeclared); then

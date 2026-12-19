@@ -83,7 +83,9 @@ code, or the harness, the hook, `config.sh` and what `HARNESS_FULL_PATHS` and
 tests. It judges the *staged* change when something is staged - so a documentation
 commit is still possible in a tree that carries unrelated work in progress - and the
 pre-commit hook refuses code committed against a docs-only stamp, so the narrower
-scope is not a way in.
+scope is not a way in. When `land` takes local evidence (`HARNESS_LAND_VERIFY=local`)
+it also refuses any path of the whole change, staged or not, that the default
+branch's `HARNESS_DOCS_ONLY_PATHS` does not declare - with no list, every one.
 
 `--changed` and `--reuse` are switched on only by the default branch's `config.sh`,
 never by the change being verified. Where it defines `harness_select`,
