@@ -71,12 +71,23 @@
 #   HARNESS_LAND_METHOD   merge (the default), squash or rebase. The companion takes
 #                         it too when its repository allows it, and otherwise the
 #                         first of squash, rebase and merge that it does.
-#   HARNESS_LAND_REQUIRED_CHECKS  comma-separated names of the checks that must
-#                         have run and passed (or been skipped) on the head before
-#                         land merges under mode A - the ones that verify code.
-#                         Green is otherwise any set of checks that ends green, and
-#                         a workflow disabled on the server leaves the others green
-#                         over code nothing built. Unset: whatever checks appear.
+#   HARNESS_LAND_REQUIRED_CHECKS  the checks that must have run and passed on the
+#                         head before land merges under mode A - the ones that
+#                         verify code. Green is otherwise any set of checks that
+#                         ends green, and a workflow disabled on the server leaves
+#                         the others green over code nothing built. One per line,
+#                         or separated by commas outside parentheses, so a matrix
+#                         job, "test (ubuntu-latest, 20)", is one name. "<workflow>
+#                         / <job>" also asks that an Actions workflow of that name
+#                         ran it: a commit status has none. Partial - a workflow
+#                         is a name, and a branch can add one that takes it.
+#                         Skipped or neutral is not passed (0.31.1). Unset:
+#                         whatever checks appear.
+#   HARNESS_LAND_SKIPPABLE_CHECKS  the entries of HARNESS_LAND_REQUIRED_CHECKS, written
+#                         the same way, that may end skipped instead - a job its
+#                         own condition turns off. It must still have run to that
+#                         end: a check that never appeared is not a skip. Neutral
+#                         is never a pass.
 #   HARNESS_LAND_VERIFY   local, or unset (ci): mode B. land waits for no CI -
 #                         HARNESS_LAND_NO_CI no longer matters - and merges only
 #                         from a clean checkout at the head, on a stamp there whose
@@ -241,6 +252,7 @@ HARNESS_LAND_REVIEW=""
 HARNESS_LAND_METHOD=merge
 HARNESS_LAND_VERIFY=""
 HARNESS_LAND_REQUIRED_CHECKS=""
+HARNESS_LAND_SKIPPABLE_CHECKS=""
 # Emptied first, these too: a value in the environment is not the default branch's.
 HARNESS_REVIEW_TIERS=""
 HARNESS_REVIEW_DEEP_PATHS=""
@@ -959,6 +971,52 @@ needs_ci() {
   fail "HARNESS_LAND_NO_CI holds a pattern that cannot be read - nothing merged"
 }
 
+# The entries of a check list, one per line: the list's lines, each split at the
+# commas outside parentheses - so a matrix job, "test (ubuntu-latest, 20)", stays
+# one name, and a list written before 0.31.1, "lint, test", reads as it did.
+# Trimmed; empty entries dropped.
+check_entries() {
+  printf '%s\n' "$1" | awk '{
+    d = 0; cur = ""
+    for (i = 1; i <= length($0); i++) {
+      ch = substr($0, i, 1)
+      if (ch == "(") d++
+      else if (ch == ")" && d > 0) d--
+      if (ch == "," && d == 0) { print cur; cur = "" } else cur = cur ch
+    }
+    print cur
+  }' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || :
+}
+
+# Why the required check $1 is not satisfied by the checks in $RQ_ROWS (bucket,
+# state, workflow and name, tab-separated), or nothing when it is: a check of
+# that name - and of that workflow, for "<workflow> / <job>" - that passed, or
+# that ended SKIPPED when the entry is in $RQ_SKIPPABLE. gh files a neutral
+# conclusion in the same bucket as a skip; its state tells them apart.
+required_check() {
+  rq_wf=""; rq_name=$1
+  case $1 in *" / "*) rq_wf=${1%% / *}; rq_name=${1#* / } ;; esac
+  rq_skip=""
+  if printf '%s\n' "$RQ_SKIPPABLE" | grep -qxF -e "$1"; then rq_skip=yes; fi
+  printf '%s\n' "$RQ_ROWS" | RQ_NAME=$rq_name RQ_WF=$rq_wf RQ_BOUND=${rq_wf:+yes} RQ_SKIP=$rq_skip \
+    awk -F '\t' '
+    $4 == ENVIRON["RQ_NAME"] {
+      if (ENVIRON["RQ_BOUND"] == "yes" && $3 != ENVIRON["RQ_WF"]) { elsewhere = 1; next }
+      if ($1 == "pass") passed = 1
+      else if ($2 == "SKIPPED") skipped = 1
+      else if ($2 == "NEUTRAL") neutral = 1
+      else ended = $1 " " $2
+    }
+    END {
+      if (passed || (skipped && ENVIRON["RQ_SKIP"] == "yes")) exit
+      if (skipped) print "skipped, and not in HARNESS_LAND_SKIPPABLE_CHECKS"
+      else if (neutral) print "neutral, which is not a pass"
+      else if (ended != "") print "ended " ended
+      else if (elsewhere) print "not run by the workflow " ENVIRON["RQ_WF"]
+      else print "not run"
+    }'
+}
+
 wait_for_ci() {
   if needs_ci; then
     say "waiting for CI on $REPO#$PR at ${HEAD%"${HEAD#???????}"}"
@@ -1019,25 +1077,26 @@ wait_for_ci() {
     [ -n "$green" ] || fail "checks on $REPO#$PR kept appearing - nothing merged"
     # Green is only as good as the checks that ran: a workflow switched off on the
     # server leaves the rest - a planning check, a review status - green over code
-    # nothing built. The checks named here must be among those that passed.
+    # nothing built. The checks named here must have passed. Skipped is not passed -
+    # a job whose condition misfired ran nothing - unless the default branch says
+    # that check may be (0.31.1); neutral never is.
     if [ -n "$HARNESS_LAND_REQUIRED_CHECKS" ]; then
       set +e
-      ran=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq '.[] | select(.bucket == "pass" or .bucket == "skipping") | .name'); rc=$?
+      RQ_ROWS=$(gh pr checks "$PR" -R "$REPO" --json name,bucket,state,workflow --jq '.[] | [.bucket, .state, .workflow, .name] | @tsv'); rc=$?
       set -e
       [ $rc -eq 0 ] || fail "could not read the checks of $REPO#$PR - nothing merged"
+      RQ_SKIPPABLE=$(check_entries "$HARNESS_LAND_SKIPPABLE_CHECKS")
+      rq_list=$(check_entries "$HARNESS_LAND_REQUIRED_CHECKS")
       missing=""
-      old_ifs=$IFS; IFS=,
-      set -f
-      for c in $HARNESS_LAND_REQUIRED_CHECKS; do
-        IFS=$old_ifs
-        c=$(printf '%s' "$c" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        [ -z "$c" ] || printf '%s\n' "$ran" | grep -qxF -e "$c" || missing="$missing, $c"
-        IFS=,
-      done
-      set +f
-      IFS=$old_ifs
+      while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        why=$(required_check "$c")
+        [ -z "$why" ] || missing="$missing; $c - $why"
+      done <<RQ_EOF
+$rq_list
+RQ_EOF
       [ -z "$missing" ] \
-        || fail "the checks on $REPO#$PR are green, but the required ${missing#, } did not pass - a workflow switched off or skipped? nothing merged"
+        || fail "the checks on $REPO#$PR are green, but required checks did not pass: ${missing#; }. A workflow switched off or skipped? nothing merged"
     fi
   else
     say "$REPO#$PR touches only paths CI does not run on - no checks to wait for"

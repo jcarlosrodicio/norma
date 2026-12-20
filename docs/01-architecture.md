@@ -1315,7 +1315,8 @@ The decisions inside it:
   pull request. So once both are green, `land` reads the checks themselves -
   `gh pr checks <pr> -R <repo> --json name,bucket` - and refuses, naming them, on
   any bucket that is neither `pass` nor `skipping`. **`skipping` counts as
-  passing**: GitHub itself treats a skipped required check as satisfied, so a
+  passing** for a check `HARNESS_LAND_REQUIRED_CHECKS` does not name (below):
+  GitHub itself treats a skipped required check as satisfied, so a
   workflow that skips a job by design is not a red one. `neutral` falls in that
   same bucket - `gh` files a check with a `neutral` conclusion under `skipping` -
   so it counts as green, as it does for GitHub itself. `fail` and `cancel` stop
@@ -1330,12 +1331,33 @@ The decisions inside it:
   others - a planning check, the `norma/review` status - and they end green over
   code nothing built. That is how two pull requests that each verified alone, on
   the same base, broke a consumer's default branch together: neither was behind
-  (no strict rule), and nothing compiled the pair. `HARNESS_LAND_REQUIRED_CHECKS`,
-  comma-separated check names on the default branch's `config.sh`, makes each of
-  them a condition: once the rest is green, every named check must be among those
-  in `pass` or `skipping`, or `land` refuses naming the ones missing. Unset, green
-  is what it was. `norma doctor` warns while a repository waits for CI with the
-  list unset; one with no CI lands on local evidence (mode B) instead.
+  (no strict rule), and nothing compiled the pair. `HARNESS_LAND_REQUIRED_CHECKS`
+  on the default branch's `config.sh` makes each check it names a condition: once
+  the rest is green, every named check must have **passed**, or `land` refuses
+  naming each one and why. Unset, green is what it was. `norma doctor` warns while
+  a repository waits for CI with the list unset; one with no CI lands on local
+  evidence (mode B) instead.
+  - **Skipped is not passed** (0.31.1). A required job its own condition turned
+    off - a path filter that misjudged, a `needs` whose parent was cancelled, a
+    branch that edits the workflow - built nothing, so green over it is the same
+    hole the list closes. Until 0.31.1 a required check in `skipping` was
+    satisfied. `HARNESS_LAND_SKIPPABLE_CHECKS` names the required checks that may
+    end skipped instead, by the default branch's word; a check listed there must
+    still have run to that end, because one that never appeared is not a skip.
+  - **Neutral is never a pass.** `gh` files a `neutral` conclusion in the same
+    bucket as a skip, and its `state` tells them apart: a required check is read
+    from both, so a skip and a neutral are refused and named for what they are.
+    A check that ends neutral by design is conditional, not required.
+  - **Entries.** One per line, or separated by commas outside parentheses: a
+    matrix job, `test (ubuntu-latest, 20)`, is one name, and a list written for
+    0.31.0, `lint, test`, reads as it did.
+  - **`<workflow> / <job>` binds a check to the Actions workflow that ran it.**
+    A commit status has no workflow, so one posted with the job's name - as any
+    token can post `norma/review` - does not stand in for it, and two workflows
+    with a job of the same name are told apart. **It is partial**: a workflow is
+    a name, not a path or a hash, and a pull request that adds a workflow of that
+    name satisfies it. It does not replace keeping `.github/workflows/` the
+    owner's. Without it, a check is matched by name alone.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
