@@ -216,7 +216,9 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   as the hook reads it, so a single-quoted list warns too;
 - a **warning** under `HARNESS_LAND_VERIFY=local` with no
   `HARNESS_DOCS_ONLY_PATHS` (0.31.1): mode B then lands no change without tests,
-  documentation included, so every pull request needs the full suite. Read as
+  documentation included: every pull request that touches no code needs the full
+  suite, and with the built-in map so does one with code beside any path that is
+  not code *(0.31.2)* - only a change of code alone keeps its selection. Read as
   written, in single or double quotes;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag

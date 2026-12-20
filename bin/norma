@@ -546,7 +546,7 @@ cmd_doctor() {
     fi
     if grep -Eq "^HARNESS_LAND_VERIFY=[\"']?local[\"']?([[:space:]]|#|\$)" scripts/harness/config.sh \
       && ! grep -Eq "^HARNESS_DOCS_ONLY_PATHS=[\"']?[[:space:]]*[^\"'[:space:]]" scripts/harness/config.sh; then
-      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/** README.md, say), or every pull request needs the full suite"
+      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request that touches more than code needs the full suite"
     fi
   else
     bad "scripts/harness/config.sh missing" "run 'norma install'"
