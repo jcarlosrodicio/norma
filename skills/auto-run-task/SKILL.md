@@ -371,6 +371,12 @@ Then:
        under `owner` above, with its reason and `land --owner <pr> ...` ready to
        paste. Never pass `--owner`, and never touch the comment that held it.
 
+     **Exit 3 is the exception: `land` merged.** The tree that landed on the
+     base is not the one verified, or could not be checked - its first line is
+     `land: LANDED UNVERIFIED:`. Never run `land` again and never fix it on this
+     branch: the base itself needs verifying. Stop, and report it to the human at
+     once with `land`'s lines - in the report and in the autonomy log.
+
      When either of the first two runs out, stop at the open pull request: that is escalation
      reason 6, reported as such with the output, in the report and in the
      autonomy log. If the human said, in this conversation, to leave this run's
