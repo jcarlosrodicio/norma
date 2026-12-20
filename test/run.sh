@@ -2118,6 +2118,26 @@ commit -m "docs and a new map"
 assert_eq "H-1: a map added after a partial docs-only run is refused too" "$RC" 1
 assert_has "H-1: naming it" "$OUT" "    impact.map"
 done_repo
+# The map's path as git names it, and no other spelling: git finds
+# maps/area.map for ./maps/area.map too, while the hook and the code paths match
+# names as git lists them - so such a map selected while a change to it went
+# through as documentation. Now it enables nothing, and the gate asks for the
+# whole suite (0.31.2, H-1). The other spellings git never resolved; they stay
+# held here all the same.
+for HDOT in ./maps/area.map maps//area.map maps/./area.map maps/../maps/area.map; do
+  new_repo; with_gate
+  printf '.harness/\n' > .gitignore
+  mkdir -p src maps spec && echo 'one' > src/a.ts && echo t > spec/pay.test.ts
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > maps/area.map
+  set_list HARNESS_IMPACT_MAP "$HDOT"
+  git add . && git commit -qm harness
+  git switch -qc feature
+  echo two >> src/a.ts
+  gate --explain
+  assert_no "H-1: HARNESS_IMPACT_MAP=$HDOT enables no map" "$OUT" "the impact map"
+  assert_has "H-1: HARNESS_IMPACT_MAP=$HDOT - the whole suite is required" "$OUT" "no selector enabled"
+  done_repo
+done
 # The hook reads the map's path from its literal line: the default branch's
 # config.sh that sets it any other way is one the gate refuses short of --full.
 for HFORM in "HARNESS_IMPACT_MAP=maps/area.map" "HARNESS_IMPACT_MAP='maps/area.map'" 'export HARNESS_IMPACT_MAP="maps/area.map"'; do
