@@ -4921,6 +4921,14 @@ assert_eq "a run still verifies" "$RC" 0
 assert_has "with a one-line notice" "$OUT" "run 'norma doctor' for the full diagnosis"
 set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
 assert_eq "the notice with stderr closed leaves the exit code alone" "$RC" 0
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify --bogus 2>&-); RC=$?; set -e
+assert_eq "a usage error with stderr closed still exits 2" "$RC" 2
+set +e; ERR=$(${VSH:-sh} scripts/harness/verify --bogus 2>&1 >/dev/null); set -e
+assert_has "and with stderr open the usage is still on it" "$ERR" "harness: name the tests that touch this task."
+rm -f .harness/stamp
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
+assert_eq "a run with stderr closed still passes" "$RC" 0
+assert_has "and still records its stamp" "$(cat .harness/stamp 2>/dev/null)" "mode=selected"
 OTHER=$(mktemp -d)
 mkdir -p "$OTHER/.githooks" && cp .githooks/pre-commit "$OTHER/.githooks/pre-commit"
 git config core.hooksPath "$OTHER/.githooks"
