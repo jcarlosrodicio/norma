@@ -6545,13 +6545,33 @@ landing 7
 assert_eq "a list with one check per line is read line by line" "$RC" 1
 assert_has "naming the missing line" "$OUT" "required checks did not pass: verify (linux) - not run."
 cp "$R/config.keep" scripts/harness/config.sh
-# "<workflow> / <job>": a commit status of that name has no workflow, so it does
-# not stand in for the job.
-echo 'HARNESS_LAND_REQUIRED_CHECKS="CI / verify"' >> scripts/harness/config.sh
+# A real Actions check carries its workflow; an entry that names no workflow
+# matches it by name alone - a reusable workflow's "build / test" included, as a
+# 0.31.0 list wrote it.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="build / test, ci"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"build / test","bucket":"pass","state":"SUCCESS","workflow":"CI"},{"name":"ci","bucket":"pass","state":"SUCCESS","workflow":"CI"}]'
+landing 7
+assert_eq "an unbound entry is satisfied by an Actions job of its name, slash and all" "$RC" 0
+cp "$R/config.keep" scripts/harness/config.sh
+# A skippable entry is matched whole: "verify (linux)" does not make "verify" one.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="verify, verify (linux)"' >> scripts/harness/config.sh
+echo 'HARNESS_LAND_SKIPPABLE_CHECKS="verify (linux)"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"verify","bucket":"skipping","state":"SKIPPED","workflow":"CI"},{"name":"verify (linux)","bucket":"skipping","state":"SKIPPED","workflow":"CI"}]'
+landing 7
+assert_eq "a skippable entry does not make another that it contains skippable" "$RC" 1
+assert_has "naming the one that is not" "$OUT" "required checks did not pass: verify - skipped, and not in HARNESS_LAND_SKIPPABLE_CHECKS."
+cp "$R/config.keep" scripts/harness/config.sh
+# "<workflow> :: <job>": a commit status of that name has no workflow, so it does
+# not stand in for the job, and neither does a job of another workflow.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="CI :: verify"' >> scripts/harness/config.sh
 export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":""}]'
 landing 7
 assert_eq "a check bound to its workflow is not satisfied by a status of its name" "$RC" 1
-assert_has "saying which workflow did not run it" "$OUT" "CI / verify - not run by the workflow CI"
+assert_has "saying which workflow did not run it" "$OUT" "CI :: verify - not run by the workflow CI"
+export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":"Other"}]'
+landing 7
+assert_eq "nor by a job of its name in another workflow" "$RC" 1
+assert_has "saying so" "$OUT" "CI :: verify - not run by the workflow CI"
 export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":"CI"}]'
 landing 7
 assert_eq "and is by the job of that workflow" "$RC" 0

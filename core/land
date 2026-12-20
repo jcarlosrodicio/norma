@@ -77,8 +77,9 @@
 #                         ends green, and a workflow disabled on the server leaves
 #                         the others green over code nothing built. One per line,
 #                         or separated by commas outside parentheses, so a matrix
-#                         job, "test (ubuntu-latest, 20)", is one name. "<workflow>
-#                         / <job>" also asks that an Actions workflow of that name
+#                         job, "test (ubuntu-latest, 20)", is one name, and so is
+#                         a reusable workflow's "build / test". "<workflow> ::
+#                         <job>" also asks that an Actions workflow of that name
 #                         ran it: a commit status has none. Partial - a workflow
 #                         is a name, and a branch can add one that takes it.
 #                         Skipped or neutral is not passed (0.31.1). Unset:
@@ -990,12 +991,14 @@ check_entries() {
 
 # Why the required check $1 is not satisfied by the checks in $RQ_ROWS (bucket,
 # state, workflow and name, tab-separated), or nothing when it is: a check of
-# that name - and of that workflow, for "<workflow> / <job>" - that passed, or
+# that name - and of that workflow, for "<workflow> :: <job>" - that passed, or
 # that ended SKIPPED when the entry is in $RQ_SKIPPABLE. gh files a neutral
 # conclusion in the same bucket as a skip; its state tells them apart.
 required_check() {
   rq_wf=""; rq_name=$1
-  case $1 in *" / "*) rq_wf=${1%% / *}; rq_name=${1#* / } ;; esac
+  # " :: ", not the " / " GitHub shows: a reusable workflow's job is named
+  # "<caller> / <called>", and a 0.31.0 entry naming one must read as it did.
+  case $1 in *" :: "*) rq_wf=${1%% :: *}; rq_name=${1#* :: } ;; esac
   rq_skip=""
   if printf '%s\n' "$RQ_SKIPPABLE" | grep -qxF -e "$1"; then rq_skip=yes; fi
   printf '%s\n' "$RQ_ROWS" | RQ_NAME=$rq_name RQ_WF=$rq_wf RQ_BOUND=${rq_wf:+yes} RQ_SKIP=$rq_skip \

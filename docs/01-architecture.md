@@ -1313,7 +1313,8 @@ The decisions inside it:
   pull request whose only job ran out of time left the watch and the re-check
   both exiting 0 with nothing that passed; that is issue #37, and it merged a
   pull request. So once both are green, `land` reads the checks themselves -
-  `gh pr checks <pr> -R <repo> --json name,bucket` - and refuses, naming them, on
+  `gh pr checks <pr> -R <repo> --json name,bucket`, and `state` and `workflow`
+  too for the required checks below - and refuses, naming them, on
   any bucket that is neither `pass` nor `skipping`. **`skipping` counts as
   passing** for a check `HARNESS_LAND_REQUIRED_CHECKS` does not name (below):
   GitHub itself treats a skipped required check as satisfied, so a
@@ -1344,20 +1345,25 @@ The decisions inside it:
     satisfied. `HARNESS_LAND_SKIPPABLE_CHECKS` names the required checks that may
     end skipped instead, by the default branch's word; a check listed there must
     still have run to that end, because one that never appeared is not a skip.
+    An entry there that is not required has no effect.
   - **Neutral is never a pass.** `gh` files a `neutral` conclusion in the same
     bucket as a skip, and its `state` tells them apart: a required check is read
     from both, so a skip and a neutral are refused and named for what they are.
     A check that ends neutral by design is conditional, not required.
   - **Entries.** One per line, or separated by commas outside parentheses: a
     matrix job, `test (ubuntu-latest, 20)`, is one name, and a list written for
-    0.31.0, `lint, test`, reads as it did.
-  - **`<workflow> / <job>` binds a check to the Actions workflow that ran it.**
+    0.31.0, `lint, test`, reads as it did. Names are matched exactly: a reusable
+    workflow's job, `build / test`, is one name too.
+  - **`<workflow> :: <job>` binds a check to the Actions workflow that ran it.**
+    Not the `/` GitHub shows between them: that is already in the names of a
+    reusable workflow's jobs.
     A commit status has no workflow, so one posted with the job's name - as any
     token can post `norma/review` - does not stand in for it, and two workflows
     with a job of the same name are told apart. **It is partial**: a workflow is
     a name, not a path or a hash, and a pull request that adds a workflow of that
     name satisfies it. It does not replace keeping `.github/workflows/` the
-    owner's. Without it, a check is matched by name alone.
+    owner's. Without it, a check is matched by name alone. The split is at the
+    first ` :: `, so a workflow whose own name holds one cannot be bound.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
