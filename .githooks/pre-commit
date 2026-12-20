@@ -38,13 +38,15 @@ code_pattern() {
   printf '%s\n' "$@" | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -
 }
 
-# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A list of path patterns as one extended regular expression: * is any run of
+# characters but /, ? one character but /, ** crosses /, anything else is itself -
+# but [ and ], which make the pattern one that cannot be read (0.31.2, A5).
 # A copy of `land`'s and the gate's, byte for byte; the suite holds them to it.
 path_regex() {
   set -f
-  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+  printf '%s\n' $1 | LC_ALL=C sed -e 's/[][]/[[:brackets-are-not-supported:]]/g' -e 's/[.+(){}|^$\]/\\&/g' \
     -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
-    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | LC_ALL=C paste -sd'|' -
   set +f
 }
 

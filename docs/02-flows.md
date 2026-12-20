@@ -218,6 +218,17 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   `HARNESS_DOCS_ONLY_PATHS` (0.31.1): mode B then lands no change without tests,
   documentation included, so every pull request needs the full suite. Read as
   written, in single or double quotes;
+- a **problem** for a `[` or `]` in a path pattern (0.31.2, A5) - in
+  `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`, `HARNESS_DOCS_ONLY_PATHS`,
+  `HARNESS_REUSE_INERT_PATHS`, `HARNESS_LAND_OWNER_PATHS`,
+  `HARNESS_REVIEW_DEEP_PATHS`, `HARNESS_REVIEW_QUICK_PATHS` or
+  `HARNESS_LAND_NO_CI`: such a pattern cannot be read, so what its list governs
+  fails closed on every run. It names the list and the pattern, and the way out:
+  a `?` or `*` in a list that asks for more (full, select, owner, deep), each
+  name written out in one that lets a path through with less (docs, inert,
+  quick, `HARNESS_LAND_NO_CI`), where a `?` would let more through. The
+  assignment is read as written - indented, after `export`, over several
+  quoted lines, a comment after it;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`
