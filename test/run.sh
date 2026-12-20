@@ -2064,6 +2064,79 @@ assert_has "although the content is the verified tree" "$OUT" "vouches for no te
 assert_has "naming the code" "$OUT" "src/a.ts"
 done_repo
 
+# The impact map is code to the gate (0.31.2, H-1): with part of a change staged,
+# --docs-only judges the staged paths alone, so a map added to the commit after
+# that run is the hook's to refuse - edited, deleted or renamed away, at the root
+# or where HARNESS_IMPACT_MAP puts it.
+hook_map_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs maps && echo 'one' > src/a.ts && echo '# d' > docs/a.md
+  HMAP=${1:-impact.map}
+  [ -z "${1:-}" ] || set_list HARNESS_IMPACT_MAP "$1"
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > "$HMAP"
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  git switch -qc feature
+  echo 'more' >> docs/a.md
+  git add docs/a.md
+}
+for HCASE in edit delete rename custom; do
+  case $HCASE in
+    custom) hook_map_repo maps/area.map ;;
+    *) hook_map_repo ;;
+  esac
+  case $HCASE in
+    edit|custom) printf 'path src/** NONE\n' > "$HMAP" ;;
+    delete) rm "$HMAP" ;;
+    rename) mv "$HMAP" maps/old.map ;;
+  esac
+  gate --docs-only
+  assert_eq "H-1 $HCASE: --docs-only passes on the staged documentation" "$RC" 0
+  git add -A
+  commit -m "docs and the map"
+  assert_eq "H-1 $HCASE: the map added after a partial docs-only run is refused" "$RC" 1
+  assert_has "H-1 $HCASE: as code" "$OUT" "vouches for no test"
+  assert_has "H-1 $HCASE: naming the map" "$OUT" "    $HMAP"
+  done_repo
+done
+hook_map_repo
+gate --docs-only
+commit -m "the documentation alone"
+assert_eq "H-1: the documentation alone still commits against the docs-only stamp" "$RC" 0
+done_repo
+# The conservative reading, on purpose: a map the change adds - one the gate does
+# not enable yet - is refused too, as the hook cannot tell the two apart.
+hook_map_repo
+git rm -q --cached impact.map && git -c core.hooksPath=/dev/null commit -qm "no map yet"
+git add docs/a.md
+gate --docs-only
+git add impact.map
+commit -m "docs and a new map"
+assert_eq "H-1: a map added after a partial docs-only run is refused too" "$RC" 1
+assert_has "H-1: naming it" "$OUT" "    impact.map"
+done_repo
+# The hook reads the map's path from its literal line: the default branch's
+# config.sh that sets it any other way is one the gate refuses short of --full.
+for HFORM in "HARNESS_IMPACT_MAP=maps/area.map" "HARNESS_IMPACT_MAP='maps/area.map'" 'export HARNESS_IMPACT_MAP="maps/area.map"'; do
+  new_repo; with_gate
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs maps && echo 'one' > src/a.ts && echo '# d' > docs/a.md
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > maps/area.map
+  printf '%s\n' "$HFORM" >> scripts/harness/config.sh
+  git add . && git commit -qm harness
+  git switch -qc feature
+  echo more >> docs/a.md
+  gate --docs-only
+  assert_eq "H-1: $HFORM on the default branch refuses --docs-only" "$RC" 2
+  assert_has "H-1: $HFORM - saying why" "$OUT" "HARNESS_IMPACT_MAP to something"
+  gate --full
+  assert_eq "H-1: $HFORM - and --full still runs" "$RC" 0
+  done_repo
+done
+
 hook_repo
 echo '# d' > docs/note.md
 gate --docs-only

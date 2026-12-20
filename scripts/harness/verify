@@ -778,6 +778,14 @@ if [ "$VERIFY_TRUST" = authority ]; then
       VERIFY_AUTH_NONLITERAL="$VERIFY_AUTH_NONLITERAL $vt_name"
     fi
   done
+  # The map's path too, where a map can be enabled (0.31.2, H-1): the hook counts
+  # the map as code from the literal line alone - impact.map when there is none.
+  if [ "$(trusted selector)" = no ]; then
+    vt_lmap=$(printf '%s\n' "$VERIFY_AUTH_CONF" | literal HARNESS_IMPACT_MAP)
+    printf '%s\n' "$VERIFY_AUTH_CONF" | grep -q '^HARNESS_IMPACT_MAP=' || vt_lmap=impact.map
+    [ "$(flat "$vt_lmap")" = "$(flat "$(trusted map)")" ] \
+      || VERIFY_AUTH_NONLITERAL="$VERIFY_AUTH_NONLITERAL HARNESS_IMPACT_MAP"
+  fi
 fi
 
 # The lists, combined in the conservative direction: the authority's literal
