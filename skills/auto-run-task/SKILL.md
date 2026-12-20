@@ -360,7 +360,12 @@ Then:
      running hands its outcome to nobody: the red check or the conflict below is
      never handled, and the pull request sits open with nothing said.
      This repository's line governs the companion too, so
-     pass one only if this run opened it. When `land` stops, nothing was merged:
+     pass one only if this run opened it. When `land` stops with 1, nothing was
+     merged - unless its message says what is:
+     `already merged`, `is merged at`, `could not tell whether`, `merged, but`.
+     That is no failure to fix: never push to that branch again; report the
+     message to the human, in the report and in the autonomy log, and stop.
+     Otherwise:
      - a red check goes back to step 3 and **spends that job's attempts there** -
        a job that already used its two fixes gets no third through `land`; a
        flake re-run is still free;
@@ -376,6 +381,14 @@ Then:
      `land: LANDED UNVERIFIED:`. Never run `land` again and never fix it on this
      branch: the base itself needs verifying. Stop, and report it to the human at
      once with `land`'s lines - in the report and in the autonomy log.
+
+     **Exit 4: `land` could not tell whether its merge landed** - its first line
+     is `land: MERGE OUTCOME UNKNOWN:`. Never run `land` again blind: read the
+     state once, with the `gh pr view` its message gives. `MERGED`, under mode B:
+     run `land` again once - it checks what merged and never merges twice - and its
+     exit is the outcome; under mode A a run again cannot accredit it, so the head
+     the message names tells whether it is this merge, and that is reported. `OPEN` or `CLOSED`: nothing merged, handled as an exit 1. Either
+     way, report it with `land`'s lines - in the report and in the autonomy log.
 
      When either of the first two runs out, stop at the open pull request: that is escalation
      reason 6, reported as such with the output, in the report and in the
