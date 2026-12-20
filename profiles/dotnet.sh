@@ -32,7 +32,7 @@ HARNESS_CODE_PATHS="src tests"
 # configuration: a change here runs the full suite, and --docs-only refuses it.
 # A start for this stack, not a complete list: add whatever else your tests read
 # outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
-HARNESS_FULL_PATHS="*.sln *.slnx **/*.csproj **/*.fsproj **/Directory.Build.props **/Directory.Build.targets Directory.Packages.props global.json NuGet.config nuget.config **/packages.lock.json .config/dotnet-tools.json"
+HARNESS_FULL_PATHS="**/*.sln **/*.slnx **/*.slnf **/*.csproj **/*.fsproj **/Directory.Build.props **/Directory.Build.targets Directory.Packages.props global.json NuGet.config **/packages.lock.json .config/dotnet-tools.json"
 
 # `dotnet test --filter` can exit 0 when the filter matches no test: a wrong target
 # passes silently. A harness_select here must answer targets that exist, and

@@ -536,7 +536,9 @@ cmd_doctor() {
     # HARNESS_FULL_PATHS makes a change to one run the full suite. A config.sh
     # written before 0.31.1 has the profile's list commented out, and upgrade never
     # touches it, so this says what to add.
-    if ! grep -Eq "^HARNESS_FULL_PATHS=[\"']?[[:space:]]*[^\"'[:space:]]" scripts/harness/config.sh; then
+    # Double-quoted, as the hook reads it: a single-quoted list the gate takes is one
+    # the hook does not, so it is no list here either.
+    if ! grep -Eq '^HARNESS_FULL_PATHS="[[:space:]]*[^"[:space:]]' scripts/harness/config.sh; then
       fp_prof=$(detect_profile)
       fp_line=""
       [ -z "$fp_prof" ] || fp_line=$(sed -n 's/^HARNESS_FULL_PATHS=\(".*"\)$/\1/p' "$HOME_DIR/profiles/$fp_prof.sh" 2>/dev/null | head -1)
