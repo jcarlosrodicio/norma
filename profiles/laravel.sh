@@ -29,8 +29,10 @@
 HARNESS_CODE_PATHS="app routes database config tests resources"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="composer.json composer.lock phpunit.xml phpunit.xml.dist"
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="composer.json composer.lock phpunit.xml phpunit.xml.dist .env.testing bootstrap/*.php"
 
 harness_gates() {
   echo "harness: static gates"

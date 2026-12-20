@@ -33,9 +33,11 @@
 HARNESS_CODE_PATHS="cmd internal pkg"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="**/go.mod **/go.sum go.work go.work.sum"
-#
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="**/go.mod **/go.sum go.work go.work.sum vendor/** .go-version"
+
 # `go test <package>` exits 0 for a package with no test files: a wrong target
 # passes silently. A harness_select here must answer targets that exist, and
 # `FULL unknown:<path>` for what it cannot map.

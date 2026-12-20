@@ -29,8 +29,10 @@
 HARNESS_CODE_PATHS="lib test"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="**/pubspec.yaml pubspec.lock analysis_options.yaml .fvmrc"
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="**/pubspec.yaml **/pubspec.lock **/pubspec_overrides.yaml analysis_options.yaml build.yaml l10n.yaml .fvmrc **/flutter_test_config.dart"
 
 harness_gates() {
   echo "harness: static gates"

@@ -1604,11 +1604,18 @@ filter and the report has to say what it actually selected; that Android's task 
 repository root has to be named as a file in `HARNESS_CODE_PATHS`, because a
 directory entry cannot reach it; that a Terraform plan against a real workspace needs
 credentials and therefore belongs in runtime verification rather than in a gate. Each also
-carries a commented `HARNESS_FULL_PATHS` suggestion for its stack - the lockfiles,
-manifests, toolchain pins and runner configuration a selection cannot see past -
-and, where its runner passes a target that matches no test (`cargo test`, `go
-test -run`, `dotnet test --filter`, `swift test --filter`, RSpec), says so,
-because under a selector that turns a wrong target into a silent pass. A profile
+sets `HARNESS_FULL_PATHS` for its stack - the lockfiles, manifests, toolchain pins
+and runner configuration a selection cannot see past. Until 0.31.1 that list was a
+commented suggestion, so a new project treated a dependency bump outside the code
+paths as documentation: `--docs-only`, the selector and a reuse across a moved base
+all let it through without tests. The list is a start, not a complete one: a
+fixture, a schema or a template a test reads outside `HARNESS_CODE_PATHS` is the
+project's to add. A project installed earlier keeps its `config.sh` as it is -
+`upgrade` never writes it - and `norma doctor` warns while the list is unset,
+quoting the detected profile's. Where its runner passes a target that matches no
+test (`cargo test`, `go test -run`, `dotnet test --filter`, `swift test
+--filter`, RSpec), a profile says so, because under a selector that turns a wrong
+target into a silent pass. A profile
 is a starting point, not a constraint: it lands as the project's own file and is
 never overwritten.
 

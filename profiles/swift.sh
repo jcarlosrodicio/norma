@@ -29,9 +29,11 @@
 HARNESS_CODE_PATHS="Sources Tests"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="Package.swift Package.resolved .swift-version"
-#
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="**/Package.swift Package.resolved .swift-version *.xcodeproj/** *.xcworkspace/**"
+
 # `swift test --filter` can exit 0 when the filter matches no test: a wrong target
 # passes silently. A harness_select here must answer targets that exist, and
 # `FULL unknown:<path>` for what it cannot map.
