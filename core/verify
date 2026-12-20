@@ -787,6 +787,14 @@ if [ "$VERIFY_TRUST" = authority ]; then
       VERIFY_AUTH_NONLITERAL="$VERIFY_AUTH_NONLITERAL $vt_name"
     fi
   done
+  # The map's path too, where a map can be enabled (0.31.2, H-1): the hook counts
+  # the map as code from the literal line alone - impact.map when there is none.
+  if [ "$(trusted selector)" = no ]; then
+    vt_lmap=$(printf '%s\n' "$VERIFY_AUTH_CONF" | literal HARNESS_IMPACT_MAP)
+    printf '%s\n' "$VERIFY_AUTH_CONF" | grep -q '^HARNESS_IMPACT_MAP=' || vt_lmap=impact.map
+    [ "$(flat "$vt_lmap")" = "$(flat "$(trusted map)")" ] \
+      || VERIFY_AUTH_NONLITERAL="$VERIFY_AUTH_NONLITERAL HARNESS_IMPACT_MAP"
+  fi
 fi
 
 # The lists, combined in the conservative direction: the authority's literal
@@ -816,8 +824,11 @@ esac
 VERIFY_MAP=""
 if [ "$VERIFY_TRUST" = authority ] && [ "$(trusted selector)" = no ]; then
   vt_map=$(trusted map)
+  # Not ./ in front: git finds maps/area.map for ./maps/area.map, but the code paths
+  # match names as git lists them, so the map would select while a change to it
+  # stayed documentation, to this gate and to the hook alike (0.31.2, H-1).
   case $vt_map in
-    ''|/*|*[!A-Za-z0-9._/-]*) ;;
+    ''|/*|./*|*[!A-Za-z0-9._/-]*) ;;
     *)
       if [ "$(git cat-file -t "$VERIFY_AUTH:$vt_map" 2>/dev/null)" = blob ]; then
         VERIFY_MAP=$vt_map
