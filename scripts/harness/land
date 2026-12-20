@@ -10,6 +10,14 @@
 #   scripts/harness/land --tier [<pr>]      prints the minimum review tier, and why -
 #                                           without <pr>, of this checkout's change
 #
+# Exit status (docs/02-flows.md has every case): 0 merged - or, run again, found its
+# own verified merge; 1 refused with nothing merged, or stopped saying what is merged
+# and that this run cannot accredit it - safe to run again; 2 a usage error or a
+# setting it does not take, before GitHub is asked anything; 3 merged with a tree
+# nobody verified, or one that could not be checked - never run it again; 4 asked
+# GitHub to merge and could not tell whether it did - read the pull request's state
+# before anything else, as the message says.
+#
 # Who may run it is the project's decision, recorded in docs/harness/mandatory-steps.md
 # step 9 as one line under `### Landing`: `Landing: owner` or `Landing: agent`.
 # --landing is how an agent reads it, so that nobody interprets prose at the moment
@@ -843,9 +851,284 @@ if ! gh pr checks --help 2>&1 | grep -q -- '--json'; then
   fail "land needs gh 2.50.0 or newer (gh pr checks --json) - nothing merged"
 fi
 
-[ "$(field "$PR" "$REPO" state)" = OPEN ] || fail "$REPO#$PR is not open - nothing merged"
+# The state of pull request $2#$1 - OPEN, MERGED or CLOSED - read until it is one of
+# them, as mergeable is; empty when it never is, or cannot be read at all.
+pr_state() {
+  for _ in 1 2 3 4 5 6; do
+    ps=$(field "$1" "$2" state 2>/dev/null || true)
+    case "$ps" in OPEN|MERGED|CLOSED) echo "$ps"; return 0 ;; esac
+    sleep 5
+  done
+  return 0
+}
+# The head commit of pull request $1 in $2, read until it is one, up to half a
+# minute; empty when it cannot be read - never taken for another head.
+head_oid() {
+  for _ in 1 2 3 4 5 6; do
+    ho=$(field "$1" "$2" headRefOid 2>/dev/null || true)
+    case "$ho" in *[!0-9a-f]*|'') ;; *) echo "$ho"; return 0 ;; esac
+    sleep 5
+  done
+  return 0
+}
+# The state only when two reads a little apart agree on it - a read right after a
+# write may not show it yet - and empty otherwise. After a merge gh answered with an
+# error, it is what tells a refusal from a merge: a timeout or a dropped connection
+# can come after GitHub made the merge.
+settled_state() {
+  ss1=$(pr_state "$1" "$2")
+  sleep 5
+  ss2=$(pr_state "$1" "$2")
+  if [ -n "$ss1" ] && [ "$ss1" = "$ss2" ]; then echo "$ss1"; fi
+  return 0
+}
+# The commit pull request $REPO#$PR landed as, or empty when it cannot be read.
+merge_commit() {
+  mc=$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q .mergeCommit.oid 2>/dev/null || true)
+  case "$mc" in ''|*[!0-9a-f]*) mc="" ;; esac
+  echo "$mc"
+}
+# The one value of $1= in the stamp's text, $le_text; fails when there is not exactly one.
+stamp_field() {
+  [ "$(printf '%s\n' "$le_text" | grep -c "^$1=")" = 1 ] || return 1
+  printf '%s\n' "$le_text" | sed -n "s/^$1=//p"
+}
+# What land says it accepted under mode B, and posts on the pull request before the
+# merge - read back by recover, so written in one place.
+accepted_line() { echo "accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"; }
+
+# On a run that merges nothing - the pull request already merged - the companion is
+# never merged: its state is said. Succeeds when it is merged; otherwise co_why says
+# what is left.
+co_after() {
+  co_why=""
+  case "$(settled_state "$CO_PR" "$CO_REPO")" in
+    MERGED) say "$CO_REPO#$CO_PR was already merged - this run merged nothing"; return 0 ;;
+    OPEN) co_why="$CO_REPO#$CO_PR was not merged - merge it by hand" ;;
+    CLOSED) co_why="$CO_REPO#$CO_PR was closed without merging - reopen it and merge it by hand" ;;
+    *) co_why="could not tell whether $CO_REPO#$CO_PR merged - check it, and merge it by hand if it did not" ;;
+  esac
+  return 1
+}
+
+# Mode B, after the merge: the merge is done, so this is no refusal and never exits
+# 1 (0.31.2, Dec-2). Exit 3: whatever retries a land that failed must not retry
+# this one - the base now holds a tree nobody verified, or one nobody could check.
+# The incident goes where the owner looks, the first channel that takes it: a
+# norma/landed status on the commit it landed as - failure for a tree that is not
+# the verified one, error for one that could not be checked -, a comment on the
+# pull request, and a file in the git common directory when neither can be posted.
+# Every line of it is on stderr whatever happens. $1: failure|error, $2: what
+# happened, $3: the commit it landed as, or empty. Also for a run again on a merged
+# pull request (recover), which may not have read the base or a stamp.
+landed_incident() {
+  li_state=$1
+  li_oid=$3
+  li_msg="$2 - verify ${le_ref:-the base branch} now, and do not land again until it is verified${CO_PR:+; $CO_REPO#$CO_PR $LI_CO}"
+  # A write to stderr that fails - closed, a pipe nobody reads - aborts nothing:
+  # under set -eu it would end land with another status and no channel tried.
+  say "LANDED UNVERIFIED: $li_msg" >&2 || :
+  notify "landed unverified: $2"
+  li_data="repository=$REPO
+pull_request=$PR
+head=$HEAD
+base=${le_ref:-unknown}
+landed_commit=${li_oid:-unknown}
+verified_tree=${le_tree:-unknown}
+landed_tree=${lt_tree:-unknown}
+state=$li_state
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+  printf '%s\n' "$li_data" | sed 's/^/  /' >&2 || :
+  li_where=""
+  if [ -n "$li_oid" ]; then
+    if [ "$li_state" = failure ]; then
+      li_desc="#$PR: landed tree ${lt_tree%"${lt_tree#???????}"} is not the verified ${le_tree%"${le_tree#???????}"}"
+    else
+      li_desc="#$PR: the landed tree could not be checked against the verified one"
+    fi
+    gh api -X POST "repos/$REPO/statuses/$li_oid" -f state="$li_state" -f context=norma/landed \
+      -f description="$li_desc" >/dev/null 2>&1 && li_where="the norma/landed status ($li_state) on $li_oid"
+  fi
+  if [ -z "$li_where" ]; then
+    gh pr comment "$PR" -R "$REPO" --body "land: LANDED UNVERIFIED: $li_msg
+$li_data" >/dev/null 2>&1 && li_where="a comment on $REPO#$PR"
+  fi
+  if [ -z "$li_where" ]; then
+    li_dir=$(git rev-parse --git-common-dir 2>/dev/null) && li_dir=$(cd "$li_dir" 2>/dev/null && pwd -P) || li_dir=""
+    if [ -n "$li_dir" ]; then
+      li_file="$li_dir/norma/land-incidents/$(printf '%s' "$REPO" | tr -c 'A-Za-z0-9._-' '-')-$PR-$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo now).txt"
+      { mkdir -p "${li_file%/*}" && printf '%s\n%s\n' "$li_msg" "$li_data" > "$li_file"; } 2>/dev/null && li_where=$li_file
+    fi
+  fi
+  if [ -n "$li_where" ]; then say "the incident is recorded in $li_where" >&2 || :
+  else say "the incident could not be recorded anywhere: the lines above are its only record" >&2 || :
+  fi
+  exit 3
+}
+
+# A merge this run asked for whose outcome cannot be read: gh answered it with an
+# error, and the state, read twice a little apart, never settled. It may have landed
+# or not, so exit 4 (0.31.2, owner decision I-1 (e)): not 1, which says what is
+# known and is safe to run again, and not 3, which says it merged. Whatever reads 4
+# does not run land again blind - a run again that read OPEN would merge - but reads
+# the state first; the message says how, and what each answer means. Nothing is
+# posted on GitHub: a status or a comment would claim a merge that may not exist,
+# on a GitHub that was not answering. The facts are on stderr, the first line fixed.
+# $1 the repository, $2 the pull request, $3 the head pinned, $4 what to do once it
+# reads MERGED, $5 once it reads OPEN or CLOSED, $6 the verified tree, if any.
+outcome_unknown() {
+  say "MERGE OUTCOME UNKNOWN: could not tell whether $1#$2 merged - gh answered the merge with an error, and its state could not be read or did not settle; this run did not retry. Read the state before anything else: gh pr view $2 -R $1 --json state,headRefOid,mergeCommit - MERGED: $4; OPEN or CLOSED: $5" >&2 || :
+  notify "merge outcome unknown: $1#$2"
+  { printf '%s\n' "repository=$1" "pull_request=$2" "pinned_head=$3" "base=${base_ref:-unknown}"
+    [ -z "${6:-}" ] || printf '%s\n' "verified_tree=$6"
+    printf '%s\n' "at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"; } | sed 's/^/  /' >&2 || :
+  exit 4
+}
+
+# Mode B, after the merge: the tree that landed must be the tree the stamp is for.
+# The base was the stamp's when local_evidence looked, and the merge is pinned to
+# the head, not to the base: without the server's strict rule, a pull request that
+# lands in between is combined with this one into a tree nobody verified. Whatever
+# the method - a merge commit, a squash, a rebase - the commit the pull request
+# landed as has the head's tree exactly when nothing else came in. Detected here,
+# not prevented: the merge is done, so land reports the incident saying what to verify.
+landed_tree() {
+  # A run again has read it already: not read again, so a read that fails now
+  # cannot turn what was read into an incident.
+  lt_oid=${rc_oid:-}
+  [ -n "$lt_oid" ] || for _ in 1 2 3 4 5 6; do
+    lt_oid=$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q .mergeCommit.oid 2>/dev/null || true)
+    case "$lt_oid" in ''|*[!0-9a-f]*) lt_oid="" ;; *) break ;; esac
+    sleep 5
+  done
+  lt_tree=""
+  [ -n "$lt_oid" ] \
+    || landed_incident error "$LT_DID, but could not read the commit it landed as, so whether $le_ref holds the verified tree is not known" ""
+  git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null || true
+  lt_tree=$(git rev-parse -q --verify "$lt_oid^{tree}" 2>/dev/null || true)
+  [ -n "$lt_tree" ] \
+    || landed_incident error "$LT_DID as ${lt_oid%"${lt_oid#???????}"}, but could not read its tree, so whether $le_ref holds the verified tree is not known" "$lt_oid"
+  [ "$lt_tree" = "$le_tree" ] \
+    || landed_incident failure "$LT_DID, but $le_ref received tree $lt_tree, not the verified $le_tree: something landed on $le_ref between the check and the merge, and the two were combined unverified" "$lt_oid"
+}
+
+
+# Merged, and this run cannot accredit the merge as land's: 1, saying what is known -
+# the commit it landed as and the head - and why, with the companion's state. Nothing
+# is posted: not being able to tell is no evidence of a problem.
+unaccredited() {
+  ua_m=unknown; [ -z "$rc_oid" ] || ua_m=${rc_oid%"${rc_oid#???????}"}
+  ua_h=unknown; case "$HEAD" in ''|unknown) ;; *) ua_h=${HEAD%"${HEAD#???????}"} ;; esac
+  co_why=""
+  [ -z "$CO_PR" ] || co_after || :
+  fail "$REPO#$PR was already merged as $ua_m at $ua_h - this run merged nothing, and $1${co_why:+; $co_why}"
+}
+
+# Run again on a pull request GitHub already has merged - a merge whose answer never
+# came, a run killed after it. Nothing is merged again. What the merge is held to is
+# what land itself left on the pull request when it merged, never config.sh: read
+# now, from the base as fetched, that may be the config.sh the merge being judged
+# brought in. Under mode B land posts its acceptance of the head before merging it,
+# so the acceptance is the record of the policy the merge ran under.
+# - No acceptance of the merged head from the repository's own people: no land merged
+#   it on local evidence - a land on CI evidence keeps no record, or a person merged
+#   it - so there is no verified tree to hold it to: 1, unaccredited.
+# - An acceptance: the tree it names is the bar, from any checkout. The commit it
+#   landed as with another tree is the incident, exit 3 failure; one whose tree cannot
+#   be read, or that is not on the base as fetched, exit 3 error (landed_incident).
+# - Then this checkout's stamp: the one that acceptance names - tree, mode, run, and
+#   the merged head's tree - whose base is in the landed commit's history: 0, the
+#   merge is land's own and checked. Its base not there: 3 error. No such stamp -
+#   another machine, a later verify - is a checkout that cannot accredit it, no sign
+#   of a problem: 1, unaccredited, nothing posted.
+# - What this checkout cannot read - the head, the base branch, the comments, the
+#   commit it landed as, a base it cannot fetch - leaves it unjudged: 1, nothing posted.
+# What the evidence cannot tell: whether land's merge, or a person's merge of the same
+# head after the acceptance, made it - the base holds the same either way.
+recover() {
+  LT_DID="$REPO#$PR was already merged"
+  LI_CO="was not merged by this run"
+  le_ref=""
+  le_tree=""
+  rc_oid=$(merge_commit)
+  HEAD=$(head_oid "$PR" "$REPO")
+  [ -n "$HEAD" ] || { HEAD=unknown; unaccredited "its head could not be read, so what merged was not checked - run land again to check it"; }
+  h7=${HEAD%"${HEAD#???????}"}
+  le_ref=$(field "$PR" "$REPO" baseRefName 2>/dev/null || true)
+  case "$le_ref" in
+    ''|-*|*[!A-Za-z0-9._/-]*) le_ref=""
+      unaccredited "its base branch could not be read, so what merged was not checked - run land again to check it" ;;
+  esac
+  rc_said=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+      --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | .body // empty' 2>/dev/null) \
+    || unaccredited "its comments could not be read for land's acceptance of it, so what merged was not checked - run land again to check it"
+  rc_acc=$(printf '%s\n' "$rc_said" \
+    | sed -n "s/^land: accepted on local evidence: stamp tree \([0-9a-f][0-9a-f]*\), mode [^,]*, run .* (head $HEAD)\$/\1/p" | tail -n 1)
+  [ -n "$rc_acc" ] \
+    || unaccredited "land has no record that the merge was its own: no acceptance of $h7 by land is on the pull request - a land on CI evidence records none - so it cannot be accredited"
+  # Fetched first: the landed commit is on the base, and a head merged with a merge
+  # commit, or fast-forwarded, too - so their trees can be read here. A fetch that
+  # fails, or a merge commit GitHub does not name, is this checkout unable to look,
+  # no fact about the merge: 1, nothing posted, as for any read before the bar.
+  [ -n "$rc_oid" ] \
+    || unaccredited "the commit it landed as could not be read, so what merged was not checked - run land again to check it"
+  git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null \
+    || unaccredited "$le_ref could not be fetched here, so what merged was not checked - run land again to check it"
+  rc_own=""
+  if [ -f .harness/stamp ] && le_text=$(cat .harness/stamp 2>/dev/null) \
+    && [ "$(printf '%s\n' "$le_text" | head -n 1)" = norma.stamp/2 ] \
+    && le_tree=$(stamp_field tree) && le_mode=$(stamp_field mode) \
+    && le_base=$(stamp_field base) && le_run=$(stamp_field run_id) \
+    && [ "$(git rev-parse -q --verify "$HEAD^{tree}" 2>/dev/null || true)" = "$le_tree" ] \
+    && printf '%s\n' "$rc_said" | grep -qxF -e "land: $(accepted_line) (head $HEAD)"; then
+    rc_own=yes
+  else
+    le_tree=$rc_acc
+  fi
+  landed_tree
+  rc_oid=$lt_oid
+  lt7=${lt_oid%"${lt_oid#???????}"}
+  git merge-base --is-ancestor "$lt_oid" "refs/remotes/origin/$le_ref" 2>/dev/null \
+    || landed_incident error "$LT_DID as $lt7, which is not on $le_ref as fetched, so what $le_ref holds was not checked" "$lt_oid"
+  [ -n "$rc_own" ] \
+    || unaccredited "it landed the tree land accepted for that head, ${le_tree%"${le_tree#???????}"} - but this checkout holds no stamp that acceptance names (another checkout, or a later verify), so this run cannot accredit the merge as land's own; run land again from the checkout that verified it"
+  git merge-base --is-ancestor "$le_base" "$lt_oid" 2>/dev/null \
+    || landed_incident error "$LT_DID as $lt7, and the stamp's base ${le_base%"${le_base#???????}"} is not in its history, so it is not the base that was verified" "$lt_oid"
+  say "$REPO#$PR was already merged as $lt7 at $h7, with the verified tree ${le_tree%"${le_tree#???????}"}, accepted by land (run $le_run) - this run merged nothing"
+  if [ -n "$CO_PR" ] && ! co_after; then fail "$REPO#$PR merged, but $co_why"; fi
+  notify "already merged"
+  exit 0
+}
+
+# What landed_tree and landed_incident say of the merge, and of the companion.
+LT_DID="merged $REPO#$PR"
+LI_CO="was not merged"
+
+# The state says what this run is. OPEN: a merge to make. MERGED: a run again after
+# one - a merge whose answer never came, a run killed after it - and nothing is
+# merged again: what merged is judged on what land recorded on the pull request
+# (recover), whatever the mode config.sh says now. One read, with no second one to
+# confirm it: MERGED and CLOSED are taken as read - a read can lag behind a merge,
+# never run ahead of one - and an OPEN that lags behind a merge made a moment ago
+# merges nothing twice: the merge is pinned, GitHub refuses a merged pull request,
+# and that refusal is read twice below before anything is concluded; at worst a
+# check before the merge refuses, and a run again reads MERGED. A second read here
+# only narrowed that window, by the five seconds every land paid for it. A state that
+# cannot be read is said as such - this run merged nothing, and whether the pull
+# request is merged is not known - never as "not open".
+case "$(pr_state "$PR" "$REPO")" in
+  OPEN) ;;
+  MERGED) recover ;;
+  CLOSED) fail "$REPO#$PR is closed without merging - nothing merged" ;;
+  *) fail "could not read the state of $REPO#$PR - this run merged nothing; whether it is merged is not known" ;;
+esac
 if [ -n "$CO_PR" ]; then
-  [ "$(field "$CO_PR" "$CO_REPO" state)" = OPEN ] || fail "$CO_REPO#$CO_PR is not open - nothing merged"
+  case "$(pr_state "$CO_PR" "$CO_REPO")" in
+    OPEN) ;;
+    '') fail "could not read the state of $CO_REPO#$CO_PR - nothing merged" ;;
+    MERGED) fail "$CO_REPO#$CO_PR is already merged - nothing merged; land $REPO#$PR without it" ;;
+    *) fail "$CO_REPO#$CO_PR is closed without merging - nothing merged" ;;
+  esac
 fi
 # A conflicting pull request gets no CI run at all, so this is checked first.
 [ "$(mergeable "$PR" "$REPO")" = MERGEABLE ] \
@@ -1127,10 +1410,7 @@ local_evidence() {
     || fail "no verification stamp in this checkout - scripts/harness/verify at $h7, then land again; nothing merged"
   [ "$(printf '%s\n' "$le_text" | head -n 1)" = norma.stamp/2 ] \
     || fail "the stamp in .harness/stamp is not one this land reads - verify again; nothing merged"
-  le_field() {
-    [ "$(printf '%s\n' "$le_text" | grep -c "^$1=")" = 1 ] || fail "the stamp has no single $1= - verify again; nothing merged"
-    printf '%s\n' "$le_text" | sed -n "s/^$1=//p"
-  }
+  le_field() { stamp_field "$1" || fail "the stamp has no single $1= - verify again; nothing merged"; }
   le_tree=$(le_field tree) || exit 1
   le_mode=$(le_field mode) || exit 1
   le_base=$(le_field base) || exit 1
@@ -1215,86 +1495,7 @@ local_evidence() {
           || fail "the gate of $le_ref selects$le_missing for $REPO#$PR, and the stamp did not run it - verify again with what it selects; nothing merged"
       fi ;;
   esac
-  ACCEPTED="accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"
-}
-
-# Mode B, after the merge: the merge is done, so this is no refusal and never exits
-# 1 (0.31.2, Dec-2). Exit 3: whatever retries a land that failed must not retry
-# this one - the base now holds a tree nobody verified, or one nobody could check.
-# The incident goes where the owner looks, the first channel that takes it: a
-# norma/landed status on the commit it landed as - failure for a tree that is not
-# the verified one, error for one that could not be checked -, a comment on the
-# pull request, and a file in the git common directory when neither can be posted.
-# Every line of it is on stderr whatever happens. $1: failure|error, $2: what
-# happened, $3: the commit it landed as, or empty.
-landed_incident() {
-  li_state=$1
-  li_oid=$3
-  li_msg="$2 - verify $le_ref now, and do not land again until it is verified${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
-  # A write to stderr that fails - closed, a pipe nobody reads - aborts nothing:
-  # under set -eu it would end land with another status and no channel tried.
-  say "LANDED UNVERIFIED: $li_msg" >&2 || :
-  notify "landed unverified: $2"
-  li_data="repository=$REPO
-pull_request=$PR
-head=$HEAD
-base=$le_ref
-landed_commit=${li_oid:-unknown}
-verified_tree=$le_tree
-landed_tree=${lt_tree:-unknown}
-state=$li_state
-at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
-  printf '%s\n' "$li_data" | sed 's/^/  /' >&2 || :
-  li_where=""
-  if [ -n "$li_oid" ]; then
-    if [ "$li_state" = failure ]; then
-      li_desc="#$PR: landed tree ${lt_tree%"${lt_tree#???????}"} is not the verified ${le_tree%"${le_tree#???????}"}"
-    else
-      li_desc="#$PR: the landed tree could not be checked against the verified one"
-    fi
-    gh api -X POST "repos/$REPO/statuses/$li_oid" -f state="$li_state" -f context=norma/landed \
-      -f description="$li_desc" >/dev/null 2>&1 && li_where="the norma/landed status ($li_state) on $li_oid"
-  fi
-  if [ -z "$li_where" ]; then
-    gh pr comment "$PR" -R "$REPO" --body "land: LANDED UNVERIFIED: $li_msg
-$li_data" >/dev/null 2>&1 && li_where="a comment on $REPO#$PR"
-  fi
-  if [ -z "$li_where" ]; then
-    li_dir=$(git rev-parse --git-common-dir 2>/dev/null) && li_dir=$(cd "$li_dir" 2>/dev/null && pwd -P) || li_dir=""
-    if [ -n "$li_dir" ]; then
-      li_file="$li_dir/norma/land-incidents/$(printf '%s' "$REPO" | tr -c 'A-Za-z0-9._-' '-')-$PR-$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo now).txt"
-      { mkdir -p "${li_file%/*}" && printf '%s\n%s\n' "$li_msg" "$li_data" > "$li_file"; } 2>/dev/null && li_where=$li_file
-    fi
-  fi
-  if [ -n "$li_where" ]; then say "the incident is recorded in $li_where" >&2 || :
-  else say "the incident could not be recorded anywhere: the lines above are its only record" >&2 || :
-  fi
-  exit 3
-}
-
-# Mode B, after the merge: the tree that landed must be the tree the stamp is for.
-# The base was the stamp's when local_evidence looked, and the merge is pinned to
-# the head, not to the base: without the server's strict rule, a pull request that
-# lands in between is combined with this one into a tree nobody verified. Whatever
-# the method - a merge commit, a squash, a rebase - the commit the pull request
-# landed as has the head's tree exactly when nothing else came in. Detected here,
-# not prevented: the merge is done, so land reports the incident saying what to verify.
-landed_tree() {
-  lt_oid=""
-  for _ in 1 2 3 4 5 6; do
-    lt_oid=$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q .mergeCommit.oid 2>/dev/null || true)
-    case "$lt_oid" in ''|*[!0-9a-f]*) lt_oid="" ;; *) break ;; esac
-    sleep 5
-  done
-  lt_tree=""
-  [ -n "$lt_oid" ] \
-    || landed_incident error "merged $REPO#$PR, but could not read the commit it landed as, so whether $le_ref holds the verified tree is not known" ""
-  git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null || true
-  lt_tree=$(git rev-parse -q --verify "$lt_oid^{tree}" 2>/dev/null || true)
-  [ -n "$lt_tree" ] \
-    || landed_incident error "merged $REPO#$PR as ${lt_oid%"${lt_oid#???????}"}, but could not read its tree, so whether $le_ref holds the verified tree is not known" "$lt_oid"
-  [ "$lt_tree" = "$le_tree" ] \
-    || landed_incident failure "merged $REPO#$PR, but $le_ref received tree $lt_tree, not the verified $le_tree: something landed on $le_ref between the check and the merge, and the two were combined unverified" "$lt_oid"
+  ACCEPTED=$(accepted_line)
 }
 
 # Merges a pull request pinned to a head, with a method, then deletes its branch - after moving
@@ -1421,6 +1622,44 @@ while :; do
       || fail "could not record the acceptance on $REPO#$PR - nothing merged"
   fi
   if merge_pinned "$PR" "$REPO" "$HEAD" "$HARNESS_LAND_METHOD"; then break; fi
+  # gh's error is a refusal only once GitHub says the pull request is still open -
+  # only then is it brought up to date and tried again. Merged at the pinned head,
+  # it is this merge. Never merged twice on an answer nobody could read.
+  h7=${HEAD%"${HEAD#???????}"}
+  case "$(settled_state "$PR" "$REPO")" in
+    OPEN) ;;
+    MERGED)
+      now=$(head_oid "$PR" "$REPO")
+      if [ -z "$now" ]; then
+        [ "$HARNESS_LAND_VERIFY" != local ] \
+          || landed_incident error "$REPO#$PR is merged, but its head could not be read, so whether it is the head this run verified and pinned, $h7, is not known" "$(merge_commit)"
+        # Mode A: the state is known, merged; whether by this run's pinned merge is
+        # not, so it is not accredited - 1, as on a run again (I-1, C').
+        fail "$REPO#$PR is merged, but its head could not be read - whether it is this run's pinned merge of $h7 is not known, so this run cannot accredit it; this run did not retry${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
+      fi
+      if [ "$now" = "$HEAD" ]; then
+        say "gh answered the merge of $REPO#$PR with an error, and GitHub has it merged at $h7 - taking it as this merge; its branch was not deleted"
+        break
+      fi
+      n7=${now%"${now#???????}"}
+      [ "$HARNESS_LAND_VERIFY" != local ] \
+        || landed_incident error "$REPO#$PR is merged at $n7, not at $h7, the head this run verified and pinned - what landed is not what was verified" "$(merge_commit)"
+      # Mode A: exit 1, saying what is true - the pull request is merged, by a merge
+      # that is not this run's pinned one, so not accredited to it (I-1, C').
+      fail "$REPO#$PR is merged at $n7, not at $h7, the head this run pinned - this run's pinned merge is not what landed, and land has no record of who merged it${CO_PR:+; $CO_REPO#$CO_PR was not merged}" ;;
+    CLOSED) fail "GitHub refused to merge $REPO#$PR, and it is closed - nothing merged" ;;
+    *)
+      # On CI evidence land keeps no record, so a run again cannot accredit even
+      # this run's own merge: what tells it is the head that merged.
+      if [ -n "${le_tree:-}" ]; then
+        ou_merged="run land again, which checks what merged and never merges it again${CO_PR:+ - nor $CO_REPO#$CO_PR, which is left to merge by hand}"
+      else
+        ou_merged="this run's pinned merge if headRefOid is ${HEAD%"${HEAD#???????}"} - a run again cannot accredit it, as land keeps no record on CI evidence${CO_PR:+; $CO_REPO#$CO_PR is left to merge by hand}"
+      fi
+      outcome_unknown "$REPO" "$PR" "$HEAD" "$ou_merged" \
+        "it did not merge - a refusal, and land may run again${CO_PR:+, with $CO_REPO#$CO_PR}" \
+        "${le_tree:-}" ;;
+  esac
   behind || fail "GitHub refused to merge $REPO#$PR - nothing merged"
 done
 say "merged $REPO#$PR"
@@ -1429,8 +1668,24 @@ say "merged $REPO#$PR"
 if [ -n "$CO_PR" ]; then
   [ "$(mergeable "$CO_PR" "$CO_REPO")" = MERGEABLE ] \
     || fail "$REPO#$PR merged, but $CO_REPO#$CO_PR does not merge cleanly - bring its base in and merge it by hand"
-  merge_pinned "$CO_PR" "$CO_REPO" "$CO_HEAD" "$CO_METHOD" \
-    || fail "$REPO#$PR merged, but GitHub refused to merge $CO_REPO#$CO_PR - its message is above; merge it by hand"
+  if ! merge_pinned "$CO_PR" "$CO_REPO" "$CO_HEAD" "$CO_METHOD"; then
+    # As for the first: an error is a refusal only once the companion is still open.
+    case "$(settled_state "$CO_PR" "$CO_REPO")" in
+      MERGED)
+        co_now=$(head_oid "$CO_PR" "$CO_REPO")
+        [ -n "$co_now" ] \
+          || fail "$REPO#$PR merged, but $CO_REPO#$CO_PR is merged at a head that could not be read - whether it is the one this run pinned is not known; check it"
+        [ "$co_now" = "$CO_HEAD" ] \
+          || fail "$REPO#$PR merged, but $CO_REPO#$CO_PR is merged at another head than the one this run pinned - check it"
+        say "gh answered the merge of $CO_REPO#$CO_PR with an error, and GitHub has it merged at the pinned head - taking it as this merge; its branch was not deleted" ;;
+      OPEN|CLOSED) fail "$REPO#$PR merged, but GitHub refused to merge $CO_REPO#$CO_PR - its message is above; merge it by hand" ;;
+      # $REPO#$PR is merged - and its tree checked, under mode B: only the
+      # companion's outcome is unknown.
+      *) outcome_unknown "$CO_REPO" "$CO_PR" "$CO_HEAD" \
+           "both are merged - this run's pinned merge if its headRefOid is ${CO_HEAD%"${CO_HEAD#???????}"}, a merge this run did not make otherwise" \
+           "$REPO#$PR merged and $CO_REPO#$CO_PR did not - merge it by hand; land run again never merges it" "" ;;
+    esac
+  fi
   say "merged $CO_REPO#$CO_PR"
   notify "merged, with $CO_REPO#$CO_PR"
 else

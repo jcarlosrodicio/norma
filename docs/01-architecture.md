@@ -1116,6 +1116,20 @@ Waits for the pull request's CI, merges exactly the commit that went green, then
 the companion pull request in another repository - the documentation site that
 describes the change - and stops with nothing merged on red CI or a conflict.
 
+Its exit status tells four outcomes apart (0.31.2, owner decision I-1): 0 merged -
+or, run again, found its own verified merge already there; 1 a refusal with
+nothing merged, or a stop whose message says what is merged - the first of two
+when the companion does not merge, or a pull request already merged that this run
+cannot accredit; 3 under mode B,
+merged with a tree nobody verified, or whose tree could not be checked - never run
+it again; 4 asked GitHub to merge and could not tell whether it did - read the
+pull request's state before anything else, as the message says. 2 is a usage
+error or a setting it does not take, before GitHub is asked anything. 1 is safe to
+run again: `land` reads the pull request's state first and never merges a merged
+one. On a run again, what a merge is held to is what `land` recorded on the pull
+request when it made it - its acceptance under mode B - not the `config.sh` that
+merge may have changed. Each case is in `docs/02-flows.md`.
+
 It exists because, with several agents working at once, the slow part of a change
 stopped being the CI and became the wait between a green check and somebody coming
 back to press merge. A private repository on GitHub's free plan has no branch
@@ -1500,11 +1514,15 @@ The decisions inside it:
   stops - the base is moving faster than CI. It waits for the update commit to
   become the reported head before pinning it, so the pin never names the old one.
   Any other refused merge says only that GitHub refused it, with GitHub's own
-  message above, rather than guessing why. Two limits: the companion is not brought
-  up to date - in a repository that requires it, a moved base stops `land` with the
-  first pull request merged, saying so; and an update made with a token that
-  GitHub does not let start workflows (`GITHUB_TOKEN`, a bot) gets no CI, which
-  ends in "no checks appeared" after the discovery wait - closed, but slow.
+  message above, rather than guessing why. An error from `gh` is a refusal only
+  once GitHub says the pull request is still open: a timeout can come after the
+  merge landed, so one merged at the pinned head is this merge, and one whose state
+  cannot be read is exit 4, never merged again. Two limits: the companion
+  is not brought up to date - in a repository that requires it, a moved base
+  stops `land` with the first pull request merged, saying so; and an update made
+  with a token that GitHub does not let start workflows (`GITHUB_TOKEN`, a bot)
+  gets no CI, which ends in "no checks appeared" after the discovery wait -
+  closed, but slow.
 
 What it does not do: resolve a conflict, retry a red check, or decide anything a
 human or the loop should. Those belong to whoever runs it. And one limit it
