@@ -389,7 +389,9 @@ A project with no `harness_select` of its own can select declaratively:
 `impact.map` at the root - elsewhere if the authority's `config.sh` sets
 `HARNESS_IMPACT_MAP` - maps path globs to use cases and use cases to the
 targets that prove them, with a `floor` for paths that reach none. Its format is
-the comment above `IMPACT_AWK` in `core/verify`. It plugs into the selector
+the comment above `IMPACT_AWK` in `core/verify`. `HARNESS_IMPACT_MAP` is the path
+as git names it, from the root: any other spelling, `./maps/area.map` among them,
+enables no map, and a named run then needs the whole suite *(0.31.2)*. It plugs into the selector
 contract below unchanged - its answer is targets or `FULL <reason>`, validated
 the same way - and is enabled only by the authority holding it. The map is read
 on both sides, the authority's and the working tree's, and the selection is
@@ -563,25 +565,45 @@ git -c core.quotepath=true diff-tree -r --name-status --no-renames --ignore-subm
 - `scripts/harness/**` and `.githooks/**`, built in;
 - a `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern.
 
-The gate makes two readings the hook does not: the impact map counts as code, and
-under mode B the authority's `HARNESS_DOCS_ONLY_PATHS` applies. That leaves a known
-gap: with part of the change staged, `--docs-only` judges only what is staged, and
-the hook's docs-only rule does not count the map as code - so a map staged after
-that run is committed against the docs-only stamp.
+The impact map counts as code to both *(0.31.2, H-1)*: to the gate when the
+authority enables it, to the hook always - `impact.map` and the path
+`HARNESS_IMPACT_MAP` names, as git names it - so a map staged after a
+`--docs-only` run that judged only part of the change is refused at the commit.
+What the gate reads and the hook does not is the authority's policy: under mode B
+its `HARNESS_DOCS_ONLY_PATHS` and what no list can declare, and after a trust error
+no docs-only at all. The other way round, the hook counts the map even where the
+gate enables none - a project with its own `harness_select`, say.
 
-All of these lists use one pattern syntax, by a copy of `land`'s `path_regex` (a
+The pattern lists - full, select, docs, inert, and `land`'s - use one syntax, by a copy of `land`'s `path_regex` (a
 test keeps the copies identical). `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS`
 are matched without regard to case; `HARNESS_DOCS_ONLY_PATHS` and
 `HARNESS_REUSE_INERT_PATHS` with regard to it. The syntax looks like GitHub's glob
 syntax and is not quite it: `*` is any run of characters but `/`, `?` exactly one
 character but `/`, and `**` crosses `/` - so `*.lock` is a lockfile at the root,
 and `**.lock` or `**/*.lock` is one anywhere. Every other character is literal,
-`+`, `{}` and `!` included, with one exception: `[` opens a bracket expression,
-whose contents are rewritten like the rest of the pattern, and neither `[!...]`
-nor `[^...]` negates. There is no way to escape it. So a pattern holding a path
-with brackets in it - a Next.js `[slug]` route - does not match that path, and an
-unclosed `[` is a pattern that cannot be read (every caller then fails closed).
-The impact map's own globs refuse `[`, `]`, `\` and `^` outright.
+`+`, `{}` and `!` included - but for `[` and `]`, which no list accepts.
+
+**No brackets** *(0.31.2, A5)*. Every list read with `path_regex` - the full,
+select, docs, inert, owner, deep and quick review lists and `HARNESS_LAND_NO_CI` -
+refuses `[` and `]`: a pattern holding either is one that cannot be read, and
+every caller fails closed on it, as it always did on an unclosed `[` - the full
+suite, a deep review, the owner's merge, no docs-only, no reuse. Before, a
+balanced `[...]` passed to grep as a character class: `docs/[a-z]*` declared more
+than it said, and a literal Next.js `app/[slug]/page.tsx` matched nothing, so the
+trigger or the protection it was written for never fired. Neither a class nor an
+escape is supported; `?` stands for one character - `app/?slug?/page.tsx`.
+`norma doctor` names the list and the pattern, and the way out depends on the
+list: in one that asks for more - full, select, owner, deep - a `?` or `*` only
+asks for more still; in one that lets a path through with less - docs, inert,
+quick, `HARNESS_LAND_NO_CI` - it would let more through, so each name is written
+out instead (`**.md **.MD`, not `**.[mM][dD]`). Compatibility: no list known to
+us holds a bracket; one that does stops narrowing anything until it is
+rewritten, and says so. The case to know is `HARNESS_LAND_NO_CI` copied from a
+`paths-ignore` that uses a class, which GitHub reads: `land` then merges nothing,
+the pull request that fixes `config.sh` included, as the list is the default
+branch's - that one is merged by hand. `HARNESS_CODE_PATHS` is unaffected - its entries are literal paths,
+escaped, never patterns - and so is the impact map, whose globs already refused
+`[`, `]`, `\` and `^`.
 
 **Docs-only under mode B: declared, not inferred** *(0.31.1, decision D8 kept)*.
 "No verification-relevant path" is a reading by exclusion: whatever is not code
@@ -635,7 +657,8 @@ runs is the project's workflow: with the `--changed` recipe of
 runs only after the merge - on the push to the default branch, nightly, on a
 release - unless the pull request's CI runs `--full` itself. Under mode B, the list above stands in for F3
 **only for a change with no code**. In a change that touches code, a path beside
-it that is not code is seen by the selector alone - besides `HARNESS_FULL_PATHS`:
+it that is neither code nor declared documentation - off the list, or on it and
+excluded - is seen by the selector alone - besides `HARNESS_FULL_PATHS`:
 the built-in impact map makes it `FULL unmapped` since 0.31.2, and a project's
 own `harness_select` answers for it as it decides.
 
@@ -1331,7 +1354,9 @@ The decisions inside it:
   reading: everything waits. The patterns are read **in GitHub's syntax**, not the
   shell's - `**` crosses a directory, `*` and `?` do not - because read the
   shell's way `*.md` would skip the wait for a `src/README.md` GitHub does run CI
-  for. A `!` negation is refused rather than half-honoured. The file list comes
+  for. A `!` negation is refused rather than half-honoured, and so *(0.31.2, A5)*
+  is a `[...]` class GitHub would read - `**.[mM][dD]` is written out as
+  `**.md **.MD` and the like. The file list comes
   from the paginated API, and a list that cannot be read refuses, as does a
   pattern the translation cannot turn into a valid expression: silence or an
   error is never "nothing CI runs on". A rename counts by **both of its names** -
@@ -1532,7 +1557,8 @@ way is not seen, which can only leave the bar where the default branch sets it.
 Every list is matched with globbing off and in GitHub's syntax; the lists that
 raise the bar in any case, as the owner paths are, and `HARNESS_REVIEW_QUICK_PATHS`,
 the one that lowers it, only in the case it is written in. A pattern that cannot
-be read is a doubt, and every doubt is deep.
+be read - one holding `[` or `]` among them *(0.31.2, A5)* - is a doubt, and every
+doubt is deep.
 
 **The minimum tier** of a pull request, from its files by name and by previous
 name:
@@ -1582,10 +1608,9 @@ change is deep there. It is what `run brief` puts in the review brief.
    separate mark is stored; `--review` prints the escalation when it posts that
    failure. A success at any round ≤ MAX escalates nothing.
 4. The status description is `tier=<t> min=<m> round=<r>/<max> blocking=<b> unresolved=<u>`,
-   `min` the minimum computed at `--review`, floor included. `round` is the
-   failing verdicts already posted on the pull request's commits plus this one -
-   not a count of every verdict posted: passing ones before it are not counted,
-   and the budget is spent by failures alone. Rounds that cannot be
+   `min` the minimum computed at `--review`, floor included. `round` is F + 1
+   (item 2): passing verdicts are not counted, and the budget is spent by failing
+   ones - `failure` or `error` - alone. Rounds that cannot be
    counted are posted as `round=unknown/<max>`, and `--review` says the pull
    request is the owner's.
 

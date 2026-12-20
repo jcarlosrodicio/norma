@@ -9,7 +9,7 @@ test/run.sh --parallel                             # every group, a few at a tim
 test/run.sh --jobs 2 gate stamp                    # two at a time, those groups
 ```
 
-One suite, currently about 3200 tests, about thirteen minutes locally - less with
+One suite, currently about 3350 tests, about thirteen minutes locally - less with
 `--jobs`: it is split into 22 section groups plus `partition`, a static check of
 the split itself. Each test
 belongs to exactly one group, and no assertion sits outside a guard. With no

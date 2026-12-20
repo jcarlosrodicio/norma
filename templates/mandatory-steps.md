@@ -239,12 +239,14 @@ it - is `owner`. Changing it is the owner's decision, merged like any other chan
   request lands it with that same command once it is open, and stays with it until
   it exits - in the background only where the agent is woken when it ends, because
   a turn that ends while `land` runs hands its outcome to nobody.
-  When `land` stops, nothing is merged: a red CI is classified and handled as
+  When `land` stops with 1, nothing is merged: a red CI is classified and handled as
   `auto-run-task` says, a conflict is resolved by bringing the base branch into the
   branch, running the gate again and pushing, and then `land` runs again. Two
   attempts at the same failure, as for any fix; after that the pull request stays
-  open and the hand-over says why. Never `--admin`, never a force-push, never a
-  merge around `land`. The owner keeps one pull request open by saying so for that
+  open and the hand-over says why. Exit 3 is the exception: `land` merged, and the
+  base holds a tree nobody verified, or one it could not check - never run it again;
+  the base is verified and the owner told at once. Never `--admin`, never a
+  force-push, never a merge around `land`. The owner keeps one pull request open by saying so for that
   task, and then it is `owner` for that one. Even under `agent`, the change can
   make a pull request the owner's: one that touches the harness itself
   (`scripts/harness/`, `.githooks/`, `docs/harness/`, `.github/workflows/`), what

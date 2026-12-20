@@ -546,8 +546,40 @@ cmd_doctor() {
     fi
     if grep -Eq "^HARNESS_LAND_VERIFY=[\"']?local[\"']?([[:space:]]|#|\$)" scripts/harness/config.sh \
       && ! grep -Eq "^HARNESS_DOCS_ONLY_PATHS=[\"']?[[:space:]]*[^\"'[:space:]]" scripts/harness/config.sh; then
-      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request that touches more than code needs the full suite"
+      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request with no code needs the full suite, and with the built-in map so does one with code beside anything else"
     fi
+    # A [ or ] makes a path pattern one that cannot be read (0.31.2, A5): what its
+    # list governs then fails closed on every run - the full suite, a deep review,
+    # the owner's merge, no docs-only, no reuse, and land on HARNESS_LAND_NO_CI
+    # merges nothing. Named here, with the way out, which depends on the list: in
+    # one that asks for more (tests, review, the owner), a ? or * only asks for more
+    # still; in one that lets a path through with less, it lets more through, so
+    # there each name is written out. Each assignment is read as config.sh writes
+    # it - indented, after export, quoted over several lines, a comment after it.
+    for bk_list in HARNESS_FULL_PATHS HARNESS_SELECT_PATHS HARNESS_LAND_OWNER_PATHS \
+        HARNESS_REVIEW_DEEP_PATHS HARNESS_DOCS_ONLY_PATHS HARNESS_REUSE_INERT_PATHS \
+        HARNESS_REVIEW_QUICK_PATHS HARNESS_LAND_NO_CI; do
+      bk_val=$(awk -v n="$bk_list" -v sq="'" '
+        inq { i = index($0, q); if (i) { print substr($0, 1, i - 1); inq = 0 } else print; next }
+        { l = $0; sub(/^[ \t]*(export[ \t]+)?/, "", l)
+          if (index(l, n "=") != 1) next
+          v = substr(l, length(n) + 2); q = substr(v, 1, 1)
+          if (q == "\"" || q == sq) {
+            v = substr(v, 2); i = index(v, q)
+            if (i) print substr(v, 1, i - 1); else { print v; inq = 1 }
+          } else { sub(/[ \t#;].*/, "", v); print v } }' scripts/harness/config.sh)
+      set -f
+      bk_bad=$(printf '%s\n' $bk_val | grep '[][]' | paste -sd' ' -) || bk_bad=""
+      set +f
+      [ -n "$bk_bad" ] || continue
+      case $bk_list in
+        HARNESS_FULL_PATHS|HARNESS_SELECT_PATHS|HARNESS_LAND_OWNER_PATHS|HARNESS_REVIEW_DEEP_PATHS)
+          bk_fix="write the bracket as ? (app/?slug?/page.tsx), or widen the pattern with * or **" ;;
+        *)
+          bk_fix="write out each name it stands for (**.md **.MD, not **.[mM][dD]) - a ? or * there lets more through with less" ;;
+      esac
+      bad "$bk_list holds $bk_bad - [ and ] are not supported in path patterns, so it cannot be read and what the list governs fails closed; $bk_fix"
+    done
   else
     bad "scripts/harness/config.sh missing" "run 'norma install'"
   fi

@@ -2064,12 +2064,118 @@ assert_has "although the content is the verified tree" "$OUT" "vouches for no te
 assert_has "naming the code" "$OUT" "src/a.ts"
 done_repo
 
+# The impact map is code to the gate (0.31.2, H-1): with part of a change staged,
+# --docs-only judges the staged paths alone, so a map added to the commit after
+# that run is the hook's to refuse - edited, deleted or renamed away, at the root
+# or where HARNESS_IMPACT_MAP puts it.
+hook_map_repo() {
+  new_repo; with_gate
+  mkdir -p .githooks && cp "$HOME_DIR/core/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs maps && echo 'one' > src/a.ts && echo '# d' > docs/a.md
+  HMAP=${1:-impact.map}
+  [ -z "${1:-}" ] || set_list HARNESS_IMPACT_MAP "$1"
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > "$HMAP"
+  git add . && git commit -qm harness
+  git config core.hooksPath .githooks
+  git switch -qc feature
+  echo 'more' >> docs/a.md
+  git add docs/a.md
+}
+for HCASE in edit delete rename custom; do
+  case $HCASE in
+    custom) hook_map_repo maps/area.map ;;
+    *) hook_map_repo ;;
+  esac
+  case $HCASE in
+    edit|custom) printf 'path src/** NONE\n' > "$HMAP" ;;
+    delete) rm "$HMAP" ;;
+    rename) mv "$HMAP" maps/old.map ;;
+  esac
+  gate --docs-only
+  assert_eq "H-1 $HCASE: --docs-only passes on the staged documentation" "$RC" 0
+  git add -A
+  commit -m "docs and the map"
+  assert_eq "H-1 $HCASE: the map added after a partial docs-only run is refused" "$RC" 1
+  assert_has "H-1 $HCASE: as code" "$OUT" "vouches for no test"
+  assert_has "H-1 $HCASE: naming the map" "$OUT" "    $HMAP"
+  done_repo
+done
+hook_map_repo
+gate --docs-only
+commit -m "the documentation alone"
+assert_eq "H-1: the documentation alone still commits against the docs-only stamp" "$RC" 0
+done_repo
+# The conservative reading, on purpose: a map the change adds - one the gate does
+# not enable yet - is refused too, as the hook cannot tell the two apart.
+hook_map_repo
+git rm -q --cached impact.map && git -c core.hooksPath=/dev/null commit -qm "no map yet"
+git add docs/a.md
+gate --docs-only
+git add impact.map
+commit -m "docs and a new map"
+assert_eq "H-1: a map added after a partial docs-only run is refused too" "$RC" 1
+assert_has "H-1: naming it" "$OUT" "    impact.map"
+done_repo
+# The map's path as git names it, and no other spelling: git finds
+# maps/area.map for ./maps/area.map too, while the hook and the code paths match
+# names as git lists them - so such a map selected while a change to it went
+# through as documentation. Now it enables nothing, and the gate asks for the
+# whole suite (0.31.2, H-1). The other spellings git never resolved; they stay
+# held here all the same.
+for HDOT in ./maps/area.map maps//area.map maps/./area.map maps/../maps/area.map; do
+  new_repo; with_gate
+  printf '.harness/\n' > .gitignore
+  mkdir -p src maps spec && echo 'one' > src/a.ts && echo t > spec/pay.test.ts
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > maps/area.map
+  set_list HARNESS_IMPACT_MAP "$HDOT"
+  git add . && git commit -qm harness
+  git switch -qc feature
+  echo two >> src/a.ts
+  gate --explain
+  assert_no "H-1: HARNESS_IMPACT_MAP=$HDOT enables no map" "$OUT" "the impact map"
+  assert_has "H-1: HARNESS_IMPACT_MAP=$HDOT - the whole suite is required" "$OUT" "no selector enabled"
+  done_repo
+done
+# The hook reads the map's path from its literal line: the default branch's
+# config.sh that sets it any other way is one the gate refuses short of --full.
+for HFORM in "HARNESS_IMPACT_MAP=maps/area.map" "HARNESS_IMPACT_MAP='maps/area.map'" 'export HARNESS_IMPACT_MAP="maps/area.map"'; do
+  new_repo; with_gate
+  printf '.harness/\n' > .gitignore
+  mkdir -p src docs maps && echo 'one' > src/a.ts && echo '# d' > docs/a.md
+  printf 'uc pay spec/pay.test.ts\npath src/** pay\n' > maps/area.map
+  printf '%s\n' "$HFORM" >> scripts/harness/config.sh
+  git add . && git commit -qm harness
+  git switch -qc feature
+  echo more >> docs/a.md
+  gate --docs-only
+  assert_eq "H-1: $HFORM on the default branch refuses --docs-only" "$RC" 2
+  assert_has "H-1: $HFORM - saying why" "$OUT" "HARNESS_IMPACT_MAP to something"
+  gate --full
+  assert_eq "H-1: $HFORM - and --full still runs" "$RC" 0
+  done_repo
+done
+
 hook_repo
 echo '# d' > docs/note.md
 gate --docs-only
 git add docs/note.md
 commit -m docs
 assert_eq "v2: documentation against a docs-only stamp is accepted" "$RC" 0
+done_repo
+
+# A5 (0.31.2): a literal [slug] in HARNESS_FULL_PATHS matched nothing, so the path
+# it names went --docs-only; now the list cannot be read, and the gate says where.
+hook_repo
+mkdir -p 'app/[slug]' && echo page > 'app/[slug]/page.tsx'
+set_list HARNESS_FULL_PATHS 'app/[slug]/page.tsx'
+git add -A && git -c core.hooksPath=/dev/null commit -qm "a full trigger with brackets"
+echo more > 'app/[slug]/page.tsx'
+gate --docs-only
+assert_eq "A5: a bracket in HARNESS_FULL_PATHS lets no --docs-only through" "$RC" 2
+assert_has "A5: saying the list cannot be read" "$OUT" "HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS holds a pattern that cannot be read"
+assert_has "A5: and who names it" "$OUT" "'norma doctor' names it"
 done_repo
 
 hook_repo
@@ -3855,6 +3961,26 @@ assert_has "land has a path_regex" "$PR_LAND" "@ANYDIR@"
 assert_eq "the gate's path_regex is land's, byte for byte" \
   "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/verify")" "$PR_LAND"
 assert_eq "and so is the hook's" "$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/pre-commit")" "$PR_LAND"
+# A5 (0.31.2): a [ or ] makes a pattern one that cannot be read - in every copy,
+# under every grep the callers run: -E, -Ei and -Ev alike exit 2. A balanced class
+# used to match as a class, a literal [slug] matched nothing.
+for a5_file in land verify pre-commit; do
+  a5_fn=$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/$a5_file")
+  for a5_pat in 'app/[slug]/page.tsx' 'docs/[a-z]*' 'docs/a]b'; do
+    a5_re=$(eval "$a5_fn"; path_regex "docs/** $a5_pat")
+    for a5_opt in -E -Ei -Ev; do
+      set +e; printf 'docs/a.md\napp/[slug]/page.tsx\n' | grep $a5_opt "^($a5_re)\$" >/dev/null 2>&1; a5_rc=$?; set -e
+      assert_eq "A5 $a5_file: grep $a5_opt cannot read $a5_pat" "$a5_rc" 2
+    done
+  done
+  # A byte that is not text in a UTF-8 locale stopped the BSD sed, and the empty
+  # expression matched nothing - the whole list failed open. Read as bytes now.
+  a5_re=$(export LC_ALL=en_US.UTF-8; eval "$a5_fn"; path_regex "$(printf 'a/\377x src/**')")
+  assert_has "A5 $a5_file: a byte that is not text leaves the rest of the list" "$a5_re" "src/.*"
+  a5_re=$(eval "$a5_fn"; path_regex "docs/** **/*.lock a+b.md ?x{1}(y)|z^ \\a")
+  assert_eq "A5 $a5_file: a list with no bracket reads as it did" "$a5_re" \
+    'docs/.*|(.*/)?[^/]*\.lock|a\+b\.md|[^/]x\{1\}\(y\)\|z\^|\\a'
+done
 
 # The copies of authority_base: the gate decides which policy governs a merge commit
 # and the hook refuses a stamp that names another, so the two must read the same refs
@@ -4001,6 +4127,15 @@ docs_b_repo 'HARNESS_DOCS_ONLY_PATHS="docs/[a"'
 echo guide > docs/guide.md
 gate --explain
 assert_has "mode B: a HARNESS_DOCS_ONLY_PATHS pattern that cannot be read needs the full suite" "$OUT" "harness: selection: FULL docs_unreadable"
+done_sel
+# A5 (0.31.2): a balanced class declared docs/x.json documentation, as a class.
+docs_b_repo 'HARNESS_DOCS_ONLY_PATHS="docs/[a-z]*"'
+echo '{}' > docs/x.json
+gate --explain
+assert_has "A5 mode B: a bracket in HARNESS_DOCS_ONLY_PATHS declares nothing" "$OUT" "harness: selection: FULL docs_unreadable"
+assert_no "A5 mode B: never docs-only" "$OUT" "docs-only - declared"
+gate --docs-only
+assert_eq "A5 mode B: and --docs-only refuses it" "$RC" 2
 done_sel
 
 # No change at all is no declaration either, when there is no list.
@@ -4435,6 +4570,22 @@ assert_has "only full evidence can be" "$OUT" "only a full verification can be r
 assert_has "naming the targets to run again" "$OUT" "Verify instead: scripts/harness/verify spec/a.test.ts"
 done_reuse
 
+# A5 (0.31.2): a bracket in the inert list used to match as a class, and a full
+# verification was reused across what it matched; now the list cannot be read.
+for a5_inert in 'reports/** docs/**' 'reports/[r].md docs/**'; do
+  reuse_repo "HARNESS_REUSE_INERT_PATHS=\"$a5_inert\""
+  echo two >> src/a.ts
+  gate --full
+  echo more >> reports/r.md
+  gate --reuse
+  case $a5_inert in
+    *'['*) assert_eq "A5: a bracket in HARNESS_REUSE_INERT_PATHS reuses nothing" "$RC" 2
+           assert_has "A5: saying the list cannot be read" "$OUT" "a HARNESS_REUSE_INERT_PATHS pattern cannot be read" ;;
+    *) assert_eq "A5: the same reuse with no bracket is accepted" "$RC" 0 ;;
+  esac
+  done_reuse
+done
+
 reuse_repo "$REUSE_SELECTOR"
 echo two >> src/a.ts
 gate --changed
@@ -4848,6 +4999,14 @@ assert_eq "a run still verifies" "$RC" 0
 assert_has "with a one-line notice" "$OUT" "run 'norma doctor' for the full diagnosis"
 set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
 assert_eq "the notice with stderr closed leaves the exit code alone" "$RC" 0
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify --bogus 2>&-); RC=$?; set -e
+assert_eq "a usage error with stderr closed still exits 2" "$RC" 2
+set +e; ERR=$(${VSH:-sh} scripts/harness/verify --bogus 2>&1 >/dev/null); set -e
+assert_has "and with stderr open the usage is still on it" "$ERR" "harness: name the tests that touch this task."
+rm -f .harness/stamp
+set +e; OUT=$(${VSH:-sh} scripts/harness/verify unit 2>&-); RC=$?; set -e
+assert_eq "a run with stderr closed still passes" "$RC" 0
+assert_has "and still records its stamp" "$(cat .harness/stamp 2>/dev/null)" "mode=selected"
 OTHER=$(mktemp -d)
 mkdir -p "$OTHER/.githooks" && cp .githooks/pre-commit "$OTHER/.githooks/pre-commit"
 git config core.hooksPath "$OTHER/.githooks"
@@ -5013,7 +5172,10 @@ case "$1 $2" in
         else git rev-parse refs/remotes/origin/master; fi ;;
     esac ;;
   # a comment on the pull request; COMMENT_FAIL, one that cannot be posted
-  "pr comment") [ -z "${COMMENT_FAIL:-}" ] || exit 1 ;;
+  # INCIDENT_COMMENT_FAIL: only the comment that reports a merge landed unverified
+  "pr comment")
+    [ -z "${COMMENT_FAIL:-}" ] || exit 1
+    case "$*" in *"LANDED UNVERIFIED"*) [ -z "${INCIDENT_COMMENT_FAIL:-}" ] || exit 1 ;; esac ;;
   "pr checks")
     # --help is how land learns whether this gh can read the buckets at all: GH_OLD_GH
     # answers with the help of one from before gh 2.50.0, where the flag is not there.
@@ -5064,7 +5226,9 @@ case "$1 $2" in
   # date, PATCH one moved onto another base, and DELETE a branch deleted
   "api -X")
     case "$3" in
-      POST) [ -z "${STATUS_FAIL:-}" ] || exit 1 ;;
+      POST)
+        [ -z "${STATUS_FAIL:-}" ] || exit 1
+        case "$*" in *norma/landed*) [ -z "${LANDED_STATUS_FAIL:-}" ] || exit 1 ;; esac ;;
       PUT)
         [ -z "${UPDATE_FAIL:-}" ] || exit 1
         # every update is a new commit, so a new head
@@ -5497,13 +5661,14 @@ landing 7
 assert_eq "still updates one whose new head will get its checks" "$RC" 0
 assert_has "bringing it up to date" "$LOG" "pulls/7/update-branch"
 assert_has "and merging exactly the head that update produced" "$LOG" "--match-head-commit 1234567890abcde1"
-for bad in '[' 'a\\'; do
+for bad in '[' 'a\\' 'docs/[a].md'; do
   sed -i.bak '/HARNESS_LAND_NO_CI/d' scripts/harness/config.sh
   echo "HARNESS_LAND_NO_CI='$bad'" >> scripts/harness/config.sh
   LAND_ENV="CHECKS=none FILES=src/a.ts"
   landing 7
   assert_eq "refuses a pattern that cannot be read: $bad" "$RC" 1
   assert_no "instead of reading it as nothing CI runs on: $bad" "$LOG" "pr merge"
+  case $bad in *'['*) assert_has "saying who names it: $bad" "$OUT" "'norma doctor' names it" ;; esac
 done
 echo 'HARNESS_LAND_NO_CI="docs/** !docs/api/**"' >> scripts/harness/config.sh
 LAND_ENV=""
@@ -5737,6 +5902,11 @@ LAND_ENV="HEAD_SHA=local"
 landing 7
 assert_eq "a pattern that cannot be read is the owner's" "$RC" 1
 assert_has "saying which setting" "$OUT" "HARNESS_LAND_OWNER_PATHS holds a pattern that cannot be read"
+sed -i.bak '/HARNESS_LAND_OWNER_PATHS/d' scripts/harness/config.sh
+echo "HARNESS_LAND_OWNER_PATHS='app/[slug]/page.tsx'" >> scripts/harness/config.sh
+landing 7
+assert_eq "A5: a literal [slug] in HARNESS_LAND_OWNER_PATHS is the owner's, not a pattern that matches nothing" "$RC" 1
+assert_has "A5: saying which setting" "$OUT" "HARNESS_LAND_OWNER_PATHS holds a pattern that cannot be read"
 sed -i.bak '/HARNESS_LAND_OWNER_PATHS/d' scripts/harness/config.sh
 echo 'HARNESS_LAND_OWNER_PATHS="db/** !db/seeds/**"' >> scripts/harness/config.sh
 landing 7
@@ -6271,7 +6441,9 @@ LAND_ENV="HEAD_SHA=local FILES=src/generated/api.ts,AGENTS.md"
 tiering 7
 assert_eq "and cannot make an agent instruction quick" "$OUT" "standard"
 sed -i.bak '/HARNESS_LAND_FIXED_PATHS/d; /AGENTS.md"/d' scripts/harness/config.sh
-for bad in "HARNESS_REVIEW_QUICK_PATHS='[':src/generated/api.ts" "HARNESS_FULL_PATHS='[':docs/a.md"; do
+for bad in "HARNESS_REVIEW_QUICK_PATHS='[':src/generated/api.ts" "HARNESS_FULL_PATHS='[':docs/a.md" \
+    "HARNESS_REVIEW_QUICK_PATHS='src/[g]enerated/**':src/generated/api.ts" "HARNESS_FULL_PATHS='docs/[a].md':docs/a.md" \
+    "HARNESS_REVIEW_DEEP_PATHS='src/[g]enerated/**':src/generated/api.ts"; do
   cp scripts/harness/config.sh "$R/config.keep"
   echo "${bad%:*}" >> scripts/harness/config.sh
   trusted
@@ -6876,14 +7048,68 @@ assert_has "on the base's gate's word" "$OUT" "the stamp is docs-only, and me/ap
 unset EXPLAIN
 # After the merge, the tree that landed is the stamped one - unless something
 # landed on the base between the check and the merge (no strict rule on the
-# server), which land cannot prevent and says. Last here: the race moves the base.
+# server), which land cannot prevent and says. The merge is done, so it is no
+# refusal: exit 3, which nothing should retry (0.31.2, Dec-2), and the incident
+# on the first channel that takes it - a norma/landed status on the commit it
+# landed as, a comment, a file in the git common directory - with every fact on
+# stderr whatever happens. Last here: the race moves the base.
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=nothing"
 landing 7
-assert_eq "a merge whose commit cannot be read fails" "$RC" 1
-assert_has "saying the base's tree is not known" "$OUT" "merged me/app#7, but could not read the commit it landed as, so whether master holds the verified tree is not known - verify master"
+assert_eq "a merge whose commit cannot be read exits 3, not a refusal" "$RC" 3
+assert_has "saying the base's tree is not known" "$OUT" "land: LANDED UNVERIFIED: merged me/app#7, but could not read the commit it landed as, so whether master holds the verified tree is not known - verify master now, and do not land again until it is verified"
+assert_no "with no commit to put a status on" "$LOG" "norma/landed"
+assert_has "so it comments on the pull request" "$LOG" "pr comment 7 -R me/app --body land: LANDED UNVERIFIED: merged me/app#7"
+assert_has "saying where it is recorded" "$OUT" "the incident is recorded in a comment on me/app#7"
+LB_GONE=0123456789abcdef0123456789abcdef01234567
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE"
+landing 7
+assert_eq "a landed commit whose tree cannot be read exits 3" "$RC" 3
+assert_has "an error status on it: not checked is not a divergence" "$LOG" \
+  "api -X POST repos/me/app/statuses/$LB_GONE -f state=error -f context=norma/landed -f description=#7: the landed tree could not be checked against the verified one"
+assert_has "saying where it is recorded" "$OUT" "the incident is recorded in the norma/landed status (error) on $LB_GONE"
+assert_no "and no comment then" "$LOG" "--body land: LANDED"
+assert_has "every fact on stderr" "$OUT" "landed_commit=$LB_GONE"
+assert_has "the tree to verify among them" "$OUT" "verified_tree=$LANDING_TREE"
+# The facts are on stderr, and a stderr nobody can write to stops no channel.
+set +e
+LB_ERR=$(env GH_TOKEN= GITHUB_TOKEN= HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE FAKE_LOG="$R/gh.log" \
+  PATH="$FAKE_BIN:$PATH" sh scripts/harness/land 7 2>&1 >/dev/null)
+set -e
+assert_has "on stderr: the first line" "$LB_ERR" "land: LANDED UNVERIFIED: merged me/app#7 as 0123456"
+assert_has "on stderr: the facts" "$LB_ERR" "verified_tree=$LANDING_TREE"
+: > "$R/gh.log"
+set +e
+env GH_TOKEN= GITHUB_TOKEN= HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE FAKE_LOG="$R/gh.log" \
+  PATH="$FAKE_BIN:$PATH" sh scripts/harness/land 7 >/dev/null 2>&-
+RC=$?
+set -e
+assert_eq "with stderr closed it still exits 3" "$RC" 3
+assert_has "and still posts the status" "$(cat "$R/gh.log")" "statuses/$LB_GONE -f state=error -f context=norma/landed"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE LANDED_STATUS_FAIL=1"
+landing 7
+assert_eq "a status that cannot be posted still exits 3" "$RC" 3
+assert_has "falling back to a comment" "$LOG" "pr comment 7 -R me/app --body land: LANDED UNVERIFIED: merged me/app#7"
+assert_has "saying so" "$OUT" "the incident is recorded in a comment on me/app#7"
+LB_COMMON=$(git rev-parse --git-common-dir)
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE LANDED_STATUS_FAIL=1 INCIDENT_COMMENT_FAIL=1"
+landing 7
+assert_eq "neither posted: still 3" "$RC" 3
+LB_INC=$(ls "$LB_COMMON"/norma/land-incidents/me-app-7-*.txt 2>/dev/null | head -n 1)
+assert_has "recorded in a file in the git common directory" "$OUT" "the incident is recorded in $(cd "$LB_COMMON" && pwd -P)/norma/land-incidents/me-app-7-"
+assert_has "naming the tree to verify" "$(cat "$LB_INC" 2>/dev/null)" "verified_tree=$LANDING_TREE"
+assert_has "and the commit it landed as" "$(cat "$LB_INC" 2>/dev/null)" "landed_commit=$LB_GONE"
+rm -rf "$LB_COMMON/norma"
+: > "$LB_COMMON/norma"
+landing 7
+assert_eq "nowhere to record it: still 3" "$RC" 3
+assert_has "saying stderr is its only record" "$OUT" "the incident could not be recorded anywhere: the lines above are its only record"
+assert_has "which holds the facts" "$OUT" "verified_tree=$LANDING_TREE"
+rm -f "$LB_COMMON/norma"
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_RACE=1"
 landing 7 me/site#3
-assert_eq "a merge combined with what landed in between fails" "$RC" 1
+assert_eq "a merge combined with what landed in between exits 3" "$RC" 3
+assert_has "a failure status on the commit it landed as" "$LOG" \
+  "api -X POST repos/me/app/statuses/$(cat "$R/gh.log.merged" 2>/dev/null) -f state=failure -f context=norma/landed -f description=#7: landed tree $(git --git-dir="$LB_REMOTE" rev-parse "$(cat "$R/gh.log.merged" 2>/dev/null)^{tree}" | cut -c1-7) is not the verified $(echo "$LANDING_TREE" | cut -c1-7)"
 assert_has "after merging" "$LOG" "pr merge 7 -R me/app"
 assert_has "saying the tree that landed is not the verified one" "$OUT" "something landed on master between the check and the merge, and the two were combined unverified - verify master now"
 assert_has "naming the verified tree" "$OUT" "not the verified $LANDING_TREE"
@@ -8414,6 +8640,35 @@ if cmp -s scripts/harness/config.sh "$R/c.old"; then ok "upgrade keeps a config.
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_has "doctor warns when HARNESS_FULL_PATHS is not set" "$OUT" "no HARNESS_FULL_PATHS - a change to a dependency manifest, a lockfile or a toolchain pin outside the code paths runs no tests"
 assert_has "suggesting the detected profile's list" "$OUT" "the node profile starts from HARNESS_FULL_PATHS=\"$(sed -n 's/^HARNESS_FULL_PATHS="\(.*\)"$/\1/p' "$HOME_DIR/profiles/node.sh")\""
+# A5 (0.31.2): a bracket in a path pattern is named, with the list, as a problem.
+assert_no "A5: doctor names no bracket where there is none" "$OUT" "are not supported in path patterns"
+cp scripts/harness/config.sh "$R/c.a5"
+printf '%s\n' 'HARNESS_LAND_OWNER_PATHS="db/** app/[slug]/page.tsx"' "HARNESS_REUSE_INERT_PATHS='reports/[a-z]*'" >> scripts/harness/config.sh
+set +e; OUT=$("$NORMA" doctor 2>&1); RC=$?; set -e
+assert_eq "A5: doctor fails on a bracket in a path pattern" "$RC" 1
+assert_has "A5: naming the list and the pattern" "$OUT" "HARNESS_LAND_OWNER_PATHS holds app/[slug]/page.tsx - [ and ] are not supported in path patterns"
+assert_has "A5: in single quotes too" "$OUT" "HARNESS_REUSE_INERT_PATHS holds reports/[a-z]*"
+assert_has "A5: with the way out of a list that asks for more" "$OUT" "HARNESS_LAND_OWNER_PATHS holds app/[slug]/page.tsx - [ and ] are not supported in path patterns, so it cannot be read and what the list governs fails closed; write the bracket as ? (app/?slug?/page.tsx)"
+assert_has "A5: and of one that lets a path through with less, where a ? would let more through" "$OUT" "HARNESS_REUSE_INERT_PATHS holds reports/[a-z]* - [ and ] are not supported in path patterns, so it cannot be read and what the list governs fails closed; write out each name it stands for"
+assert_no "A5: and not the other patterns" "$OUT" "holds db/**"
+cp "$R/c.a5" scripts/harness/config.sh
+# Each assignment as config.sh may write it: a comment after the value is no
+# pattern; a value over several lines, indented or after export is read whole.
+cat >> scripts/harness/config.sh <<'A5EOF'
+HARNESS_LAND_NO_CI="docs/** *.md" # CI skips these [see ci.yml]
+HARNESS_FULL_PATHS="package.json
+  app/[slug]/page.tsx"
+  HARNESS_SELECT_PATHS="src/[x]/**"
+export HARNESS_REVIEW_DEEP_PATHS='db/[y]/**'
+# HARNESS_DOCS_ONLY_PATHS="x/[a]"
+A5EOF
+set +e; OUT=$("$NORMA" doctor 2>&1); RC=$?; set -e
+assert_no "A5: a comment after the value is no pattern" "$OUT" "see ci.yml"
+assert_has "A5: a value over several lines is read whole" "$OUT" "HARNESS_FULL_PATHS holds app/[slug]/page.tsx"
+assert_has "A5: an indented assignment is read" "$OUT" "HARNESS_SELECT_PATHS holds src/[x]/**"
+assert_has "A5: so is one after export" "$OUT" "HARNESS_REVIEW_DEEP_PATHS holds db/[y]/**"
+assert_no "A5: and a commented-out one is not" "$OUT" "x/[a]"
+cp "$R/c.a5" scripts/harness/config.sh
 echo 'HARNESS_FULL_PATHS=""' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_has "an empty HARNESS_FULL_PATHS warns too" "$OUT" "no HARNESS_FULL_PATHS"
@@ -8430,7 +8685,7 @@ echo 'HARNESS_LAND_VERIFY="local"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "nor when land is on local evidence" "$OUT" "takes any green checks as green"
 assert_has "but on local evidence with no docs list it says documentation needs the full suite" "$OUT" "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS"
-assert_has "for a pull request that touches more than code, with an example no test reads" "$OUT" "HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request that touches more than code needs the full suite"
+assert_has "for a pull request with no code, and one with code beside anything else, with an example no test reads" "$OUT" "HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request with no code needs the full suite, and with the built-in map so does one with code beside anything else"
 echo 'HARNESS_DOCS_ONLY_PATHS=""' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_has "an empty docs list declares nothing" "$OUT" "land on local evidence lands no change without tests"

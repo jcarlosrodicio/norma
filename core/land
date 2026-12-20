@@ -51,7 +51,7 @@
 #
 #   HARNESS_LAND_NO_CI    space-separated patterns of the paths CI does not run on -
 #                         its paths-ignore, in GitHub's syntax: ** crosses directories,
-#                         * and ? do not; no ! negation. A pull request touching only
+#                         * and ? do not; no ! negation, no [ ] class. A pull request touching only
 #                         those has no checks and never will; one touching anything
 #                         else waits for them, and a rename counts by both of its
 #                         names. Unset: every pull request waits for CI.
@@ -107,8 +107,10 @@
 #                         base, with no bypass actors: without it, what lands after
 #                         the check is merged in unverified. land does not check the
 #                         rule; it checks the outcome instead: after the merge, the
-#                         tree that landed must be the stamped one, or land fails
-#                         saying the base needs verifying - detected, not prevented. The base's gate sources the checkout's
+#                         tree that landed must be the stamped one, or land exits 3
+#                         - merged, never to be retried - saying the base needs
+#                         verifying, with a norma/landed status on the landed commit
+#                         (0.31.2) - detected, not prevented. The base's gate sources the checkout's
 #                         config.sh, so under Landing: agent a pull request that
 #                         could change it is the owner's: any change to
 #                         scripts/harness/ but a norma upgrade, whatever
@@ -394,12 +396,14 @@ mergeable() {
   echo UNKNOWN
 }
 
-# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A list of path patterns as one extended regular expression: * is any run of
+# characters but /, ? one character but /, ** crosses /, anything else is itself -
+# but [ and ], which make the pattern one that cannot be read (0.31.2, A5).
 path_regex() {
   set -f
-  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+  printf '%s\n' $1 | LC_ALL=C sed -e 's/[][]/[[:brackets-are-not-supported:]]/g' -e 's/[.+(){}|^$\]/\\&/g' \
     -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
-    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | LC_ALL=C paste -sd'|' -
   set +f
 }
 
@@ -969,7 +973,7 @@ needs_ci() {
   # which must not pass for "nothing CI runs on".
   [ $rc -eq 0 ] && return 0
   [ $rc -eq 1 ] && return 1
-  fail "HARNESS_LAND_NO_CI holds a pattern that cannot be read - nothing merged"
+  fail "HARNESS_LAND_NO_CI holds a pattern that cannot be read - a [ or ] is one; 'norma doctor' names it - nothing merged"
 }
 
 # The entries of a check list, one per line: the list's lines, each split at the
@@ -1214,13 +1218,67 @@ local_evidence() {
   ACCEPTED="accepted on local evidence: stamp tree $le_tree, mode $le_mode, run $le_run"
 }
 
+# Mode B, after the merge: the merge is done, so this is no refusal and never exits
+# 1 (0.31.2, Dec-2). Exit 3: whatever retries a land that failed must not retry
+# this one - the base now holds a tree nobody verified, or one nobody could check.
+# The incident goes where the owner looks, the first channel that takes it: a
+# norma/landed status on the commit it landed as - failure for a tree that is not
+# the verified one, error for one that could not be checked -, a comment on the
+# pull request, and a file in the git common directory when neither can be posted.
+# Every line of it is on stderr whatever happens. $1: failure|error, $2: what
+# happened, $3: the commit it landed as, or empty.
+landed_incident() {
+  li_state=$1
+  li_oid=$3
+  li_msg="$2 - verify $le_ref now, and do not land again until it is verified${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
+  # A write to stderr that fails - closed, a pipe nobody reads - aborts nothing:
+  # under set -eu it would end land with another status and no channel tried.
+  say "LANDED UNVERIFIED: $li_msg" >&2 || :
+  notify "landed unverified: $2"
+  li_data="repository=$REPO
+pull_request=$PR
+head=$HEAD
+base=$le_ref
+landed_commit=${li_oid:-unknown}
+verified_tree=$le_tree
+landed_tree=${lt_tree:-unknown}
+state=$li_state
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+  printf '%s\n' "$li_data" | sed 's/^/  /' >&2 || :
+  li_where=""
+  if [ -n "$li_oid" ]; then
+    if [ "$li_state" = failure ]; then
+      li_desc="#$PR: landed tree ${lt_tree%"${lt_tree#???????}"} is not the verified ${le_tree%"${le_tree#???????}"}"
+    else
+      li_desc="#$PR: the landed tree could not be checked against the verified one"
+    fi
+    gh api -X POST "repos/$REPO/statuses/$li_oid" -f state="$li_state" -f context=norma/landed \
+      -f description="$li_desc" >/dev/null 2>&1 && li_where="the norma/landed status ($li_state) on $li_oid"
+  fi
+  if [ -z "$li_where" ]; then
+    gh pr comment "$PR" -R "$REPO" --body "land: LANDED UNVERIFIED: $li_msg
+$li_data" >/dev/null 2>&1 && li_where="a comment on $REPO#$PR"
+  fi
+  if [ -z "$li_where" ]; then
+    li_dir=$(git rev-parse --git-common-dir 2>/dev/null) && li_dir=$(cd "$li_dir" 2>/dev/null && pwd -P) || li_dir=""
+    if [ -n "$li_dir" ]; then
+      li_file="$li_dir/norma/land-incidents/$(printf '%s' "$REPO" | tr -c 'A-Za-z0-9._-' '-')-$PR-$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo now).txt"
+      { mkdir -p "${li_file%/*}" && printf '%s\n%s\n' "$li_msg" "$li_data" > "$li_file"; } 2>/dev/null && li_where=$li_file
+    fi
+  fi
+  if [ -n "$li_where" ]; then say "the incident is recorded in $li_where" >&2 || :
+  else say "the incident could not be recorded anywhere: the lines above are its only record" >&2 || :
+  fi
+  exit 3
+}
+
 # Mode B, after the merge: the tree that landed must be the tree the stamp is for.
 # The base was the stamp's when local_evidence looked, and the merge is pinned to
 # the head, not to the base: without the server's strict rule, a pull request that
 # lands in between is combined with this one into a tree nobody verified. Whatever
 # the method - a merge commit, a squash, a rebase - the commit the pull request
 # landed as has the head's tree exactly when nothing else came in. Detected here,
-# not prevented: the merge is done, so land fails saying what to verify.
+# not prevented: the merge is done, so land reports the incident saying what to verify.
 landed_tree() {
   lt_oid=""
   for _ in 1 2 3 4 5 6; do
@@ -1228,14 +1286,15 @@ landed_tree() {
     case "$lt_oid" in ''|*[!0-9a-f]*) lt_oid="" ;; *) break ;; esac
     sleep 5
   done
+  lt_tree=""
   [ -n "$lt_oid" ] \
-    || fail "merged $REPO#$PR, but could not read the commit it landed as, so whether $le_ref holds the verified tree is not known - verify $le_ref${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
+    || landed_incident error "merged $REPO#$PR, but could not read the commit it landed as, so whether $le_ref holds the verified tree is not known" ""
   git fetch -q origin "+refs/heads/$le_ref:refs/remotes/origin/$le_ref" 2>/dev/null || true
   lt_tree=$(git rev-parse -q --verify "$lt_oid^{tree}" 2>/dev/null || true)
   [ -n "$lt_tree" ] \
-    || fail "merged $REPO#$PR as ${lt_oid%"${lt_oid#???????}"}, but could not read its tree, so whether $le_ref holds the verified tree is not known - verify $le_ref${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
+    || landed_incident error "merged $REPO#$PR as ${lt_oid%"${lt_oid#???????}"}, but could not read its tree, so whether $le_ref holds the verified tree is not known" "$lt_oid"
   [ "$lt_tree" = "$le_tree" ] \
-    || fail "merged $REPO#$PR, but $le_ref received tree $lt_tree, not the verified $le_tree: something landed on $le_ref between the check and the merge, and the two were combined unverified - verify $le_ref now${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
+    || landed_incident failure "merged $REPO#$PR, but $le_ref received tree $lt_tree, not the verified $le_tree: something landed on $le_ref between the check and the merge, and the two were combined unverified" "$lt_oid"
 }
 
 # Merges a pull request pinned to a head, with a method, then deletes its branch - after moving
