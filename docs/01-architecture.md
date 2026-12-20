@@ -1353,7 +1353,10 @@ The decisions inside it:
   - **Entries.** One per line, or separated by commas outside parentheses: a
     matrix job, `test (ubuntu-latest, 20)`, is one name, and a list written for
     0.31.0, `lint, test`, reads as it did. Names are matched exactly: a reusable
-    workflow's job, `build / test`, is one name too.
+    workflow's job, `build / test`, is one name too. An entry names a check, not
+    the one check: where several share the name - two workflows, or a job and a
+    commit status - one that passed satisfies it, whatever the others ended as
+    short of failing, which stops the merge before any entry is read.
   - **`<workflow> :: <job>` binds a check to the Actions workflow that ran it.**
     Not the `/` GitHub shows between them: that is already in the names of a
     reusable workflow's jobs.
@@ -1362,8 +1365,12 @@ The decisions inside it:
     with a job of the same name are told apart. **It is partial**: a workflow is
     a name, not a path or a hash, and a pull request that adds a workflow of that
     name satisfies it. It does not replace keeping `.github/workflows/` the
-    owner's. Without it, a check is matched by name alone. The split is at the
-    first ` :: `, so a workflow whose own name holds one cannot be bound.
+    owner's. Without it, a check is matched by name alone. Bound, an entry is
+    satisfied the same way within its workflow: a run of another event that was
+    skipped does not undo one that passed.
+  - **` :: ` is reserved by this syntax.** An entry holding it is always read as
+    bound, split at the first one: a check whose own name holds ` :: ` cannot be
+    required, and a workflow whose name holds one cannot be bound.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
