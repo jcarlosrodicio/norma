@@ -9009,6 +9009,7 @@ echo 'HARNESS_LAND_VERIFY="local"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "nor when land is on local evidence" "$OUT" "takes any green checks as green"
 assert_has "but on local evidence with no docs list it says documentation needs the full suite" "$OUT" "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS"
+assert_has "for a pull request with no code, and one with code beside anything else, with an example no test reads" "$OUT" "HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request with no code needs the full suite, and with the built-in map so does one with code beside anything else"
 echo 'HARNESS_DOCS_ONLY_PATHS=""' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_has "an empty docs list declares nothing" "$OUT" "land on local evidence lands no change without tests"

@@ -546,7 +546,7 @@ cmd_doctor() {
     fi
     if grep -Eq "^HARNESS_LAND_VERIFY=[\"']?local[\"']?([[:space:]]|#|\$)" scripts/harness/config.sh \
       && ! grep -Eq "^HARNESS_DOCS_ONLY_PATHS=[\"']?[[:space:]]*[^\"'[:space:]]" scripts/harness/config.sh; then
-      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/** README.md, say), or every pull request needs the full suite"
+      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/**, say), or every pull request with no code needs the full suite, and with the built-in map so does one with code beside anything else"
     fi
     # A [ or ] makes a path pattern one that cannot be read (0.31.2, A5): what its
     # list governs then fails closed on every run - the full suite, a deep review,

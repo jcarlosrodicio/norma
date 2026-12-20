@@ -558,17 +558,30 @@ git -c core.quotepath=true diff-tree -r --name-status --no-renames --ignore-subm
 - `--files` writes no stamp and leaves the existing one alone; with no authority
   commit it refuses (exit 2).
 
-**The verification-relevant set** is one reading, used identically by
-`--docs-only`, by `--changed` and by the hook's docs-only rule:
+**The verification-relevant set** is one reading, shared by `--docs-only`, by
+`--changed` and by the hook's docs-only rule:
 
 - a `HARNESS_CODE_PATHS` prefix (a directory, or a file at the root);
 - `scripts/harness/**` and `.githooks/**`, built in;
 - a `HARNESS_FULL_PATHS` or `HARNESS_SELECT_PATHS` pattern.
 
-The patterns are GitHub's glob syntax, matched without regard to case by a copy of
-`land`'s `path_regex` (a test keeps the copies identical): `*` and `?` do not
-cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
-`**/*.lock` is one anywhere.
+The impact map counts as code to both *(0.31.2, H-1)*: to the gate when the
+authority enables it, to the hook always - `impact.map` and the path
+`HARNESS_IMPACT_MAP` names, as git names it - so a map staged after a
+`--docs-only` run that judged only part of the change is refused at the commit.
+What the gate reads and the hook does not is the authority's policy: under mode B
+its `HARNESS_DOCS_ONLY_PATHS` and what no list can declare, and after a trust error
+no docs-only at all. The other way round, the hook counts the map even where the
+gate enables none - a project with its own `harness_select`, say.
+
+The pattern lists - full, select, docs, inert, and `land`'s - use one syntax, by a copy of `land`'s `path_regex` (a
+test keeps the copies identical). `HARNESS_FULL_PATHS` and `HARNESS_SELECT_PATHS`
+are matched without regard to case; `HARNESS_DOCS_ONLY_PATHS` and
+`HARNESS_REUSE_INERT_PATHS` with regard to it. The syntax looks like GitHub's glob
+syntax and is not quite it: `*` is any run of characters but `/`, `?` exactly one
+character but `/`, and `**` crosses `/` - so `*.lock` is a lockfile at the root,
+and `**.lock` or `**/*.lock` is one anywhere. Every other character is literal,
+`+`, `{}` and `!` included - but for `[` and `]`, which no list accepts.
 
 **No brackets** *(0.31.2, A5)*. Every list read with `path_regex` - the full,
 select, docs, inert, owner, deep and quick review lists and `HARNESS_LAND_NO_CI` -
@@ -638,8 +651,16 @@ outcome, not the "demonstrably inert" tier of the 0.30.0 proposal (§4.3). That
 tier's fixed exclusion list (manifests and tool configuration at any depth,
 `.gitignore`/`.gitattributes`, `openspec`, the impact map), `HARNESS_SHIPPED_PATHS`
 and the search for references were phase F3, which was never implemented. Under
-mode A, CI runs on the change whatever the gate says; under mode B, the list
-above is what stands in for F3.
+mode A, CI runs on the pull request whatever the local gate said - but what it
+runs is the project's workflow: with the `--changed` recipe of
+`docs/02-flows.md` ("Wiring CI") it runs the same selection, and the full suite
+runs only after the merge - on the push to the default branch, nightly, on a
+release - unless the pull request's CI runs `--full` itself. Under mode B, the list above stands in for F3
+**only for a change with no code**. In a change that touches code, a path beside
+it that is neither code nor declared documentation - off the list, or on it and
+excluded - is seen by the selector alone - besides `HARNESS_FULL_PATHS`:
+the built-in impact map makes it `FULL unmapped` since 0.31.2, and a project's
+own `harness_select` answers for it as it decides.
 
 **`verify --changed`, in order:**
 
@@ -1410,8 +1431,12 @@ The decisions inside it:
     A check that ends neutral by design is conditional, not required.
   - **Entries.** One per line, or separated by commas outside parentheses: a
     matrix job, `test (ubuntu-latest, 20)`, is one name, and a list written for
-    0.31.0, `lint, test`, reads as it did. Names are matched exactly: a reusable
-    workflow's job, `build / test`, is one name too. An entry names a check, not
+    0.31.0, `lint, test`, reads as it did. So a check whose name holds a comma
+    outside parentheses cannot be required: it is read as several entries, each
+    required on its own - a line is split at its commas too - so the list cannot
+    say what was meant. Rename such a job, or keep its comma inside parentheses.
+    Names are matched exactly: a reusable workflow's job, `build / test`, is one
+    name too. An entry names a check, not
     the one check: where several share the name - two workflows, or a job and a
     commit status - one that passed satisfies it, whatever the others ended as
     short of failing, which stops the merge before any entry is read.
@@ -1601,7 +1626,9 @@ change is deep there. It is what `run brief` puts in the review brief.
    separate mark is stored; `--review` prints the escalation when it posts that
    failure. A success at any round ≤ MAX escalates nothing.
 4. The status description is `tier=<t> min=<m> round=<r>/<max> blocking=<b> unresolved=<u>`,
-   `min` the minimum computed at `--review`, floor included. Rounds that cannot be
+   `min` the minimum computed at `--review`, floor included. `round` is F + 1
+   (item 2): passing verdicts are not counted, and the budget is spent by failing
+   ones - `failure` or `error` - alone. Rounds that cannot be
    counted are posted as `round=unknown/<max>`, and `--review` says the pull
    request is the owner's.
 
