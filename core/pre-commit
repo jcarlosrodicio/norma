@@ -27,10 +27,14 @@ NO_STAMP="No verification on record for this change.
 # HARNESS_CODE_PATHS as a regex, read as the gate reads it - the working tree's
 # list and the one at the commit in $1, together: an entry is a directory prefix
 # or an exact file, with every regex metacharacter escaped. The two must agree,
-# or one of them vouches for a commit the other would have refused. Empty when
-# neither config sets it.
+# or one of them vouches for a commit the other would have refused.
 code_pattern() {
-  cp_paths=$(config_list HARNESS_CODE_PATHS "${1:-}")
+  # The impact map is code to the gate when the authority enables it (0.31.2, H-1):
+  # impact.map, or what HARNESS_IMPACT_MAP names. This hook cannot tell whether it
+  # is enabled - that needs config.sh run - so every place a map could be counts,
+  # the conservative reading: the map is refused against a docs-only stamp whose
+  # run never saw it, as code is.
+  cp_paths="$(config_list HARNESS_CODE_PATHS "${1:-}") impact.map $(config_list HARNESS_IMPACT_MAP "${1:-}")"
   set -f
   set -- $cp_paths
   set +f
@@ -38,13 +42,15 @@ code_pattern() {
   printf '%s\n' "$@" | sed 's,/*$,,; s,[].^$*+?(){}|[\\],\\&,g' | paste -sd'|' -
 }
 
-# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A list of path patterns as one extended regular expression: * is any run of
+# characters but /, ? one character but /, ** crosses /, anything else is itself -
+# but [ and ], which make the pattern one that cannot be read (0.31.2, A5).
 # A copy of `land`'s and the gate's, byte for byte; the suite holds them to it.
 path_regex() {
   set -f
-  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+  printf '%s\n' $1 | LC_ALL=C sed -e 's/[][]/[[:brackets-are-not-supported:]]/g' -e 's/[.+(){}|^$\]/\\&/g' \
     -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
-    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | LC_ALL=C paste -sd'|' -
   set +f
 }
 
@@ -61,7 +67,7 @@ config_list() {
 }
 
 # The paths among the names on stdin that need tests, read as the gate reads them:
-# code (HARNESS_CODE_PATHS), the harness and the hook themselves, and what
+# code (HARNESS_CODE_PATHS and the impact map), the harness and the hook themselves, and what
 # HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS list - matched ignoring case, as the
 # gate does. $1 is the commit whose config.sh is trusted, or nothing. Fails on a
 # pattern grep cannot read: a list that matches nothing would vouch for anything.
