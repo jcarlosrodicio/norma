@@ -84,7 +84,10 @@
 #                         as fetched now and as GitHub reports it, and that covers
 #                         what the base's own gate, run with --explain, requires:
 #                         the full suite, every target it selects, or nothing past
-#                         docs-only. A pull request behind its base is refused,
+#                         docs-only - and docs-only only when the gate says every
+#                         path is on the default branch's HARNESS_DOCS_ONLY_PATHS
+#                         (0.31.1); with no such list, nothing lands untested.
+#                         A pull request behind its base is refused,
 #                         never updated. The acceptance is said in a comment on
 #                         the pull request. Self-attested (D9): nothing on the
 #                         server checks the stamp. It is meant for the server's
@@ -1121,7 +1124,13 @@ local_evidence() {
   esac
   # Compared as strings: the selection itself is the gate's, never repeated here.
   case "$le_sel" in
-    "docs-only - "*) ;;
+    # Untested only on the gate's word that every path is declared documentation
+    # (0.31.1, D8). Any other docs-only line - a gate from before, or one that
+    # does not say it - is a classification this land cannot rely on.
+    "docs-only - declared: "*) ;;
+    "docs-only - "*)
+      [ "$le_of" = full ] \
+        || fail "the gate of $le_ref says $REPO#$PR needs no tests, but not that every path is on its HARNESS_DOCS_ONLY_PATHS ($le_sel) - on local evidence that lands nothing untested: scripts/harness/verify --full; nothing merged" ;;
     "FULL "*|"none - "*)
       [ "$le_of" = full ] \
         || fail "the gate of $le_ref requires the full suite of $REPO#$PR ($le_sel), and the stamp is $le_mode - scripts/harness/verify --full; nothing merged" ;;

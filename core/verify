@@ -23,6 +23,7 @@ harness: name the tests that touch this task.
   scripts/harness/verify --changed         # the selection config.sh's harness_select computes
   scripts/harness/verify --full            # only for cross-cutting changes
   scripts/harness/verify --docs-only       # the change touches nothing that needs tests
+                                           # (under land's local evidence: only declared docs)
   scripts/harness/verify --reuse           # only inert paths changed since the last verification
   scripts/harness/verify --floor           # only report what may lower the bar
   scripts/harness/verify --files           # only print the change set a selector reads
@@ -742,6 +743,8 @@ if [ -n "$VERIFY_AUTH" ]; then
         printf "full=%s\n" "$(printf "%s " ${HARNESS_FULL_PATHS-})"
         printf "select=%s\n" "$(printf "%s " ${HARNESS_SELECT_PATHS-})"
         printf "inert=%s\n" "$(printf "%s " ${HARNESS_REUSE_INERT_PATHS-})"
+        printf "docs=%s\n" "$(printf "%s " ${HARNESS_DOCS_ONLY_PATHS-})"
+        printf "landverify=%s\n" "${HARNESS_LAND_VERIFY-}"
         printf "map=%s\n" "${HARNESS_IMPACT_MAP-impact.map}"
         case $(command -v harness_select 2>/dev/null || :) in
           harness_select) echo selector=yes ;;
@@ -821,6 +824,41 @@ fi
 VERIFY_INERT=""
 [ "$VERIFY_TRUST" != authority ] || VERIFY_INERT=$(flat "$(trusted inert)")
 
+# Under land's local evidence - the authority's HARNESS_LAND_VERIFY=local, mode B -
+# nothing but this gate's word stands between a change and the default branch, so
+# "nothing that needs tests changed" is not enough to land with no test (D8): every
+# path must also be one the authority declares documentation, on its
+# HARNESS_DOCS_ONLY_PATHS, and none of the paths no list can declare. A longer list
+# lowers the bar, so it is the authority's alone, as the inert list is; with none,
+# mode B lands no change without tests. Outside mode B, docs-only is what it was:
+# the hook, the selector and --changed still read it from the code paths and the
+# triggers alone - a known gap, documented, not closed here (0.31.1).
+VERIFY_MODE_B=no
+VERIFY_DOCS_LIST=""
+if [ "$VERIFY_TRUST" = authority ] && [ "$(trusted landverify)" = local ]; then
+  VERIFY_MODE_B=yes
+  VERIFY_DOCS_LIST=$(flat "$(trusted docs)")
+elif [ "$VERIFY_TRUST" = error ]; then
+  # The authority's config.sh exists and could not be evaluated: what it says -
+  # whether land takes local evidence, what it declares documentation - is not
+  # known, and no reading of its text stands in for evaluating it. Losing that
+  # cannot buy a narrower verification: nothing is documentation (0.31.1). With
+  # no authority commit, or one with no config.sh yet - a first install - there is
+  # no policy to have lost: docs-only is read from the code paths, as before.
+  VERIFY_MODE_B=unknown
+fi
+
+# What no list can call documentation: the files that tell an agent what to do or
+# what it may reach, the loop, the CI, and the review decisions - the paths land
+# keeps for the owner (its HARNESS_OWN_PATHS and REVIEW.md, the same text, which a
+# test keeps equal). Code, the harness, the hook and the full triggers are
+# relevant_names already; a name like a test's is the floor guard's.
+VERIFY_POLICY_PATHS="scripts/harness/** .githooks/** docs/harness/** .github/workflows/**
+  **/.agents/** **/.claude/** **/AGENTS.md **/AGENTS.override.md **/CLAUDE.md
+  **/CLAUDE.local.md **/.mcp.json **/.codex/** **/.opencode/** **/opencode.json
+  **/opencode.jsonc **/.pi/** **/.cursor/mcp.json **/.vscode/mcp.json
+  **/GEMINI.md **/.cursor/rules/** .github/copilot-instructions.md **/REVIEW.md"
+
 # HARNESS_CODE_PATHS as a regex. An entry is a directory prefix or an exact file.
 # Matching only the prefix left code at the repository root invisible - a Go
 # main.go, a compose file - so a change that could take the whole thing down
@@ -851,6 +889,39 @@ relevant_names() {
   rn_code=$(printf '%s\n' "$rn_in" | code_names) || return 1
   rn_full=$(printf '%s\n' "$rn_in" | full_triggers) || return 1
   printf '%s\n%s\n' "$rn_code" "$rn_full" | awk '$0 != "" && !seen[$0]++'
+}
+
+# The names on stdin that land's local evidence cannot take as documentation: off
+# the authority's HARNESS_DOCS_ONLY_PATHS - every one, when it declares none - or on
+# it and still code, a full trigger, a policy file or named like a test, whatever
+# the list says. The list is matched with regard to case, the narrower reading; the
+# policy files ignoring it, as land matches them. Answers 1 only when a pattern
+# cannot be read.
+docs_undeclared() {
+  du_in=$(cat)
+  du_rel=$(printf '%s\n' "$du_in" | relevant_names) || return 1
+  du_test=$(printf '%s\n' "$du_in" | grep -E "$FLOOR_TEST") || [ $? -eq 1 ] || return 1
+  du_pol=$(printf '%s\n' "$du_in" | grep -Ei "^($(path_regex "$VERIFY_POLICY_PATHS"))\$") || [ $? -eq 1 ] || return 1
+  if [ -n "$VERIFY_DOCS_LIST" ]; then
+    du_out=$(printf '%s\n' "$du_in" | grep -Ev "^($(path_regex "$VERIFY_DOCS_LIST"))\$") || [ $? -eq 1 ] || return 1
+  else
+    du_out=$du_in
+  fi
+  printf '%s\n%s\n%s\n%s\n' "$du_rel" "$du_test" "$du_pol" "$du_out" | awk '$0 != "" && !seen[$0]++'
+}
+
+# Why a change that needs no tests by the code paths still needs them under mode
+# B, and the way out: the full suite, which every reading accepts. $1: the paths.
+docs_not_declared() {
+  echo "  Under land's local evidence (the default branch's HARNESS_LAND_VERIFY=local), a change lands"
+  echo "  with no tests only when every path is on the default branch's HARNESS_DOCS_ONLY_PATHS, and"
+  echo "  none is code, a full trigger, a policy file or named like a test."
+  [ -n "$VERIFY_DOCS_LIST" ] || echo "  The default branch declares no HARNESS_DOCS_ONLY_PATHS."
+  if [ -n "$1" ]; then
+    echo "  Not declared:"
+    printf '%s\n' "$1" | sed 's/^/    /'
+  fi
+  echo "  Verify it with the full suite: scripts/harness/verify --full (--changed runs it too)."
 }
 
 # A pattern grep cannot read would match nothing, and a list that matches nothing
@@ -1389,6 +1460,30 @@ if [ "$1" = "--docs-only" ]; then
     printf 'The harness, the hook, config.sh, HARNESS_FULL_PATHS and HARNESS_SELECT_PATHS need the full suite:\n  scripts/harness/verify --full\n' >&2
     exit 2
   fi
+  # Under mode B the change must be documentation by the authority's word - the
+  # whole change, from the authority to this tree, which is what land judges: what
+  # is staged alone would let a commit through that land then refuses.
+  if [ "$VERIFY_MODE_B" = unknown ]; then
+    echo "harness: --docs-only refused." >&2
+    echo "  The default branch's config.sh could not be evaluated in an empty directory (a trust error)," >&2
+    echo "  so what it declares documentation is not known, and nothing is. Its top level must be" >&2
+    echo "  self-contained (docs/01-architecture.md, \"Fail closed\"). Until it is, verify with the full" >&2
+    echo "  suite - scripts/harness/verify --full, recorded as the --full it is, with trust=error in its" >&2
+    echo "  event. It grants nothing a readable config.sh would not: land, unable to evaluate it either," >&2
+    echo "  leaves the merge to the owner." >&2
+    exit 2
+  fi
+  if [ "$VERIFY_MODE_B" = yes ]; then
+    VT_WHOLE=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") \
+      || { echo "harness: --docs-only - git could not list the change" >&2; exit 2; }
+    VT_UNDECLARED=$(printf '%s\n%s\n' "$VT_WHOLE" "$VT_CHANGED" | awk '$0 != "" && !seen[$0]++' | docs_undeclared) \
+      || { echo "harness: --docs-only - a HARNESS_DOCS_ONLY_PATHS or policy pattern cannot be read" >&2; exit 2; }
+    if [ -n "$VT_UNDECLARED" ] || [ -z "$VERIFY_DOCS_LIST" ]; then
+      echo "harness: --docs-only refused." >&2
+      docs_not_declared "$VT_UNDECLARED" >&2
+      exit 2
+    fi
+  fi
 fi
 
 # The verdict on the change, for --changed, for a named run while a selector is
@@ -1403,6 +1498,7 @@ VERIFY_CS=""
 VERIFY_CS_STATE=""
 VERIFY_TRIGGER=""
 VERIFY_NEEDS=""
+VERIFY_DOCS_OUT=""
 VERIFY_SELECTING=no
 if [ -n "$VERIFY_UNDETERMINED" ]; then
   # A merge whose two histories share no ancestor: which policy governs the commit it
@@ -1434,6 +1530,21 @@ elif [ "$1" = "--changed" ] || [ "$1" = "--explain" ] || { [ "$VERIFY_ENABLED" !
         VERIFY_NEEDS=tests
       fi ;;
   esac
+  # Under mode B, needing no tests by the code paths is not enough: what is not on
+  # the authority's HARNESS_DOCS_ONLY_PATHS - everything, when it declares none -
+  # runs the full suite, a trigger like any other, so --explain, --changed and land
+  # all say the same thing and the way out is one every reading accepts.
+  if [ "$VERIFY_NEEDS" = none ] && [ "$VERIFY_MODE_B" != no ]; then
+    vt_docs_in=""
+    [ "$VERIFY_CS_STATE" = empty ] || vt_docs_in=$vt_names
+    if ! VERIFY_DOCS_OUT=$(printf '%s\n' "$vt_docs_in" | docs_undeclared); then
+      VERIFY_NEEDS=""
+      VERIFY_TRIGGER=docs_unreadable
+    elif [ -n "$VERIFY_DOCS_OUT" ] || [ -z "$VERIFY_DOCS_LIST" ]; then
+      VERIFY_NEEDS=""
+      VERIFY_TRIGGER=docs_undeclared
+    fi
+  fi
   # A trust error decides nothing narrower than the full suite, whatever the
   # trigger: the stamp says so, so it is never read as a --full somebody asked for.
   if [ "$VERIFY_TRUST" = error ] && [ "$VERIFY_NEEDS" != none ]; then VERIFY_TRIGGER=trust_error; fi
@@ -1441,7 +1552,8 @@ fi
 readonly VERIFY_AUTH VERIFY_TRUST VERIFY_ENABLED VERIFY_CODE_PATHS VERIFY_FULL_PATHS VERIFY_SELECT_PATHS \
   VERIFY_CODE_RE VERIFY_MECHANISMS VERIFY_T0 VERIFY_CS VERIFY_CS_STATE VERIFY_TRIGGER VERIFY_NEEDS VERIFY_SELECTING \
   VERIFY_INERT VERIFY_EV_TEXT VERIFY_EV_OF VERIFY_EV_EVIDENCE VERIFY_EV_SELECTION VERIFY_EV_TARGETS VERIFY_EV_DELTA \
-  VERIFY_EV_HINT VERIFY_UNDETERMINED VERIFY_MAP VERIFY_CONF_AT_START VERIFY_AUTH_KEY
+  VERIFY_EV_HINT VERIFY_UNDETERMINED VERIFY_MAP VERIFY_CONF_AT_START VERIFY_AUTH_KEY \
+  VERIFY_MODE_B VERIFY_DOCS_LIST VERIFY_DOCS_OUT VERIFY_POLICY_PATHS
 
 # Sourced with the policy lists unset: a value the caller exported is not the
 # project's, and would read differently here and in the hook.
@@ -2009,8 +2121,17 @@ explain() {
   if [ -n "$VERIFY_TRIGGER" ]; then
     echo "harness: selection: FULL $VERIFY_TRIGGER - a mandatory trigger, before any selector"
     echo "harness: profile: full - FULL $VERIFY_TRIGGER, a mandatory trigger"
+    case $VERIFY_TRIGGER in
+      docs_unreadable) echo "  A HARNESS_DOCS_ONLY_PATHS or policy pattern cannot be read." ;;
+      docs_undeclared) docs_not_declared "$VERIFY_DOCS_OUT" ;;
+    esac
   elif [ "$VERIFY_NEEDS" != tests ]; then
-    echo "harness: selection: docs-only - nothing that needs tests changed"
+    # land, under mode B, takes no other docs-only line as one it may land untested.
+    if [ "$VERIFY_MODE_B" = yes ]; then
+      echo "harness: selection: docs-only - declared: every changed path is on the default branch's HARNESS_DOCS_ONLY_PATHS"
+    else
+      echo "harness: selection: docs-only - nothing that needs tests changed"
+    fi
     echo "harness: profile: checks - the docs-only outcome: static gates, no tests"
   elif [ "$VERIFY_ENABLED" = no ]; then
     echo "harness: selection: none - no selector is enabled on the default branch, so a named run"
@@ -2278,6 +2399,7 @@ if [ -n "$VERIFY_FULL" ] && [ "$VERIFY_FULL" != --full ]; then
   RECORD_MODE=full
   RECORD_SELECTION="FULL $VERIFY_FULL"
   echo "harness: the selection falls back to the full suite: FULL $VERIFY_FULL"
+  [ "$VERIFY_FULL" != docs_undeclared ] || docs_not_declared "$VERIFY_DOCS_OUT"
 elif [ -z "$VERIFY_FULL" ]; then
   RECORD_SELECTION=$*
 fi

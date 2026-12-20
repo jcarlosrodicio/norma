@@ -527,9 +527,13 @@ cmd_doctor() {
     if grep -q 'TODO' scripts/harness/config.sh; then warn "config.sh still contains TODO"; fi
     # Under mode A, land takes any set of green checks as green: one with the code's
     # workflow switched off on the server lands what nothing built.
-    if ! grep -q '^HARNESS_LAND_VERIFY=local' scripts/harness/config.sh \
+    if ! grep -Eq "^HARNESS_LAND_VERIFY=[\"']?local[\"']?([[:space:]]|#|\$)" scripts/harness/config.sh \
       && ! grep -q '^HARNESS_LAND_REQUIRED_CHECKS=' scripts/harness/config.sh; then
       warn "land waits for CI and takes any green checks as green - name the ones that build the code in HARNESS_LAND_REQUIRED_CHECKS, or land on local evidence (HARNESS_LAND_VERIFY=local) when CI is off"
+    fi
+    if grep -Eq "^HARNESS_LAND_VERIFY=[\"']?local[\"']?([[:space:]]|#|\$)" scripts/harness/config.sh \
+      && ! grep -Eq "^HARNESS_DOCS_ONLY_PATHS=[\"']?[[:space:]]*[^\"'[:space:]]" scripts/harness/config.sh; then
+      warn "land on local evidence lands no change without tests, documentation included - declare the paths no test reads in HARNESS_DOCS_ONLY_PATHS (docs/** README.md, say), or every pull request needs the full suite"
     fi
   else
     bad "scripts/harness/config.sh missing" "run 'norma install'"
