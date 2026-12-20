@@ -384,9 +384,10 @@ Then:
 
      **Exit 4: `land` could not tell whether its merge landed** - its first line
      is `land: MERGE OUTCOME UNKNOWN:`. Never run `land` again blind: read the
-     state once, with the `gh pr view` its message gives. `MERGED`: run `land`
-     again once - it checks what merged and never merges twice - and its exit is
-     the outcome. `OPEN` or `CLOSED`: nothing merged, handled as an exit 1. Either
+     state once, with the `gh pr view` its message gives. `MERGED`, under mode B:
+     run `land` again once - it checks what merged and never merges twice - and its
+     exit is the outcome; under mode A a run again cannot accredit it, so the head
+     the message names tells whether it is this merge, and that is reported. `OPEN` or `CLOSED`: nothing merged, handled as an exit 1. Either
      way, report it with `land`'s lines - in the report and in the autonomy log.
 
      When either of the first two runs out, stop at the open pull request: that is escalation

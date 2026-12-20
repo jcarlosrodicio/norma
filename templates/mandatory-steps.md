@@ -249,8 +249,9 @@ it - is `owner`. Changing it is the owner's decision, merged like any other chan
   base holds a tree nobody verified, or one it could not check - never run it again;
   the base is verified and the owner told at once. Exit 4: `land` asked GitHub to
   merge and could not tell whether it did - never run it again blind: read the
-  state as its message says; `MERGED`, run it again, which checks the merge and
-  never merges twice; `OPEN` or `CLOSED`, nothing merged, as for exit 1. Never `--admin`, never a
+  state as its message says; `MERGED`, under mode B run it again, which checks the
+  merge and never merges twice - under mode A the head the message names tells
+  whether it is this merge, and the owner is told; `OPEN` or `CLOSED`, nothing merged, as for exit 1. Never `--admin`, never a
   force-push, never a merge around `land`. The owner keeps one pull request open by saying so for that
   task, and then it is `owner` for that one. Even under `agent`, the change can
   make a pull request the owner's: one that touches the harness itself

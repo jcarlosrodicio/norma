@@ -7354,7 +7354,7 @@ assert_no "merging nothing" "$LOG" "pr merge"
 # What this checkout cannot read is no fact about the merge: 1, nothing posted -
 # the base it cannot fetch, the head, the base's name, the commit it landed as.
 lb_url=$(git remote get-url origin)
-git remote set-url origin "$R.remote/nowhere"
+git remote set-url origin "$R.remote/nowhere/me/app.git"
 landing 7
 git remote set-url origin "$lb_url"
 assert_eq "a base this checkout cannot fetch leaves it unjudged: 1" "$RC" 1

@@ -993,8 +993,10 @@ outcome_unknown() {
 # landed as has the head's tree exactly when nothing else came in. Detected here,
 # not prevented: the merge is done, so land reports the incident saying what to verify.
 landed_tree() {
-  lt_oid=""
-  for _ in 1 2 3 4 5 6; do
+  # A run again has read it already: not read again, so a read that fails now
+  # cannot turn what was read into an incident.
+  lt_oid=${rc_oid:-}
+  [ -n "$lt_oid" ] || for _ in 1 2 3 4 5 6; do
     lt_oid=$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q .mergeCommit.oid 2>/dev/null || true)
     case "$lt_oid" in ''|*[!0-9a-f]*) lt_oid="" ;; *) break ;; esac
     sleep 5
