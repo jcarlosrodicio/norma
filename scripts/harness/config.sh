@@ -6,7 +6,8 @@
 # directly when not.
 
 # Everything that ships or is tested. `docs/`, `README.md` and `AGENTS.md` are
-# outside, so a documentation commit can use --docs-only. `VERSION` is inside: the
+# outside the code paths - which of them a commit may verify --docs-only is the
+# list further down, HARNESS_DOCS_ONLY_PATHS. `VERSION` is inside: the
 # CLI, land and the suite read it, and under land on local evidence a path that is
 # neither code nor declared documentation runs the full suite anyway (0.31.2,
 # Dec-1) - impact.map maps it FULL, so that reason is the map's own.

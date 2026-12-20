@@ -1813,8 +1813,8 @@ END {
     hint = 1
   }
   if (hint) {
-    say("  Under land on local evidence the map selects for code alone. Declare the path documentation on the")
-    say("  default branch (HARNESS_DOCS_ONLY_PATHS), or make it code (HARNESS_CODE_PATHS) and map it.")
+    say("Under land on local evidence the map selects for code alone. Declare the path documentation on the")
+    say("default branch (HARNESS_DOCS_ONLY_PATHS), or make it code (HARNESS_CODE_PATHS) and map it.")
   }
   if (mode == "explain") exit 0
   if (full != "") { print "FULL " full; exit 0 }
@@ -2073,8 +2073,11 @@ impact_select() {
   # - a fixture a test reads, a manifest - is FULL unmapped, whatever a rule of
   # either map says about it (0.31.2, Dec-1). The awk leaves out the code.
   is_undecl=""
-  if [ "$VERIFY_MODE_B" = yes ]; then
-    is_undecl=$(printf '%s\n' "$is_all" | docs_undeclared) || return 1
+  if [ "$VERIFY_MODE_B" = yes ] && ! is_undecl=$(printf '%s\n' "$is_all" | docs_undeclared); then
+    # The documentation list, not the map, is what cannot be read: said as such.
+    if [ "$1" = explain ]; then echo "  a HARNESS_DOCS_ONLY_PATHS or policy pattern cannot be read -> FULL docs_unreadable"
+    else echo "FULL docs_unreadable"; fi
+    return 0
   fi
   is_base=$(git show "$VERIFY_AUTH:$VERIFY_MAP") || return 1
   # Only the base's map declares `sections` - the head's word can add a line and

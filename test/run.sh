@@ -3227,7 +3227,7 @@ map_b_repo() {
   map_repo "${1:-$IMPACT_BASE}"
   git switch -q master
   printf '%s\n' 'HARNESS_LAND_VERIFY=local' 'HARNESS_DOCS_ONLY_PATHS="docs/** **/*.md"' \
-    'HARNESS_REUSE_INERT_PATHS="reports/**"' >> scripts/harness/config.sh
+    'HARNESS_REUSE_INERT_PATHS="reports/**"' ${2:+"$2"} >> scripts/harness/config.sh
   git add -A && git -c core.hooksPath=/dev/null commit -qm authority
   git switch -q feature && git reset -q --hard master
 }
@@ -3275,6 +3275,44 @@ echo agents > AGENTS.md
 gate --changed
 assert_eq "mode B, map: a policy file the list matches is not documentation either" "$(stamp_field selection)" "FULL unmapped:AGENTS.md"
 done_repo
+map_b_repo
+echo x >> src/pay/a.ts
+mkdir -p docs && echo t > docs/a.test.md
+gate --changed
+assert_eq "mode B, map: nor is a name like a test's the list matches" "$(stamp_field selection)" "FULL unmapped:docs/a.test.md"
+done_repo
+map_b_repo "$IMPACT_BASE" 'HARNESS_DOCS_ONLY_PATHS=""'
+echo x >> src/pay/a.ts
+mkdir -p docs && echo guide > docs/guide.md
+gate --changed
+assert_eq "mode B, map: with no list, no document beside code is declared" "$(stamp_field selection)" "FULL unmapped:docs/guide.md"
+done_repo
+map_b_repo "$IMPACT_BASE" 'HARNESS_DOCS_ONLY_PATHS="docs/[draft"'
+echo x >> src/pay/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate --explain
+assert_has "mode B, map: a list that cannot be read is said as such" "$OUT" "harness: selection: FULL docs_unreadable"
+done_repo
+map_b_repo
+echo x >> src/pay/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate unit
+assert_has "mode B, map: a named run is held to it too" "$OUT" "STUB all"
+done_repo
+
+# A project's own harness_select is asked as before under mode B: it answers for
+# every path it is given, code or not.
+sel_repo; with_ctx
+git switch -q master
+printf '%s\n' 'HARNESS_LAND_VERIFY=local' 'HARNESS_DOCS_ONLY_PATHS="docs/**"' >> scripts/harness/config.sh
+git add -A && git -c core.hooksPath=/dev/null commit -qm authority
+git switch -q feature && git reset -q --hard master
+echo changed >> src/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate --changed
+assert_eq "mode B, a project's harness_select: its answer stands beside a fixture" "$(stamp_field selection)" "spec/a.test.ts"
+assert_has "and it was given the fixture" "$(cat "$SIG/selector.in")" "fixtures/users.json"
+done_sel
 
 # Outside mode B nothing changes: the map selects from the code.
 map_repo
