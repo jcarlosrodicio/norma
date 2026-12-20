@@ -212,12 +212,12 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   to a dependency manifest, a lockfile or a toolchain pin outside the code paths
   then runs no tests. It quotes the list of the profile detected for the stack,
   which every profile sets since 0.31.1 and a `config.sh` written before has
-  commented out. Read as written, and only in the double-quoted form the hook
-  reads, so a single-quoted list warns too;
+  commented out. Read as written, and the value must open with a double quote,
+  as the hook reads it, so a single-quoted list warns too;
 - a **warning** under `HARNESS_LAND_VERIFY=local` with no
   `HARNESS_DOCS_ONLY_PATHS` (0.31.1): mode B then lands no change without tests,
-  documentation included, so every pull request needs the full suite. Read the
-  same way;
+  documentation included, so every pull request needs the full suite. Read as
+  written, in single or double quotes;
 - the hook armed, by asking the gate - `scripts/harness/verify --check-hook`, the
   one implementation of that check. A gate from before 0.29.0 would read the flag
   as a test target, so with one of those doctor checks the old way, `.githooks/`

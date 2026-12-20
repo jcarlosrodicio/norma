@@ -1368,9 +1368,10 @@ The decisions inside it:
     owner's. Without it, a check is matched by name alone. Bound, an entry is
     satisfied the same way within its workflow: a run of another event that was
     skipped does not undo one that passed.
-  - **` :: ` is reserved by this syntax.** An entry holding it is always read as
-    bound, split at the first one: a check whose own name holds ` :: ` cannot be
-    required, and a workflow whose name holds one cannot be bound.
+  - **` :: ` is reserved by this syntax.** An entry that still holds it once its
+    ends are trimmed is read as bound, split at the first one: a check whose own
+    name holds ` :: ` cannot be required, and a workflow whose name holds one
+    cannot be bound.
 - **The companion goes second, and only after the first merged.** Documentation
   describing code that was never merged is worse than documentation that lags a
   minute. A companion that conflicts stops `land` with the first one merged and
