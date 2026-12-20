@@ -3218,6 +3218,83 @@ gate unit
 assert_has "and a named run runs what it names" "$OUT" "STUB selected: unit"
 done_repo
 
+# Mode B with the map (0.31.2, Dec-1): land merges on this gate's word, and the map
+# computes from the code paths alone - so a path beside the code that is neither
+# code nor documentation the authority declares, a fixture a test reads, would
+# land with that test never run. Each such path is FULL unmapped, whatever a rule
+# of either map says about it.
+map_b_repo() {
+  map_repo "${1:-$IMPACT_BASE}"
+  git switch -q master
+  printf '%s\n' 'HARNESS_LAND_VERIFY=local' 'HARNESS_DOCS_ONLY_PATHS="docs/** **/*.md"' \
+    'HARNESS_REUSE_INERT_PATHS="reports/**"' >> scripts/harness/config.sh
+  git add -A && git -c core.hooksPath=/dev/null commit -qm authority
+  git switch -q feature && git reset -q --hard master
+}
+map_b_repo
+echo x >> src/pay/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate --explain
+assert_has "mode B, map: a path beside code that is not declared documentation runs the full suite" "$OUT" \
+  "harness: selection: FULL unmapped:fixtures/users.json"
+assert_has "saying why" "$OUT" \
+  "fixtures/users.json: not code, and not documentation the default branch declares -> FULL unmapped:fixtures/users.json"
+assert_has "and the ways out" "$OUT" "HARNESS_DOCS_ONLY_PATHS"
+gate --changed
+assert_eq "--changed runs it full" "$(stamp_field selection)" "FULL unmapped:fixtures/users.json"
+assert_has "the full suite, said" "$OUT" "STUB all"
+done_repo
+
+map_b_repo
+echo x >> src/pay/a.ts
+mkdir -p docs && echo guide > docs/guide.md
+gate --changed
+assert_has "mode B, map: a declared document beside code leaves the map's selection" "$OUT" "STUB selected: spec/pay.test.ts"
+assert_eq "recorded as a selection" "$(stamp_field mode)" "changed"
+done_repo
+
+# The base's rules do not classify such a path: a NONE there would send it to the
+# floor, and a rule naming use cases would select from a map that knows the code.
+map_b_repo "$IMPACT_BASE
+path fixtures/** pay
+path vendor/** NONE
+floor spec/smoke.test.ts"
+echo x >> src/pay/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate --changed
+assert_eq "mode B, map: a base rule naming use cases does not classify it" "$(stamp_field selection)" "FULL unmapped:fixtures/users.json"
+rm -r fixtures
+mkdir -p vendor && echo v > vendor/v.js
+gate --changed
+assert_eq "nor does a base NONE send it to the floor" "$(stamp_field selection)" "FULL unmapped:vendor/v.js"
+done_repo
+
+map_b_repo
+echo x >> src/pay/a.ts
+echo agents > AGENTS.md
+gate --changed
+assert_eq "mode B, map: a policy file the list matches is not documentation either" "$(stamp_field selection)" "FULL unmapped:AGENTS.md"
+done_repo
+
+# Outside mode B nothing changes: the map selects from the code.
+map_repo
+echo x >> src/pay/a.ts
+mkdir -p fixtures && echo '{}' > fixtures/users.json
+gate --changed
+assert_has "outside mode B, a fixture beside code leaves the map's selection" "$OUT" "STUB selected: spec/pay.test.ts"
+done_repo
+
+# A reuse asks the selector what the change requires now: an inert path that is
+# not declared documentation requires the full suite, which a selection did not run.
+map_b_repo
+echo x >> src/pay/a.ts
+gate --changed
+mkdir -p reports && echo r > reports/r.txt
+gate --reuse
+assert_eq "mode B, map: --reuse of a selection across an undeclared inert path refuses" "$RC" 2
+assert_has "saying the full suite is required" "$OUT" "requires the full suite for this change (FULL unmapped:reports/r.txt)"
+done_repo
+
 # ---- `sections`: a changed file selects by its own sections (0.30.0) ----
 # The authority's map declares one for a stub suite whose sections sit at fixed
 # lines, so a test can edit a body, a marker, or the gap between two sections:
