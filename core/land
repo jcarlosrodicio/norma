@@ -107,8 +107,10 @@
 #                         base, with no bypass actors: without it, what lands after
 #                         the check is merged in unverified. land does not check the
 #                         rule; it checks the outcome instead: after the merge, the
-#                         tree that landed must be the stamped one, or land fails
-#                         saying the base needs verifying - detected, not prevented. The base's gate sources the checkout's
+#                         tree that landed must be the stamped one, or land exits 3
+#                         - merged, never to be retried - saying the base needs
+#                         verifying, with a norma/landed status on the landed commit
+#                         (0.31.2) - detected, not prevented. The base's gate sources the checkout's
 #                         config.sh, so under Landing: agent a pull request that
 #                         could change it is the owner's: any change to
 #                         scripts/harness/ but a norma upgrade, whatever
@@ -1227,7 +1229,9 @@ landed_incident() {
   li_state=$1
   li_oid=$3
   li_msg="$2 - verify $le_ref now, and do not land again until it is verified${CO_PR:+; $CO_REPO#$CO_PR was not merged}"
-  say "LANDED UNVERIFIED: $li_msg" >&2
+  # A write to stderr that fails - closed, a pipe nobody reads - aborts nothing:
+  # under set -eu it would end land with another status and no channel tried.
+  say "LANDED UNVERIFIED: $li_msg" >&2 || :
   notify "landed unverified: $2"
   li_data="repository=$REPO
 pull_request=$PR
@@ -1238,13 +1242,13 @@ verified_tree=$le_tree
 landed_tree=${lt_tree:-unknown}
 state=$li_state
 at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
-  printf '%s\n' "$li_data" | sed 's/^/  /' >&2
+  printf '%s\n' "$li_data" | sed 's/^/  /' >&2 || :
   li_where=""
   if [ -n "$li_oid" ]; then
     if [ "$li_state" = failure ]; then
-      li_desc="landed tree ${lt_tree%"${lt_tree#???????}"} is not the verified ${le_tree%"${le_tree#???????}"}"
+      li_desc="#$PR: landed tree ${lt_tree%"${lt_tree#???????}"} is not the verified ${le_tree%"${le_tree#???????}"}"
     else
-      li_desc="the landed tree could not be checked against the verified one"
+      li_desc="#$PR: the landed tree could not be checked against the verified one"
     fi
     gh api -X POST "repos/$REPO/statuses/$li_oid" -f state="$li_state" -f context=norma/landed \
       -f description="$li_desc" >/dev/null 2>&1 && li_where="the norma/landed status ($li_state) on $li_oid"
@@ -1260,8 +1264,8 @@ $li_data" >/dev/null 2>&1 && li_where="a comment on $REPO#$PR"
       { mkdir -p "${li_file%/*}" && printf '%s\n%s\n' "$li_msg" "$li_data" > "$li_file"; } 2>/dev/null && li_where=$li_file
     fi
   fi
-  if [ -n "$li_where" ]; then say "the incident is recorded in $li_where" >&2
-  else say "the incident could not be recorded anywhere: the lines above are its only record" >&2
+  if [ -n "$li_where" ]; then say "the incident is recorded in $li_where" >&2 || :
+  else say "the incident could not be recorded anywhere: the lines above are its only record" >&2 || :
   fi
   exit 3
 }

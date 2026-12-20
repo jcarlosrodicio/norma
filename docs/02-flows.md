@@ -755,8 +755,9 @@ the rule - its automated check is deferred (see the proposal's server-side
 preconditions), and a private repository on GitHub's free plan cannot have one at
 all (the rules API answers 403). What `land` checks instead is the outcome: after
 the merge, the commit the pull request landed as must carry the stamped tree, and
-when something landed in between it does not - `land` fails, naming the tree that
-landed and saying to verify the base. That detects the race; it does not prevent
+when something landed in between it does not - `land` exits 3 *(0.31.2; 1 before)*,
+naming the tree that landed, saying to verify the base, and recording the incident
+(the refusal table above says where). That detects the race; it does not prevent
 it.
 Before merging, `land` prints `accepted on local evidence: stamp tree <t>, mode <m>,
 run <id>` and posts it as a comment on the pull request; a comment that cannot be

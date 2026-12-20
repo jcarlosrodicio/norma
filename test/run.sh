@@ -6783,11 +6783,26 @@ LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE"
 landing 7
 assert_eq "a landed commit whose tree cannot be read exits 3" "$RC" 3
 assert_has "an error status on it: not checked is not a divergence" "$LOG" \
-  "api -X POST repos/me/app/statuses/$LB_GONE -f state=error -f context=norma/landed -f description=the landed tree could not be checked against the verified one"
+  "api -X POST repos/me/app/statuses/$LB_GONE -f state=error -f context=norma/landed -f description=#7: the landed tree could not be checked against the verified one"
 assert_has "saying where it is recorded" "$OUT" "the incident is recorded in the norma/landed status (error) on $LB_GONE"
 assert_no "and no comment then" "$LOG" "--body land: LANDED"
 assert_has "every fact on stderr" "$OUT" "landed_commit=$LB_GONE"
 assert_has "the tree to verify among them" "$OUT" "verified_tree=$LANDING_TREE"
+# The facts are on stderr, and a stderr nobody can write to stops no channel.
+set +e
+LB_ERR=$(env GH_TOKEN= GITHUB_TOKEN= HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE FAKE_LOG="$R/gh.log" \
+  PATH="$FAKE_BIN:$PATH" sh scripts/harness/land 7 2>&1 >/dev/null)
+set -e
+assert_has "on stderr: the first line" "$LB_ERR" "land: LANDED UNVERIFIED: merged me/app#7 as 0123456"
+assert_has "on stderr: the facts" "$LB_ERR" "verified_tree=$LANDING_TREE"
+: > "$R/gh.log"
+set +e
+env GH_TOKEN= GITHUB_TOKEN= HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE FAKE_LOG="$R/gh.log" \
+  PATH="$FAKE_BIN:$PATH" sh scripts/harness/land 7 >/dev/null 2>&-
+RC=$?
+set -e
+assert_eq "with stderr closed it still exits 3" "$RC" 3
+assert_has "and still posts the status" "$(cat "$R/gh.log")" "statuses/$LB_GONE -f state=error -f context=norma/landed"
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_OID=$LB_GONE LANDED_STATUS_FAIL=1"
 landing 7
 assert_eq "a status that cannot be posted still exits 3" "$RC" 3
@@ -6812,7 +6827,7 @@ LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_RACE=1"
 landing 7 me/site#3
 assert_eq "a merge combined with what landed in between exits 3" "$RC" 3
 assert_has "a failure status on the commit it landed as" "$LOG" \
-  "api -X POST repos/me/app/statuses/$(cat "$R/gh.log.merged" 2>/dev/null) -f state=failure -f context=norma/landed -f description=landed tree "
+  "api -X POST repos/me/app/statuses/$(cat "$R/gh.log.merged" 2>/dev/null) -f state=failure -f context=norma/landed -f description=#7: landed tree $(git --git-dir="$LB_REMOTE" rev-parse "$(cat "$R/gh.log.merged" 2>/dev/null)^{tree}" | cut -c1-7) is not the verified $(echo "$LANDING_TREE" | cut -c1-7)"
 assert_has "after merging" "$LOG" "pr merge 7 -R me/app"
 assert_has "saying the tree that landed is not the verified one" "$OUT" "something landed on master between the check and the merge, and the two were combined unverified - verify master now"
 assert_has "naming the verified tree" "$OUT" "not the verified $LANDING_TREE"
