@@ -397,6 +397,24 @@ their **union**, so a change can only add to its own obligations:
 
 - a code path no rule of the authority classifies is `FULL unmapped:<path>`,
   unless a working-tree rule names use cases for it (that raises the bar);
+- **under mode B** *(0.31.2, decision Dec-1)* - the authority's
+  `HARNESS_LAND_VERIFY=local` - a path of the change that is not code and is not
+  documentation the authority declares (below: off `HARNESS_DOCS_ONLY_PATHS`, or
+  on it and excluded) is `FULL unmapped:<path>` too, **whatever a rule of either
+  map says about it**: the map knows the code, and a base `NONE` would otherwise
+  send a fixture a test reads to the floor. Before 0.31.2 such a path beside code
+  was left out of the map's question altogether, and `land` merged a selection
+  that never ran the test reading it. `--explain` names each one and the two ways
+  out: declare it documentation, or make it code (`HARNESS_CODE_PATHS`) and map
+  it. A change with no code at all is the docs-only rule's, as before.
+  **Only the built-in map does this.** A project's own `harness_select` is asked
+  as before and answers for every path it is given, code or not - under mode B
+  that function is the one place a non-code path's tests are decided. And it
+  binds from the moment a gate that has it is the authority's: `land` asks the
+  base's gate, so the pull request that brings it in is still judged by the gate
+  it replaces. Under `--reuse`, the selector is asked about the change now, so
+  an inert path that is not declared documentation requires the full suite, and
+  a selection cannot be reused across it - a `--full` can;
 - `NONE` - the path reaches no use case - counts only in the authority's map,
   and runs the floor: with no floor there, `FULL floor:<path>`;
 - a map that cannot be read whole is `FULL invalid_map:<side>:<line>`;

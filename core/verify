@@ -1802,6 +1802,20 @@ END {
       if (got == "" && !none) { bad("unmapped:" p); say(p ": no rule of the base classifies it -> FULL unmapped:" p) }
     }
   }
+  for (i = 1; i <= np; i++) CODE[P[i]] = 1
+  nu = split(ENVIRON["VERIFY_IM_UNDECL"], U, "\n")
+  hint = 0
+  for (i = 1; i <= nu; i++) {
+    p = U[i]
+    if (p == "" || (p in CODE)) continue
+    bad("unmapped:" p)
+    say(p ": not code, and not documentation the default branch declares -> FULL unmapped:" p)
+    hint = 1
+  }
+  if (hint) {
+    say("Under land on local evidence the map selects for code alone. Declare the path documentation on the")
+    say("default branch (HARNESS_DOCS_ONLY_PATHS), or make it code (HARNESS_CODE_PATHS) and map it.")
+  }
   if (mode == "explain") exit 0
   if (full != "") { print "FULL " full; exit 0 }
   for (k = 1; k <= ns; k++) print order[k]
@@ -2052,8 +2066,19 @@ impact_section_answer() {
   printf 'S %s %s\n' "$isa_p" "$isa_g"
 }
 impact_select() {
-  is_names=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || return 1
-  is_names=$(printf '%s\n' "$is_names" | code_names) || return 1
+  is_all=$(names_between "$VERIFY_AUTH" "$VERIFY_T0") || return 1
+  is_names=$(printf '%s\n' "$is_all" | code_names) || return 1
+  # Under mode B land merges on this gate's word, and the map knows the code: a
+  # path beside it that is neither code nor documentation the authority declares
+  # - a fixture a test reads, a manifest - is FULL unmapped, whatever a rule of
+  # either map says about it (0.31.2, Dec-1). The awk leaves out the code.
+  is_undecl=""
+  if [ "$VERIFY_MODE_B" = yes ] && ! is_undecl=$(printf '%s\n' "$is_all" | docs_undeclared); then
+    # The documentation list, not the map, is what cannot be read: said as such.
+    if [ "$1" = explain ]; then echo "  a HARNESS_DOCS_ONLY_PATHS or policy pattern cannot be read -> FULL docs_unreadable"
+    else echo "FULL docs_unreadable"; fi
+    return 0
+  fi
   is_base=$(git show "$VERIFY_AUTH:$VERIFY_MAP") || return 1
   # Only the base's map declares `sections` - the head's word can add a line and
   # so a FULL answer, never throw one away - and the answer is computed only for
@@ -2068,7 +2093,7 @@ impact_select() {
     printf '%s\n' "$is_base" | sed 's/^/A /'
     if [ -f "$ROOT/$VERIFY_MAP" ]; then sed 's/^/W /' "$ROOT/$VERIFY_MAP"; fi
   } | VERIFY_IM_NAMES=$is_names VERIFY_IM_MAP=$VERIFY_MAP VERIFY_IM_MODE=$1 \
-      VERIFY_IM_SEC=$is_sec awk "$IMPACT_AWK"
+      VERIFY_IM_SEC=$is_sec VERIFY_IM_UNDECL=$is_undecl awk "$IMPACT_AWK"
 }
 
 # Asks the selector, when the verdict above left it the question. Sets

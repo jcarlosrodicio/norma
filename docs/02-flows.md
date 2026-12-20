@@ -452,7 +452,9 @@ suite: FULL <reason>`) and recorded as `mode=full` with that reason - a full
 trigger path, `git_error`, `trust_error`, `selector_failed`, `selector_empty`,
 `selector_invalid`, `selector_missing`, `merge_undetermined`, under mode B
 `docs_undeclared` and `docs_unreadable` (0.31.1), or the selector's own
-`FULL <reason>`.
+`FULL <reason>` - the impact map's `unmapped:<path>` among them, which under mode
+B also names a path beside code that is neither code nor declared documentation
+(0.31.2; `docs/01-architecture.md`, "The impact map").
 
 A **trust error** - the default branch's `config.sh` could not be evaluated in
 the trusted read's empty directory - is recorded distinctly. The fallback it
