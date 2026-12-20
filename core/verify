@@ -504,7 +504,14 @@ floor_report() {
   return 1
 }
 
-# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A list of path patterns as one extended regular expression: * is any run of
+# characters but /, ? one character but /, ** crosses /, anything else is itself -
+# but [ and ]. A bracket makes the pattern one that cannot be read (0.31.2, A5): it
+# is rewritten as a character class no grep knows, so grep exits 2 and every caller
+# fails closed, as it does on any pattern it cannot read. Neither a class nor an
+# escape is supported, and a literal [slug] in a pattern used to match neither.
+# Rewritten as bytes (LC_ALL=C): in a UTF-8 locale a byte that is not text stopped
+# sed and paste, and the empty expression left the list matching nothing at all.
 #
 # A copy of `land`'s, byte for byte, and the suite holds the copies to that: every
 # list that is not HARNESS_CODE_PATHS - HARNESS_FULL_PATHS, HARNESS_SELECT_PATHS,
@@ -512,9 +519,9 @@ floor_report() {
 # pattern would let one place vouch for what the other refuses.
 path_regex() {
   set -f
-  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+  printf '%s\n' $1 | LC_ALL=C sed -e 's/[][]/[[:brackets-are-not-supported:]]/g' -e 's/[.+(){}|^$\]/\\&/g' \
     -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
-    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | LC_ALL=C paste -sd'|' -
   set +f
 }
 
@@ -949,7 +956,8 @@ docs_not_declared() {
 patterns_readable() {
   printf '' | full_triggers >/dev/null && return 0
   echo "harness: HARNESS_FULL_PATHS or HARNESS_SELECT_PATHS holds a pattern that cannot be read." >&2
-  echo "  Fix it in config.sh - and on the default branch, if that is where it is." >&2
+  echo "  A [ or ] is one (0.31.2): 'norma doctor' names it. Fix it in config.sh - and on the" >&2
+  echo "  default branch, if that is where it is." >&2
   exit 2
 }
 

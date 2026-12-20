@@ -139,8 +139,9 @@ depend only on domain and ports?" gets a decision.
    only `land --owner` lands it.
 8. For `land`, whichever the answer: if the CI workflow has a `paths-ignore`, the
    same paths go into `HARNESS_LAND_NO_CI` in `config.sh` - in GitHub's syntax, as
-   the workflow writes them - or a pull request touching only those waits for
-   checks that never come. Ask whether `land` should require a passing review
+   the workflow writes them, but a `[...]` class written out name by name
+   (`**.md **.MD` for `**.[mM][dD]`), as `land` refuses brackets - or a pull
+   request touching only those waits for checks that never come. Ask whether `land` should require a passing review
    verdict on the head it merges - `HARNESS_LAND_REVIEW=required`: every pull
    request then needs `land --review` posted on its last commit, by the agent's
    review or by the owner who read it. Propose it with `Landing: agent`, where it
