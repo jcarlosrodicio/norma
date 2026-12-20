@@ -389,7 +389,9 @@ A project with no `harness_select` of its own can select declaratively:
 `impact.map` at the root - elsewhere if the authority's `config.sh` sets
 `HARNESS_IMPACT_MAP` - maps path globs to use cases and use cases to the
 targets that prove them, with a `floor` for paths that reach none. Its format is
-the comment above `IMPACT_AWK` in `core/verify`. It plugs into the selector
+the comment above `IMPACT_AWK` in `core/verify`. `HARNESS_IMPACT_MAP` is the path
+as git names it, from the root: any other spelling, `./maps/area.map` among them,
+enables no map, and a named run then needs the whole suite *(0.31.2)*. It plugs into the selector
 contract below unchanged - its answer is targets or `FULL <reason>`, validated
 the same way - and is enabled only by the authority holding it. The map is read
 on both sides, the authority's and the working tree's, and the selection is
