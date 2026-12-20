@@ -567,10 +567,11 @@ the gate's word alone, so there the gate asks for a declaration as well:
 - **Mode B is the authority's `HARNESS_LAND_VERIFY=local`**, read the same way.
   After a trust error it cannot be read, and its text is not parsed in its place:
   any trust error leaves no docs-only (above), mode B or not. `--explain` and
-  `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why. The
-  full suite that is left is recorded as `FULL trust_error`, never as a `--full`
-  somebody asked for, and it does not stand in for the policy: `land`, unable to
-  evaluate that `config.sh` either, leaves the merge to the owner.
+  `--changed` give `FULL trust_error`, and `--docs-only` refuses saying why. How
+  a run started and what trust it had are kept apart: a fallback is recorded as
+  `FULL trust_error`, and a `--full` somebody asked for as `FULL --full`, with
+  `trust=error` in its event either way. Neither stands in for the policy: `land`,
+  unable to evaluate that `config.sh` either, leaves the merge to the owner.
 - **It judges the whole change**, from the authority to the tree being verified -
   what `land` judges - including under `--docs-only` with something staged: the
   staged shortcut would let a commit through that `land` then refuses.

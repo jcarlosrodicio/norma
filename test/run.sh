@@ -3556,6 +3556,12 @@ assert_eq "as a trust error" "$(stamp_field selection)" "FULL trust_error"
 gate --docs-only
 assert_eq "and --docs-only refuses it" "$RC" 2
 assert_has "saying why" "$OUT" "could not be evaluated in an empty directory (a trust error)"
+assert_has "and what a --full is recorded as" "$OUT" "recorded as the --full it is, with trust=error"
+# How a run started and what trust it had are separate fields: the --full the
+# refusal points at stays a --full, and its event still says trust=error.
+gate --full
+assert_eq "a --full asked for after a trust error is recorded as the --full it is" "$(stamp_field selection)" "FULL --full"
+assert_has "with the trust it had in its event" "$(last_event)" '"trust": "error"'
 echo x > deps.lock
 gate --docs-only
 assert_eq "and --docs-only still refuses a trigger" "$RC" 2
@@ -3921,6 +3927,20 @@ git branch -qm master trunk
 echo guide > docs/guide.md
 gate --docs-only
 assert_eq "with no authority commit, --docs-only takes documentation" "$RC" 0
+done_sel
+# An authority with no config.sh yet is the other bootstrap - the pull request
+# that installs it - not a trust error: the config.sh it adds is the trigger, and
+# what runs is recorded with the authority's trust.
+sel_repo; with_ctx
+on_master git rm -q scripts/harness/config.sh
+printf '%s\n' "$SEL_CFG" > scripts/harness/config.sh
+echo guide > docs/guide.md
+gate --explain
+assert_has "with an authority that has no config.sh yet, the config.sh added is the trigger" "$OUT" "harness: selection: FULL scripts/harness/config.sh - a mandatory trigger"
+assert_no "not a trust error" "$OUT" "trust_error"
+gate spec/a.test.ts
+assert_eq "a named run there runs what was named" "$(stamp_field selection)" "spec/a.test.ts"
+assert_has "with the authority's trust" "$(last_event)" '"trust": "authority"'
 done_sel
 
 # Outside mode B, docs-only is what it was - the gap the hook, the selector and

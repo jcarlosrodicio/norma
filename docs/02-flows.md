@@ -449,9 +449,11 @@ trigger path, `git_error`, `trust_error`, `selector_failed`, `selector_empty`,
 `FULL <reason>`.
 
 A **trust error** - the default branch's `config.sh` could not be evaluated in
-the trusted read's empty directory - is recorded distinctly: `selection=FULL
-trust_error` in the stamp and `trust=error` in the event, never the `FULL --full`
-of a full suite somebody asked for. It is a limit, not a permission: nothing in
+the trusted read's empty directory - is recorded distinctly. The fallback it
+causes is `selection=FULL trust_error` in the stamp, never the `FULL --full` of a
+full suite somebody asked for. A `--full` asked for after one stays `FULL --full`:
+how a run started and what trust it had are separate fields, and the event
+carries `trust=error` in both cases. It is a limit, not a permission: nothing in
 norma - the hook, `land`, the review tiers - reads `mode=full` as a reason to
 land or to review less, so a full run after a trust error grants nothing a
 requested `--full` would not. A

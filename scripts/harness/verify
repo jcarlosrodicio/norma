@@ -1468,8 +1468,9 @@ if [ "$1" = "--docs-only" ]; then
     echo "  The default branch's config.sh could not be evaluated in an empty directory (a trust error)," >&2
     echo "  so what it declares documentation is not known, and nothing is. Its top level must be" >&2
     echo "  self-contained (docs/01-architecture.md, \"Fail closed\"). Until it is, verify with the full" >&2
-    echo "  suite - scripts/harness/verify --full, recorded as FULL trust_error, which grants nothing a" >&2
-    echo "  readable config.sh would not: land, unable to evaluate it either, leaves the merge to the owner." >&2
+    echo "  suite - scripts/harness/verify --full, recorded as the --full it is, with trust=error in its" >&2
+    echo "  event. It grants nothing a readable config.sh would not: land, unable to evaluate it either," >&2
+    echo "  leaves the merge to the owner." >&2
     exit 2
   fi
   if [ "$VERIFY_MODE_B" = yes ]; then
