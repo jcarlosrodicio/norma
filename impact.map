@@ -22,6 +22,9 @@ path core/verify                    FULL
 path core/pre-commit                FULL
 path core/run                       FULL
 path test/fixtures/config.sh        FULL
+# VERSION is read by the CLI, land, the run context and the suite, and it changes
+# with core/ almost every time: the full suite, not a guess at its readers.
+path VERSION                        FULL
 
 # test/run.sh is one file holding the whole suite, so a change to it selects the
 # groups whose sections it touches - and the full suite whenever core/verify
