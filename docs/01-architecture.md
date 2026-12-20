@@ -389,7 +389,9 @@ A project with no `harness_select` of its own can select declaratively:
 `impact.map` at the root - elsewhere if the authority's `config.sh` sets
 `HARNESS_IMPACT_MAP` - maps path globs to use cases and use cases to the
 targets that prove them, with a `floor` for paths that reach none. Its format is
-the comment above `IMPACT_AWK` in `core/verify`. It plugs into the selector
+the comment above `IMPACT_AWK` in `core/verify`. `HARNESS_IMPACT_MAP` is the path
+as git names it, from the root: any other spelling, `./maps/area.map` among them,
+enables no map, and a named run then needs the whole suite *(0.31.2)*. It plugs into the selector
 contract below unchanged - its answer is targets or `FULL <reason>`, validated
 the same way - and is enabled only by the authority holding it. The map is read
 on both sides, the authority's and the working tree's, and the selection is
@@ -567,6 +569,28 @@ The patterns are GitHub's glob syntax, matched without regard to case by a copy 
 `land`'s `path_regex` (a test keeps the copies identical): `*` and `?` do not
 cross `/`, `**` does. So `*.lock` is a lockfile at the root; `**.lock` or
 `**/*.lock` is one anywhere.
+
+**No brackets** *(0.31.2, A5)*. Every list read with `path_regex` - the full,
+select, docs, inert, owner, deep and quick review lists and `HARNESS_LAND_NO_CI` -
+refuses `[` and `]`: a pattern holding either is one that cannot be read, and
+every caller fails closed on it, as it always did on an unclosed `[` - the full
+suite, a deep review, the owner's merge, no docs-only, no reuse. Before, a
+balanced `[...]` passed to grep as a character class: `docs/[a-z]*` declared more
+than it said, and a literal Next.js `app/[slug]/page.tsx` matched nothing, so the
+trigger or the protection it was written for never fired. Neither a class nor an
+escape is supported; `?` stands for one character - `app/?slug?/page.tsx`.
+`norma doctor` names the list and the pattern, and the way out depends on the
+list: in one that asks for more - full, select, owner, deep - a `?` or `*` only
+asks for more still; in one that lets a path through with less - docs, inert,
+quick, `HARNESS_LAND_NO_CI` - it would let more through, so each name is written
+out instead (`**.md **.MD`, not `**.[mM][dD]`). Compatibility: no list known to
+us holds a bracket; one that does stops narrowing anything until it is
+rewritten, and says so. The case to know is `HARNESS_LAND_NO_CI` copied from a
+`paths-ignore` that uses a class, which GitHub reads: `land` then merges nothing,
+the pull request that fixes `config.sh` included, as the list is the default
+branch's - that one is merged by hand. `HARNESS_CODE_PATHS` is unaffected - its entries are literal paths,
+escaped, never patterns - and so is the impact map, whose globs already refused
+`[`, `]`, `\` and `^`.
 
 **Docs-only under mode B: declared, not inferred** *(0.31.1, decision D8 kept)*.
 "No verification-relevant path" is a reading by exclusion: whatever is not code
@@ -1309,7 +1333,9 @@ The decisions inside it:
   reading: everything waits. The patterns are read **in GitHub's syntax**, not the
   shell's - `**` crosses a directory, `*` and `?` do not - because read the
   shell's way `*.md` would skip the wait for a `src/README.md` GitHub does run CI
-  for. A `!` negation is refused rather than half-honoured. The file list comes
+  for. A `!` negation is refused rather than half-honoured, and so *(0.31.2, A5)*
+  is a `[...]` class GitHub would read - `**.[mM][dD]` is written out as
+  `**.md **.MD` and the like. The file list comes
   from the paginated API, and a list that cannot be read refuses, as does a
   pattern the translation cannot turn into a valid expression: silence or an
   error is never "nothing CI runs on". A rename counts by **both of its names** -
@@ -1506,7 +1532,8 @@ way is not seen, which can only leave the bar where the default branch sets it.
 Every list is matched with globbing off and in GitHub's syntax; the lists that
 raise the bar in any case, as the owner paths are, and `HARNESS_REVIEW_QUICK_PATHS`,
 the one that lowers it, only in the case it is written in. A pattern that cannot
-be read is a doubt, and every doubt is deep.
+be read - one holding `[` or `]` among them *(0.31.2, A5)* - is a doubt, and every
+doubt is deep.
 
 **The minimum tier** of a pull request, from its files by name and by previous
 name:

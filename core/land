@@ -51,7 +51,7 @@
 #
 #   HARNESS_LAND_NO_CI    space-separated patterns of the paths CI does not run on -
 #                         its paths-ignore, in GitHub's syntax: ** crosses directories,
-#                         * and ? do not; no ! negation. A pull request touching only
+#                         * and ? do not; no ! negation, no [ ] class. A pull request touching only
 #                         those has no checks and never will; one touching anything
 #                         else waits for them, and a rename counts by both of its
 #                         names. Unset: every pull request waits for CI.
@@ -396,12 +396,14 @@ mergeable() {
   echo UNKNOWN
 }
 
-# A list of path patterns as one extended regular expression, in GitHub's path syntax.
+# A list of path patterns as one extended regular expression: * is any run of
+# characters but /, ? one character but /, ** crosses /, anything else is itself -
+# but [ and ], which make the pattern one that cannot be read (0.31.2, A5).
 path_regex() {
   set -f
-  printf '%s\n' $1 | sed -e 's/[.+(){}|^$\]/\\&/g' \
+  printf '%s\n' $1 | LC_ALL=C sed -e 's/[][]/[[:brackets-are-not-supported:]]/g' -e 's/[.+(){}|^$\]/\\&/g' \
     -e 's#\*\*/#@ANYDIR@#g' -e 's/\*\*/@ANY@/g' -e 's#\*#[^/]*#g' -e 's#?#[^/]#g' \
-    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | paste -sd'|' -
+    -e 's#@ANYDIR@#(.*/)?#g' -e 's/@ANY@/.*/g' | LC_ALL=C paste -sd'|' -
   set +f
 }
 
@@ -971,7 +973,7 @@ needs_ci() {
   # which must not pass for "nothing CI runs on".
   [ $rc -eq 0 ] && return 0
   [ $rc -eq 1 ] && return 1
-  fail "HARNESS_LAND_NO_CI holds a pattern that cannot be read - nothing merged"
+  fail "HARNESS_LAND_NO_CI holds a pattern that cannot be read - a [ or ] is one; 'norma doctor' names it - nothing merged"
 }
 
 # The entries of a check list, one per line: the list's lines, each split at the
