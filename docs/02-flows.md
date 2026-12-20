@@ -208,6 +208,11 @@ Changes nothing; exits non-zero when something is blocking. It reports:
   at all, and a code workflow switched off leaves only the ones that build
   nothing. The check reads the lines as written, unquoted, so a quoted value
   warns too;
+- a **warning** with no `HARNESS_FULL_PATHS`, or an empty one (0.31.1): a change
+  to a dependency manifest, a lockfile or a toolchain pin outside the code paths
+  then runs no tests. It quotes the list of the profile detected for the stack,
+  which every profile sets since 0.31.1 and a `config.sh` written before has
+  commented out. Read the same way;
 - a **warning** under `HARNESS_LAND_VERIFY=local` with no
   `HARNESS_DOCS_ONLY_PATHS` (0.31.1): mode B then lands no change without tests,
   documentation included, so every pull request needs the full suite. Read the

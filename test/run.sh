@@ -7171,15 +7171,18 @@ for prof in "$HOME_DIR"/profiles/*.sh; do
   done
   if [ -z "$pmissing" ]; then ok "$pname satisfies the config contract"; else no "$pname satisfies the config contract" "missing:$pmissing"; fi
   # The hook reads the lists with sed: evaluated, each must say what it says
-  # literally, and a commented suggestion must be literal once uncommented.
+  # literally.
   plit=$(sed -n 's/^HARNESS_CODE_PATHS="\(.*\)"$/\1/p' "$prof")
   peval=$(run() { :; }; . "$prof"; printf '%s' "$HARNESS_CODE_PATHS")
   assert_eq "$pname sets HARNESS_CODE_PATHS literally" "$peval" "$plit"
-  psugg=$(grep '^# HARNESS_FULL_PATHS=' "$prof" || :)
-  case $psugg in
-    *'$'*|*'`'*) no "$pname suggests a literal HARNESS_FULL_PATHS" "$psugg" ;;
-    '# HARNESS_FULL_PATHS="'*'"') ok "$pname suggests a literal HARNESS_FULL_PATHS" ;;
-    *) no "$pname suggests a literal HARNESS_FULL_PATHS" "${psugg:-none}" ;;
+  # A dependency manifest or a toolchain pin outside the code paths is no code to
+  # --docs-only, the selector or a reuse across a moved base: since 0.31.1 every
+  # profile sets HARNESS_FULL_PATHS, not just suggests it, and literally too.
+  pfull=$(sed -n 's/^HARNESS_FULL_PATHS="\(.*\)"$/\1/p' "$prof")
+  pfeval=$(run() { :; }; . "$prof"; printf '%s' "${HARNESS_FULL_PATHS-}")
+  case $pfull in
+    ''|*'$'*|*'`'*) no "$pname sets a literal HARNESS_FULL_PATHS" "${pfull:-none}" ;;
+    *) assert_eq "$pname sets a literal HARNESS_FULL_PATHS" "$pfeval" "$pfull" ;;
   esac
 done
 
@@ -8196,6 +8199,20 @@ set -e
 assert_eq "passes on a fresh install" "$RC" 0
 assert_has "warning about the templates it cannot fill" "$OUT" "TODO(harness)"
 assert_has "and that land takes any green checks as green" "$OUT" "land waits for CI and takes any green checks as green"
+assert_no "a fresh install sets HARNESS_FULL_PATHS from its profile" "$OUT" "no HARNESS_FULL_PATHS"
+# A config.sh written before 0.31.1 has the profile's list commented out. upgrade
+# leaves it byte for byte - the file is the project's - and doctor says what to add.
+sed 's/^HARNESS_FULL_PATHS=/# HARNESS_FULL_PATHS=/' scripts/harness/config.sh > "$R/c" && cat "$R/c" > scripts/harness/config.sh
+cp scripts/harness/config.sh "$R/c.old"
+"$NORMA" upgrade --force >/dev/null 2>&1
+if cmp -s scripts/harness/config.sh "$R/c.old"; then ok "upgrade keeps a config.sh with no HARNESS_FULL_PATHS as it was"; else no "upgrade keeps a config.sh with no HARNESS_FULL_PATHS as it was" "$(diff "$R/c.old" scripts/harness/config.sh)"; fi
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_has "doctor warns when HARNESS_FULL_PATHS is not set" "$OUT" "no HARNESS_FULL_PATHS - a change to a dependency manifest, a lockfile or a toolchain pin outside the code paths runs no tests"
+assert_has "suggesting the detected profile's list" "$OUT" "the node profile starts from HARNESS_FULL_PATHS=\"$(sed -n 's/^HARNESS_FULL_PATHS="\(.*\)"$/\1/p' "$HOME_DIR/profiles/node.sh")\""
+echo 'HARNESS_FULL_PATHS=""' >> scripts/harness/config.sh
+OUT=$("$NORMA" doctor 2>&1) || true
+assert_has "an empty HARNESS_FULL_PATHS warns too" "$OUT" "no HARNESS_FULL_PATHS"
+cp "$R/c.old" scripts/harness/config.sh
 echo 'HARNESS_LAND_REQUIRED_CHECKS="ci"' >> scripts/harness/config.sh
 OUT=$("$NORMA" doctor 2>&1) || true
 assert_no "not once the required checks are named" "$OUT" "takes any green checks as green"

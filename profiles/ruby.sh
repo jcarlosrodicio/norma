@@ -29,9 +29,11 @@
 HARNESS_CODE_PATHS="app lib spec test config db"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="Gemfile Gemfile.lock .ruby-version .rspec spec/spec_helper.rb spec/rails_helper.rb"
-#
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="Gemfile Gemfile.lock *.gemspec .ruby-version .tool-versions .rspec spec/spec_helper.rb spec/rails_helper.rb spec/support/** test/test_helper.rb"
+
 # `rspec <directory>` with no specs in it runs 0 examples and exits 0: a wrong target
 # passes silently. A harness_select here must answer targets that exist, and
 # `FULL unknown:<path>` for what it cannot map.

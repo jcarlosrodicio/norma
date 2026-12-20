@@ -29,8 +29,10 @@
 HARNESS_CODE_PATHS="app src pages components lib"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="package.json package-lock.json pnpm-lock.yaml yarn.lock tsconfig*.json next.config.* vitest.config.* jest.config.*"
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="package.json package-lock.json pnpm-lock.yaml yarn.lock bun.lock tsconfig*.json next.config.* middleware.* instrumentation.* vitest.config.* vitest.setup.* jest.config.* jest.setup.* .env.test .nvmrc .node-version"
 
 harness_gates() {
   echo "harness: static gates"

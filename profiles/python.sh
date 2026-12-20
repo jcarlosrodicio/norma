@@ -29,8 +29,10 @@
 HARNESS_CODE_PATHS="src tests"
 
 # What a selection cannot see past - dependencies, toolchain pins, runner
-# configuration. Uncomment and adjust: a change here then runs the full suite.
-# HARNESS_FULL_PATHS="pyproject.toml requirements*.txt poetry.lock uv.lock Pipfile.lock setup.cfg setup.py pytest.ini tox.ini conftest.py .python-version"
+# configuration: a change here runs the full suite, and --docs-only refuses it.
+# A start for this stack, not a complete list: add whatever else your tests read
+# outside HARNESS_CODE_PATHS. A pattern that matches nothing costs nothing.
+HARNESS_FULL_PATHS="pyproject.toml requirements*.txt requirements/** poetry.lock uv.lock Pipfile Pipfile.lock setup.cfg setup.py pytest.ini tox.ini noxfile.py **/conftest.py .python-version"
 
 harness_gates() {
   echo "harness: static gates"
