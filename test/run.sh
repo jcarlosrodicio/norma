@@ -4971,14 +4971,30 @@ case "$1 $2" in
       | jq -r "$5" ;;
   "pr view")
     p=MAIN; case "$5" in */site) p=CO ;; esac
+    # a merge GitHub made although gh answered it with an error (MERGE_LOST,
+    # CO_MERGE_LOST): from then on its state is LOST_STATE - MERGED by default,
+    # unreadable a read that fails, flip MERGED and OPEN by turns - and its head
+    # LOST_HEAD, when given, unreadable a read that fails.
+    lost=""; grep -qx "$3" "$FAKE_LOG.lost" 2>/dev/null && lost=1
     case "$7" in
-      state) eval "echo \${${p}_STATE:-OPEN}" ;;
+      # STATE_FAIL: the pull request's state cannot be read at all
+      state)
+        [ -z "${STATE_FAIL:-}" ] || [ $p = CO ] || exit 1
+        if [ -n "$lost" ]; then
+          [ "${LOST_STATE:-MERGED}" != unreadable ] || exit 1
+          if [ "${LOST_STATE:-}" = flip ]; then
+            k=$(( $(cat "$FAKE_LOG.flip" 2>/dev/null || echo 0) + 1 )); echo $k > "$FAKE_LOG.flip"
+            [ $((k % 2)) = 1 ] && echo MERGED || echo OPEN
+          else echo "${LOST_STATE:-MERGED}"; fi
+        else eval "echo \${${p}_STATE:-OPEN}"; fi ;;
       mergeable) eval "echo \${${p}_MERGEABLE:-MERGEABLE}" ;;
       # after an update the new head appears at once, or (HEAD_LAG) two reads later.
       # HEAD_SHA=local is the commit checked out, as when an agent lands its own
       # branch; moving is that commit at the first read and another one after.
       headRefOid)
-        if [ -e "$FAKE_LOG.updated" ]; then
+        if [ -n "$lost" ] && [ "${LOST_HEAD:-}" = unreadable ]; then exit 1
+        elif [ -n "$lost" ] && [ -n "${LOST_HEAD:-}" ]; then echo "$LOST_HEAD"
+        elif [ -e "$FAKE_LOG.updated" ]; then
           k=$(( $(cat "$FAKE_LOG.reads" 2>/dev/null || echo 0) + 1 )); echo $k > "$FAKE_LOG.reads"
           if [ -n "${HEAD_LAG:-}" ] && [ $k -le 2 ]; then echo abcdef0123456789; else echo "1234567890abcde$(cat "$FAKE_LOG.updated")"; fi
         elif [ "${HEAD_SHA:-}" = local ]; then git rev-parse HEAD
@@ -5137,6 +5153,10 @@ case "$1 $2" in
       rg update-ref -d refs/heads/race-head
       echo "$merged" > "$FAKE_LOG.merged"
     fi
+    # MERGE_LOST (7) and CO_MERGE_LOST (the companion): GitHub merged it, and gh
+    # answers with an error all the same - a timeout after the write
+    lost=${MERGE_LOST:-}; case "$3" in 3) lost=${CO_MERGE_LOST:-} ;; esac
+    [ -z "$lost" ] || { echo "$3" >> "$FAKE_LOG.lost"; exit 1; }
     exit 0 ;;
 esac
 EOF
@@ -5162,7 +5182,7 @@ landing() {
     git update-ref refs/remotes/origin/master HEAD
     git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
   fi
-  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline" "$R/gh.log.merged" "$R/gh.log.idx"
+  : > "$R/gh.log"; rm -f "$R/gh.log.n" "$R/gh.log.updated" "$R/gh.log.tried" "$R/gh.log.reads" "$R/gh.log.moved" "$R/gh.log.comments" "$R/gh.log.timeline" "$R/gh.log.merged" "$R/gh.log.idx" "$R/gh.log.lost" "$R/gh.log.flip"
   set +e
   OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
     sh scripts/harness/land "$@" 2>&1)
@@ -5288,16 +5308,112 @@ landing 7
 assert_eq "refuses when the head commit cannot be read" "$RC" 1
 assert_no "rather than merging unpinned" "$LOG" "pr merge"
 
+# Run again on a pull request already merged - a merge whose answer never came, a
+# run killed after it - land merges nothing again. Mode A keeps no record of what
+# it merged, so it cannot say the merge was its own: 1, saying what it found, and
+# never "nothing merged" - the pull request is merged (pending the owner's
+# decision on that status, I-1 (e)).
 LAND_ENV="MAIN_STATE=MERGED"
 landing 7
-assert_eq "refuses a pull request that is not open" "$RC" 1
-assert_has "saying which one" "$OUT" "me/app#7 is not open"
+assert_eq "a pull request already merged is not merged again" "$RC" 1
+assert_has "saying it was, as what and at which head" "$OUT" \
+  "me/app#7 was already merged as $(git rev-parse HEAD | cut -c1-7) at abcdef0 - this run merged nothing, and land has no record that the merge was its own"
+assert_no "never that nothing is merged" "$OUT" "nothing merged"
 assert_no "and merges nothing" "$LOG" "pr merge"
+LAND_ENV="MAIN_STATE=MERGED CO_STATE=MERGED"
+landing 7 me/site#3
+assert_eq "with its companion merged too, still 1" "$RC" 1
+assert_has "saying the companion's state" "$OUT" "me/site#3 was already merged - this run merged nothing"
+assert_no "merging neither" "$LOG" "pr merge"
+LAND_ENV="MAIN_STATE=MERGED CO_STATE=OPEN"
+landing 7 me/site#3
+assert_has "a companion left open is named, not merged" "$OUT" "me/site#3 was not merged - merge it by hand"
+assert_no "by this run" "$LOG" "pr merge"
+LAND_ENV="MAIN_STATE=CLOSED"
+landing 7
+assert_eq "a pull request closed without merging is refused" "$RC" 1
+assert_has "saying so" "$OUT" "me/app#7 is closed without merging - nothing merged"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="STATE_FAIL=1"
+landing 7
+assert_eq "a state that cannot be read is refused" "$RC" 1
+assert_has "saying so, and that this run merged nothing" "$OUT" "could not read the state of me/app#7 - this run merged nothing; whether it is merged is not known"
+assert_no "not that it is not open" "$OUT" "is not open"
+assert_no "merging nothing" "$LOG" "pr merge"
+
+# gh can answer a merge with an error after GitHub made it - a timeout, a dropped
+# connection. An error is a refusal only once GitHub says the pull request is still
+# open; merged at the pinned head, it is this merge; and a state that cannot be
+# read is said as such - never "nothing merged", and never a second merge.
+LAND_ENV="MERGE_LOST=1"
+landing 7
+assert_eq "a merge gh answered with an error, and GitHub made, lands" "$RC" 0
+assert_has "saying it merged" "$OUT" "merged me/app#7"
+assert_has "and how it knows" "$OUT" "gh answered the merge of me/app#7 with an error, and GitHub has it merged at abcdef0"
+assert_no "not that GitHub refused it" "$OUT" "refused"
+assert_no "nor that nothing merged" "$OUT" "nothing merged"
+assert_eq "merging once" "$(grep -c "pr merge 7" "$R/gh.log")" "1"
+landing 7 me/site#3
+assert_eq "and then lands its companion" "$RC" 0
+assert_has "merging it" "$OUT" "merged me/site#3"
+LAND_ENV="CO_MERGE_LOST=1"
+landing 7 me/site#3
+assert_eq "a companion merge answered with an error, and made, lands" "$RC" 0
+assert_has "saying so" "$OUT" "merged me/site#3"
+assert_no "not that GitHub refused it" "$OUT" "refused"
+LAND_ENV="CO_MERGE_LOST=1 LOST_STATE=unreadable"
+landing 7 me/site#3
+assert_eq "a companion whose outcome cannot be read is 1" "$RC" 1
+assert_has "saying it cannot tell, without retrying" "$OUT" "me/app#7 merged, but could not tell whether me/site#3 merged - this run did not retry"
+assert_eq "merging it once" "$(grep -c "pr merge 3" "$R/gh.log")" "1"
+LAND_ENV="CO_MERGE_LOST=1 LOST_HEAD=fedcba9876543210"
+landing 7 me/site#3
+assert_eq "a companion merged at a head this run did not pin is 1" "$RC" 1
+assert_has "saying so" "$OUT" "me/app#7 merged, but me/site#3 is merged at another head than the one this run pinned"
+LAND_ENV="MERGE_LOST=1 LOST_STATE=unreadable"
+landing 7
+assert_eq "a merge whose outcome cannot be read is 1 (pending I-1 (e))" "$RC" 1
+assert_has "saying it cannot tell" "$OUT" "could not tell whether me/app#7 merged - this run did not retry; running land again reads its state first"
+assert_no "never that nothing merged" "$OUT" "nothing merged"
+assert_eq "and never retrying the merge" "$(grep -c "pr merge 7" "$R/gh.log")" "1"
+LAND_ENV="MERGE_LOST=1 LOST_STATE=CLOSED"
+landing 7
+assert_eq "a merge refused with the pull request closed is 1" "$RC" 1
+assert_has "saying so" "$OUT" "GitHub refused to merge me/app#7, and it is closed - nothing merged"
+LAND_ENV="MERGE_LOST=1 LOST_HEAD=fedcba9876543210"
+landing 7
+assert_eq "merged at a head this run did not pin is 1 (pending I-1 (e))" "$RC" 1
+assert_has "saying which heads" "$OUT" "me/app#7 is merged at fedcba9, not at abcdef0, the head this run pinned"
+assert_no "never that it merged" "$OUT" "merged me/app#7"
+assert_no "nor that nothing merged" "$OUT" "nothing merged"
+LAND_ENV="MERGE_LOST=1 LOST_HEAD=unreadable"
+landing 7 me/site#3
+assert_eq "merged at a head that cannot be read is 1 (pending I-1 (e))" "$RC" 1
+assert_has "saying the head could not be read" "$OUT" "me/app#7 is merged, but its head could not be read - whether it is this run's pinned merge of abcdef0 is not known"
+assert_no "not that it is another head" "$OUT" "not at abcdef0"
+assert_no "nor that nothing merged" "$OUT" "nothing merged"
+assert_no "nor the companion merged" "$LOG" "pr merge 3"
+LAND_ENV="CO_MERGE_LOST=1 LOST_HEAD=unreadable"
+landing 7 me/site#3
+assert_eq "a companion merged at a head that cannot be read is 1" "$RC" 1
+assert_has "saying so" "$OUT" "me/app#7 merged, but me/site#3 is merged at a head that could not be read"
+# Two reads that disagree are no state: a read right after the write may lag.
+LAND_ENV="MERGE_LOST=1 LOST_STATE=flip"
+landing 7
+assert_eq "a state that changes between two reads is not taken (pending I-1 (e))" "$RC" 1
+assert_has "saying it cannot tell" "$OUT" "could not tell whether me/app#7 merged"
+assert_eq "and never retrying the merge on it" "$(grep -c "pr merge 7" "$R/gh.log")" "1"
 
 LAND_ENV="CO_STATE=CLOSED"
 landing 7 me/site#3
 assert_eq "refuses when the companion is not open" "$RC" 1
 assert_no "before merging either of them" "$LOG" "pr merge"
+assert_has "saying it is closed" "$OUT" "me/site#3 is closed without merging - nothing merged"
+LAND_ENV="CO_STATE=MERGED"
+landing 7 me/site#3
+assert_eq "refuses when the companion is already merged" "$RC" 1
+assert_has "saying so, and the way out" "$OUT" "me/site#3 is already merged - nothing merged; land me/app#7 without it"
+assert_no "merging neither" "$LOG" "pr merge"
 
 LAND_ENV="MAIN_MERGEABLE=CONFLICTING"
 landing 7
@@ -6938,6 +7054,114 @@ assert_eq "nowhere to record it: still 3" "$RC" 3
 assert_has "saying stderr is its only record" "$OUT" "the incident could not be recorded anywhere: the lines above are its only record"
 assert_has "which holds the facts" "$OUT" "verified_tree=$LANDING_TREE"
 rm -f "$LB_COMMON/norma"
+# A merge gh answers with an error, and GitHub made: under mode B it is this merge
+# only at the pinned head, and the tree that landed is checked as after any merge.
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_LOST=1"
+landing 7 me/site#3
+assert_eq "on local evidence, a merge answered with an error, and made, lands" "$RC" 0
+assert_has "saying it merged" "$OUT" "merged me/app#7"
+assert_no "not that GitHub refused it" "$OUT" "refused"
+assert_eq "merging once" "$(grep -c "pr merge 7" "$R/gh.log")" "1"
+assert_has "and its companion after it" "$OUT" "merged me/site#3"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_LOST=1 MERGE_OID=$LB_GONE"
+landing 7
+assert_eq "one whose landed tree cannot be read exits 3" "$RC" 3
+assert_has "as any merge whose tree cannot be checked" "$LOG" "statuses/$LB_GONE -f state=error -f context=norma/landed"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_LOST=1 LOST_HEAD=fedcba9876543210fedcba9876543210fedcba98"
+landing 7
+assert_eq "one merged at a head this run did not pin exits 3" "$RC" 3
+assert_has "saying so" "$OUT" "LANDED UNVERIFIED: me/app#7 is merged at fedcba9, not at $(git rev-parse HEAD | cut -c1-7), the head this run verified and pinned"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_LOST=1 LOST_HEAD=unreadable"
+landing 7
+assert_eq "one merged at a head that cannot be read exits 3" "$RC" 3
+assert_has "saying the head could not be read, not that it is another" "$OUT" "LANDED UNVERIFIED: me/app#7 is merged, but its head could not be read"
+LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_LOST=1 LOST_STATE=unreadable"
+landing 7
+assert_eq "one whose outcome cannot be read is 1 (pending I-1 (e))" "$RC" 1
+assert_has "saying it cannot tell" "$OUT" "could not tell whether me/app#7 merged - this run did not retry"
+assert_no "never that nothing merged" "$OUT" "nothing merged"
+assert_eq "and never retrying the merge" "$(grep -c "pr merge 7" "$R/gh.log")" "1"
+# Run again on a pull request already merged, land merges nothing and checks what
+# merged instead: success only on all of it - the merged head has the stamp's tree,
+# land's own acceptance of that head, tree, mode and run is on the pull request,
+# and the commit it landed as has that tree, is on the base and descends from the
+# stamp's base. Anything missing is the incident of a merge that could not be
+# checked, exit 3. Here the merge is the one GitHub made: the head, on master.
+LB_HEAD=$(git rev-parse HEAD)
+LB_ACCEPT="land: accepted on local evidence: stamp tree $LANDING_TREE, mode docs-only, run nr_test (head $LB_HEAD)"
+jq -n --arg b "$LB_ACCEPT" '[{author_association: "OWNER", body: $b}]' > "$R.remote/accepted.json"
+jq -n --arg b "$LB_ACCEPT" '[{author_association: "NONE", body: $b}]' > "$R.remote/accepted-elsewhere.json"
+git push -q --no-verify "$LB_REMOTE" "$LB_HEAD:refs/heads/master"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json"
+landing 7
+assert_eq "run again on its own verified merge, land exits 0" "$RC" 0
+assert_has "saying what it found and that it merged nothing" "$OUT" \
+  "me/app#7 was already merged as $(echo "$LB_HEAD" | cut -c1-7) at $(echo "$LB_HEAD" | cut -c1-7), with the verified tree $(echo "$LANDING_TREE" | cut -c1-7), accepted by land (run nr_test) - this run merged nothing"
+assert_no "merging nothing" "$LOG" "pr merge"
+assert_no "recording no incident" "$LOG" "norma/landed"
+assert_no "and no new acceptance" "$LOG" "pr comment"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json CO_STATE=OPEN"
+landing 7 me/site#3
+assert_eq "with its companion left open, 1" "$RC" 1
+assert_has "naming it" "$OUT" "me/app#7 merged, but me/site#3 was not merged - merge it by hand"
+assert_no "merging neither" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json CO_STATE=MERGED"
+landing 7 me/site#3
+assert_eq "with its companion merged too, 0" "$RC" 0
+assert_has "saying so" "$OUT" "me/site#3 was already merged - this run merged nothing"
+assert_no "merging neither" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED"
+landing 7
+assert_eq "without land's acceptance on it, a merge is not taken as its own: 3" "$RC" 3
+assert_has "an error status: it could not be checked" "$LOG" "statuses/$LB_HEAD -f state=error -f context=norma/landed"
+assert_has "saying what is missing" "$OUT" "land's acceptance of that head with the stamp in this checkout"
+assert_no "never that nothing merged" "$OUT" "nothing merged"
+assert_no "merging nothing" "$LOG" "pr merge"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted-elsewhere.json"
+landing 7
+assert_eq "nor with one from someone outside the repository's people" "$RC" 3
+mv .harness/stamp "$R.remote/stamp.keep"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json"
+landing 7
+assert_eq "without a stamp in this checkout: 3" "$RC" 3
+assert_has "saying so" "$OUT" "this checkout has no stamp land reads"
+assert_no "merging nothing" "$LOG" "pr merge"
+mv "$R.remote/stamp.keep" .harness/stamp
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json MERGE_OID=$LB_GONE"
+landing 7
+assert_eq "a landed commit whose tree cannot be read: 3" "$RC" 3
+assert_has "an error status on it" "$LOG" "statuses/$LB_GONE -f state=error -f context=norma/landed"
+assert_no "merging nothing" "$LOG" "pr merge"
+# Another tree that still holds the base's files: config.sh is read from it.
+lb_blob=$(echo other | git hash-object -w --stdin)
+GIT_INDEX_FILE="$R.remote/other.idx" git read-tree "$LB_HEAD"
+GIT_INDEX_FILE="$R.remote/other.idx" git update-index --add --cacheinfo "100644,$lb_blob,OTHER.md"
+LB_OTHER=$(git commit-tree -p "$LB_HEAD" -m other "$(GIT_INDEX_FILE="$R.remote/other.idx" git write-tree)")
+rm -f "$R.remote/other.idx"
+git push -q --no-verify "$LB_REMOTE" "$LB_OTHER:refs/heads/master"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json MERGE_OID=$LB_OTHER"
+landing 7
+assert_eq "a landed tree that is not the verified one: 3" "$RC" 3
+assert_has "a failure status on the commit it landed as" "$LOG" "statuses/$LB_OTHER -f state=failure -f context=norma/landed"
+assert_has "saying so" "$OUT" "me/app#7 was already merged, but master received tree"
+git push -q --no-verify -f "$LB_REMOTE" "$LB_HEAD:refs/heads/master"
+LB_SIDE=$(git commit-tree -p "$LB_HEAD" -m side "$LANDING_TREE")
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json MERGE_OID=$LB_SIDE"
+landing 7
+assert_eq "a landed commit with the verified tree that is not on the base: 3" "$RC" 3
+assert_has "saying so" "$OUT" "is not on master as fetched"
+lb_stamp docs-only "$LANDING_TREE" "$LB_GONE"
+LAND_ENV="HEAD_SHA=local MAIN_STATE=MERGED OWNER_COMMENTS=$R.remote/accepted.json"
+landing 7
+assert_eq "a landed commit without the stamp's base in its history: 3" "$RC" 3
+assert_has "saying so" "$OUT" "the stamp's base 0123456 is not in its history"
+lb_stamp docs-only "$(git hash-object -t tree /dev/null)" "$LB_BASE"
+landing 7
+assert_eq "a stamp for another tree than the merged head's: 3" "$RC" 3
+assert_has "saying so" "$OUT" "and the stamp in this checkout is for tree $(git hash-object -t tree /dev/null)"
+lb_stamp docs-only "$LANDING_TREE" "$LB_BASE"
+git push -q --no-verify -f "$LB_REMOTE" "$LB_BASE:refs/heads/master"
+git update-ref refs/remotes/origin/master "$LB_BASE"
 LAND_ENV="HEAD_SHA=local BASE_REMOTE=$LB_REMOTE MERGE_RACE=1"
 landing 7 me/site#3
 assert_eq "a merge combined with what landed in between exits 3" "$RC" 3

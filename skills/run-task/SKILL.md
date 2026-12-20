@@ -339,7 +339,9 @@ through `scripts/harness/land`. If the approval included opening a pull request:
    - **`agent`** - before running `land`, read step 4 of "Stage 9 - Deliver instead
      of hand over" in `.agents/skills/auto-run-task/SKILL.md`, and land it the way
      that step says. Exit 3 from `land` means it merged a tree nobody verified, or
-     could not check: never run it again - report it to the user at once.
+     could not check: never run it again - report it to the user at once. Exit 1
+     whose message says something is merged, or that it could not tell, is
+     reported the same way, not fixed.
 
 Publishing and deploying stay the user's either way.
 

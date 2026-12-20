@@ -239,7 +239,9 @@ it - is `owner`. Changing it is the owner's decision, merged like any other chan
   request lands it with that same command once it is open, and stays with it until
   it exits - in the background only where the agent is woken when it ends, because
   a turn that ends while `land` runs hands its outcome to nobody.
-  When `land` stops with 1, nothing is merged: a red CI is classified and handled as
+  When `land` stops with 1, nothing is merged unless its message says what is, or
+  that it could not tell - and running it again is safe: it reads the pull request's
+  state first and never merges a merged one. A red CI is classified and handled as
   `auto-run-task` says, a conflict is resolved by bringing the base branch into the
   branch, running the gate again and pushing, and then `land` runs again. Two
   attempts at the same failure, as for any fix; after that the pull request stays
