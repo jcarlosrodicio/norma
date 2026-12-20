@@ -6497,16 +6497,84 @@ echo 'HARNESS_LAND_REQUIRED_CHECKS="verify (linux), ci"' >> scripts/harness/conf
 export CHECKS_JSON='[{"name":"planning","bucket":"pass"},{"name":"norma/review","bucket":"pass"}]'
 landing 7
 assert_eq "green checks without the required ones are refused" "$RC" 1
-assert_has "naming the ones missing" "$OUT" "the checks on me/app#7 are green, but the required verify (linux), ci did not pass - a workflow switched off or skipped? nothing merged"
+assert_has "naming the ones missing" "$OUT" "the checks on me/app#7 are green, but required checks did not pass: verify (linux) - not run; ci - not run. A workflow switched off or skipped? nothing merged"
 assert_no "merging nothing" "$LOG" "pr merge"
 export CHECKS_JSON='[{"name":"ci","bucket":"pass"},{"name":"planning","bucket":"pass"}]'
 landing 7
 assert_eq "one of them missing is refused" "$RC" 1
-assert_has "naming that one" "$OUT" "but the required verify (linux) did not pass"
-export CHECKS_JSON='[{"name":"ci","bucket":"pass"},{"name":"verify (linux)","bucket":"skipping"}]'
+assert_has "naming that one" "$OUT" "but required checks did not pass: verify (linux) - not run."
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"},{"name":"verify (linux)","bucket":"pass","state":"SUCCESS"}]'
 landing 7
-assert_eq "every required check passed or skipped lands it" "$RC" 0
+assert_eq "every required check passed lands it" "$RC" 0
 assert_has "merging it" "$LOG" "pr merge 7 -R me/app"
+# Skipped is not passed (0.31.1): a job whose condition misfired ran nothing.
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"},{"name":"verify (linux)","bucket":"skipping","state":"SKIPPED"}]'
+landing 7
+assert_eq "a required check that was skipped is refused" "$RC" 1
+assert_has "saying it was skipped" "$OUT" "verify (linux) - skipped, and not in HARNESS_LAND_SKIPPABLE_CHECKS"
+assert_no "merging nothing" "$LOG" "pr merge"
+echo 'HARNESS_LAND_SKIPPABLE_CHECKS="verify (linux)"' >> scripts/harness/config.sh
+landing 7
+assert_eq "unless the default branch says it may be skipped" "$RC" 0
+assert_has "merging it" "$LOG" "pr merge 7 -R me/app"
+# Neutral is filed in the same bucket as a skip; it is never a pass.
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"},{"name":"verify (linux)","bucket":"skipping","state":"NEUTRAL"}]'
+landing 7
+assert_eq "a required check that ended neutral is refused, skippable or not" "$RC" 1
+assert_has "saying it was neutral" "$OUT" "verify (linux) - neutral, which is not a pass"
+# A skip is something that ran to that end: a check that never appeared is not one.
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"}]'
+landing 7
+assert_eq "a skippable check that never appeared is refused" "$RC" 1
+assert_has "as not run" "$OUT" "verify (linux) - not run"
+cp "$R/config.keep" scripts/harness/config.sh
+# A matrix job's name holds a comma: commas inside parentheses do not split.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="test (ubuntu-latest, 20), ci"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"},{"name":"test (ubuntu-latest, 20)","bucket":"pass","state":"SUCCESS"}]'
+landing 7
+assert_eq "a required matrix job is one name" "$RC" 0
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"},{"name":"test (ubuntu-latest, 22)","bucket":"pass","state":"SUCCESS"}]'
+landing 7
+assert_eq "and another matrix leg does not stand in for it" "$RC" 1
+assert_has "naming it whole" "$OUT" "test (ubuntu-latest, 20) - not run"
+cp "$R/config.keep" scripts/harness/config.sh
+# One per line reads too.
+printf 'HARNESS_LAND_REQUIRED_CHECKS="ci\nverify (linux)"\n' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"ci","bucket":"pass","state":"SUCCESS"}]'
+landing 7
+assert_eq "a list with one check per line is read line by line" "$RC" 1
+assert_has "naming the missing line" "$OUT" "required checks did not pass: verify (linux) - not run."
+cp "$R/config.keep" scripts/harness/config.sh
+# A real Actions check carries its workflow; an entry that names no workflow
+# matches it by name alone - a reusable workflow's "build / test" included, as a
+# 0.31.0 list wrote it.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="build / test, ci"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"build / test","bucket":"pass","state":"SUCCESS","workflow":"CI"},{"name":"ci","bucket":"pass","state":"SUCCESS","workflow":"CI"}]'
+landing 7
+assert_eq "an unbound entry is satisfied by an Actions job of its name, slash and all" "$RC" 0
+cp "$R/config.keep" scripts/harness/config.sh
+# A skippable entry is matched whole: "verify (linux)" does not make "verify" one.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="verify, verify (linux)"' >> scripts/harness/config.sh
+echo 'HARNESS_LAND_SKIPPABLE_CHECKS="verify (linux)"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"verify","bucket":"skipping","state":"SKIPPED","workflow":"CI"},{"name":"verify (linux)","bucket":"skipping","state":"SKIPPED","workflow":"CI"}]'
+landing 7
+assert_eq "a skippable entry does not make another that it contains skippable" "$RC" 1
+assert_has "naming the one that is not" "$OUT" "required checks did not pass: verify - skipped, and not in HARNESS_LAND_SKIPPABLE_CHECKS."
+cp "$R/config.keep" scripts/harness/config.sh
+# "<workflow> :: <job>": a commit status of that name has no workflow, so it does
+# not stand in for the job, and neither does a job of another workflow.
+echo 'HARNESS_LAND_REQUIRED_CHECKS="CI :: verify"' >> scripts/harness/config.sh
+export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":""}]'
+landing 7
+assert_eq "a check bound to its workflow is not satisfied by a status of its name" "$RC" 1
+assert_has "saying which workflow did not run it" "$OUT" "CI :: verify - not run by the workflow CI"
+export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":"Other"}]'
+landing 7
+assert_eq "nor by a job of its name in another workflow" "$RC" 1
+assert_has "saying so" "$OUT" "CI :: verify - not run by the workflow CI"
+export CHECKS_JSON='[{"name":"verify","bucket":"pass","state":"SUCCESS","workflow":"CI"}]'
+landing 7
+assert_eq "and is by the job of that workflow" "$RC" 0
 export CHECKS_JSON_FAIL=1
 landing 7
 assert_eq "checks that cannot be read for the required ones are refused" "$RC" 1
