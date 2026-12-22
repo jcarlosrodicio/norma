@@ -8720,6 +8720,11 @@ assert_has "never writing agent without the owner's explicit word" "$hs_r2" "nev
 assert_has "asking for the permission as a separate question" "$hs_r2" "ask a **separate** question"
 assert_has "and the paths CI ignores, for land" "$hs_r2" "HARNESS_LAND_NO_CI"
 assert_has "and recommends cancelling superseded CI runs" "$hs_r2" "concurrency"
+assert_has "harness-setup asks what warns about a vulnerable dependency" "$hs_r2" "becomes
+   vulnerable, whom it warns, and how often"
+assert_has "proposing what it found instead of asking from zero" "$hs_r2" "If step 1 found something, propose it"
+assert_has "taking nothing for an answer" "$hs_r2" "**\"Nothing\" is a valid answer**"
+assert_has "and keeping it out of the gates" "$hs_r2" "It does not go in \`harness_gates\`"
 assert_has "auto-run-task records what it decided instead of asking" \
   "$auto" "reports/autonomy.md"
 
