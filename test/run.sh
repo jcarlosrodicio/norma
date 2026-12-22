@@ -190,6 +190,22 @@ with_land() {
 # `partition` group checks that a guard exists for each name `--list` prints.
 SUITE_GROUPS="gate stamp lifecycle contract run records clock floor hook selector trusted reuse hidden hookcheck land install profiles start skills upgrade doctor installsh partition"
 
+# The long groups run in parts under --parallel, one child each: a shell pass
+# (`selector/dash`), or a section of land (`land/2`). A section is cut where the
+# behaviour under test changes, and every test makes its own repository, so no part
+# needs another; what two of them share is defined ahead of both. A group's own
+# name runs every part.
+PART=""
+part() { [ "${PART:-$1}" = "$1" ]; }
+parts_of() {
+  case $1 in
+    selector|trusted|reuse)
+      echo sh
+      if command -v dash >/dev/null 2>&1; then echo dash; fi ;;
+    land) printf '%s\n' 1 2 3 4 ;;
+  esac
+}
+
 # Empty means everything runs. Otherwise it holds the selected names padded with
 # spaces, so one `case` answers "was this group asked for" without word splitting.
 SELECTED=""
@@ -211,6 +227,16 @@ for arg in "$@"; do
       printf 'norma test suite: empty group name\n' >&2
       printf 'groups: %s\n' "$SUITE_GROUPS" >&2
       exit 2 ;;
+    */*)
+      PART=${arg#*/}; arg=${arg%%/*}; valid=0
+      for cand in $(parts_of "$arg"); do
+        if [ "$cand" = "$PART" ]; then valid=1; fi
+      done
+      if [ "$valid" -eq 0 ] || [ "$#" -ne 1 ]; then
+        printf 'norma test suite: %s/%s is not one part of a group, named alone\n' "$arg" "$PART" >&2
+        exit 2
+      fi
+      SELECTED=" $arg " ;;
     *)
       # Exact name only: a padded-substring test would accept "gate stamp" as
       # one argument, because the two names are adjacent in the padded list.
@@ -281,12 +307,16 @@ groups_selected() {
 if [ "$parallel" -eq 1 ]; then
   PGROUPS=""
   for pg in $SUITE_GROUPS; do
-    if want "$pg"; then PGROUPS="$PGROUPS $pg"; fi
+    if ! want "$pg"; then continue; fi
+    pg_parts=$(parts_of "$pg")
+    if [ -z "$pg_parts" ]; then PGROUPS="$PGROUPS $pg"; fi
+    for pg_part in $pg_parts; do PGROUPS="$PGROUPS $pg/$pg_part"; done
   done
-  if [ -n "$JOBS" ]; then
-    exec sh "$HOME_DIR/test/parallel.sh" --jobs "$JOBS" "$HOME_DIR/test/run.sh" $PGROUPS
-  fi
-  exec sh "$HOME_DIR/test/parallel.sh" "$HOME_DIR/test/run.sh" $PGROUPS
+  # The longest first, so none of them is left to run alone at the end. Only the
+  # order the work starts in: the report keeps `--list` order.
+  set -- --first "hook land selector reuse trusted" "$HOME_DIR/test/run.sh" $PGROUPS
+  if [ -n "$JOBS" ]; then set -- --jobs "$JOBS" "$@"; fi
+  exec sh "$HOME_DIR/test/parallel.sh" "$@"
 fi
 
 if want gate; then
@@ -3731,7 +3761,6 @@ gate --changed
 assert_has "the sections answer joins the rest of the change set" "$OUT" \
   "STUB selected: spec/pay.test.ts alpha partition"
 done_repo
-
 fi # want selector
 if want trusted; then
 # ---- the trusted read, fail-closed ----
@@ -3948,12 +3977,13 @@ fi # want trusted
 # Both groups live in one function and share one fixture, so either selection
 # runs it, under both shells, and each body skips itself when not asked for.
 if groups_selected selector trusted; then
-  VSH=sh; selector_suite
-  if command -v dash >/dev/null 2>&1; then VSH=dash; selector_suite; fi
+  if part sh; then VSH=sh; selector_suite; fi
+  if command -v dash >/dev/null 2>&1 && part dash; then VSH=dash; selector_suite; fi
   unset VSH
 fi
 
 if want trusted; then
+if part sh; then # no shell of its own: once
 # The copies of path_regex: land's, the gate's and the hook's read one pattern
 # one way.
 PR_LAND=$(sed -n '/^path_regex() {$/,/^}$/p' "$HOME_DIR/core/land")
@@ -4200,6 +4230,7 @@ echo '{}' > package.json
 gate --explain
 assert_has "without mode B, a manifest outside the code paths is still docs-only" "$OUT" "harness: selection: docs-only - nothing that needs tests changed"
 done_sel
+fi # part sh
 fi # want trusted
 
 if want reuse; then
@@ -4887,8 +4918,8 @@ assert_has "saying why" "$OUT" "no authority commit"
 done_reuse
 }
 
-VSH=sh; reuse_suite
-if command -v dash >/dev/null 2>&1; then VSH=dash; reuse_suite; fi
+if part sh; then VSH=sh; reuse_suite; fi
+if command -v dash >/dev/null 2>&1 && part dash; then VSH=dash; reuse_suite; fi
 unset VSH
 fi # want reuse
 
@@ -5058,8 +5089,10 @@ done_repo
 fi # want hookcheck
 if want land; then
 # --------------------------------------------------------- the land script ----
+if part 1; then
 echo ""
 echo "the land script"
+fi # part 1
 
 # land talks to GitHub only through gh, so a fake gh on PATH stands in for it: it
 # logs every call and answers from the environment - MAIN_* for the pull request
@@ -5351,6 +5384,16 @@ landing() {
   LOG=$(cat "$R/gh.log")
 }
 
+# --landing <pr>, asked the way landing() lands.
+asking() {
+  : > "$R/gh.log"; rm -f "$R/gh.log.moved" "$R/gh.log.comments"
+  set +e
+  OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
+    sh scripts/harness/land --landing "$@" 2>"$R/ask.err"); RC=$?
+  ERR=$(cat "$R/ask.err"); LOG=$(cat "$R/gh.log")
+  set -e
+}
+if part 1; then
 new_repo; with_land
 LAND_ENV=""
 landing
@@ -6239,14 +6282,6 @@ landing 7
 assert_eq "no gate to check the floor with is the owner's" "$RC" 1
 
 # --landing <pr> answers the same question before land is run, from the same rules.
-asking() {
-  : > "$R/gh.log"; rm -f "$R/gh.log.moved" "$R/gh.log.comments"
-  set +e
-  OUT=$(env GH_TOKEN= GITHUB_TOKEN= $LAND_ENV FAKE_LOG="$R/gh.log" PATH="$FAKE_BIN:$PATH" \
-    sh scripts/harness/land --landing "$@" 2>"$R/ask.err"); RC=$?
-  ERR=$(cat "$R/ask.err"); LOG=$(cat "$R/gh.log")
-  set -e
-}
 git checkout -q scripts/harness/verify
 LAND_ENV="HEAD_SHA=local"
 asking 7
@@ -6412,6 +6447,8 @@ landing 7
 assert_has "reads the repository from a remote with a trailing slash" "$LOG" "pr merge 7 -R me/app "
 done_repo
 
+fi # part 1
+if part 2; then
 # Review tiers, HARNESS_REVIEW_TIERS=on: a verdict names its tier, never below the
 # minimum the pull request's files, the trusted lists and the floor set; the
 # rounds are counted from the failing verdicts on its commits, and past the
@@ -6890,6 +6927,8 @@ assert_has "saying why" "$ERR" "its change set could not be read"
 mv scripts/harness/verify.away scripts/harness/verify
 done_repo
 
+fi # part 2
+if part 3; then
 # Mode B, HARNESS_LAND_VERIFY=local: land waits for no CI and merges on the stamp in
 # a clean checkout at the head instead - its tree the head's, its base the base
 # branch's tip as fetched and as GitHub reports it, and covering what the BASE's
@@ -7441,6 +7480,8 @@ assert_has "and the companion it did not merge" "$OUT" "me/site#3 was not merged
 BRANCH_ONLY=""
 rm -rf "$R.remote"
 done_repo
+fi # part 3
+if part 4; then
 # Mode B with the real gate: the base's gate still sources the branch's config.sh,
 # so a branch could try to lower what its change requires through its own policy -
 # never by writing .harness/stamp by hand. Every attempt below is a real gate run.
@@ -7677,6 +7718,8 @@ set +e; OUT=$(sh scripts/harness/land --landing extra 2>&1); RC=$?; set -e
 assert_eq "--landing takes nothing else" "$RC" "2"
 done_repo
 
+fi # part 4
+rm -rf "$FAKE_BIN"
 fi # want land
 if want install; then
 # ---------------------------------------------------------- the installer ----
@@ -9281,7 +9324,7 @@ balanced=$(awk '
 assert_eq "every guard opens and closes once, under its own name" "$balanced" ""
 
 # Assertions can follow `;`, `&&`, `||`, `(` and `)` (a case arm), or come after
-# `then`/`else`. The scan starts at the first guard, so the preamble's own
+# `then`/`else`/`do`. The scan starts at the first guard, so the preamble's own
 # `ok`/`no` definitions are not counted. A guard naming several groups - one
 # block shared by them - counts as one, opened and closed by the same names.
 outside=$(awk '
@@ -9291,11 +9334,46 @@ outside=$(awk '
     if (!started || depth != 0) next
     if ($0 ~ /^[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
         $0 ~ /(&&|\|\||[;&|()])[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
-        $0 ~ /(then|else)[[:space:]]+(assert_[a-z_]*|ok|no)[[:space:]]/)
+        $0 ~ /(then|else|do)[[:space:]]+(assert_[a-z_]*|ok|no)[[:space:]]/)
       print NR ": " $0
   }
 ' "$SUITE")
 assert_eq "no assertion sits outside a group" "$outside" ""
+
+# A part the runner does not start would not run, and nothing would say so; one
+# started twice, or an assertion of a parted group outside every part, would be
+# counted more than once. So the parts are read back from the guards, and have to be what
+# parts_of answers, once each.
+parts_guarded=$(awk '
+  /^if want [a-z][a-z]*; then$/ { g = $3; sub(/;$/, "", g) }
+  /^if groups_selected [a-z ]*; then$/ { g = $0; sub(/^if groups_selected /, "", g); sub(/; then$/, "", g) }
+  /^fi$/ || /^fi # want / { g = "" }
+  g != "" && match($0, /(^|[^a-z_])part [a-z0-9][a-z0-9]*; then/) {
+    x = substr($0, RSTART, RLENGTH - 6); sub(/^.*part /, "", x)
+    n = split(g, gs, " "); for (i = 1; i <= n; i++) print gs[i] "/" x
+  }' "$SUITE" | sort -u)
+command -v dash >/dev/null 2>&1 || parts_guarded=$(printf '%s\n' "$parts_guarded" | grep -v '/dash$')
+parts_run=$(for g in $LIST; do for p in $(parts_of "$g"); do echo "$g/$p"; done; done | sort)
+assert_eq "every part a group guards is started, once, and no other" "$parts_run" "$parts_guarded"
+
+unparted=$(awk '
+  NR == FNR { split($0, p, "/"); parted[p[1]] = (p[2] ~ /^[0-9]/ ? "sections" : "shells"); next }
+  /^[a-z_][a-z0-9_]*\(\) \{$/ { fn++ }
+  /^}\047?$/ && fn { fn-- } # or the end of a quoted config.sh that defines one
+  /^if want [a-z][a-z]*; then$/ { g = $3; sub(/;$/, "", g); open = ""; next }
+  /^fi # want / { if (open != "") print FNR ": part " open " left open"; g = ""; open = ""; next }
+  !(g in parted) || /^[[:space:]]*#/ { next }
+  /^if part [a-z0-9]*; then( #.*)?$/ { if (open != "") print FNR ": inside part " open; open = $3; sub(/;$/, "", open); next }
+  /^fi # part [a-z0-9]*$/ { if ($4 != open) print FNR ": closes part " open " as " $4; open = ""; next }
+  open == "" && !(fn && parted[g] == "shells") && ($0 ~ /^[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+    $0 ~ /(&&|\|\||[;&|()])[[:space:]]*(assert_[a-z_]*|ok|no)[[:space:]]/ ||
+    $0 ~ /(then|else|do)[[:space:]]+(assert_[a-z_]*|ok|no)[[:space:]]/) { print FNR ": " $0 }
+  END { if (fn) print "the functions do not balance: " fn }
+' - "$SUITE" <<PARTS
+$parts_guarded
+PARTS
+)
+assert_eq "and no assertion of a group with parts sits outside them" "$unparted" ""
 # norma's own impact map selects only groups --list prints, and the adapter runs
 # what it selects - or the whole suite for anything named that is not a group.
 map_unknown=$(awk '$1 == "uc" { for (i = 3; i <= NF && $i !~ /^#/; i++) print $i }' "$HOME_DIR/impact.map" \
@@ -9397,19 +9475,91 @@ the beta group
 EXPECTED
 assert_eq "one job prints the serial report" "$OUT" "$(cat "$PQ/expected")"
 
+# --first moves when a group starts, never where the report shows it, and a name
+# it does not know, or knows twice, starts nothing twice.
+cat > "$PQ/order.sh" <<'ORDER'
+#!/bin/sh
+echo "$1" >> "$STARTED"
+printf 'the %s\n\n1 passed, 0 failed\n' "$1"
+ORDER
+STARTED=$PQ/started; export STARTED
+par --jobs 1 --first "gamma nope beta gamma" "$PQ/order.sh" alpha beta/1 beta/2 gamma
+assert_eq "--first starts the named groups' parts first, each once" \
+  "$(tr '\n' ' ' < "$STARTED")" "gamma beta/1 beta/2 alpha "
+assert_eq "and the report keeps the order given" \
+  "$(printf '%s\n' "$OUT" | grep '^the ' | tr '\n' ' ')" "the alpha the beta/1 the beta/2 the gamma "
+unset STARTED
+
+# The git of the suite: the one on PATH, and on a Mac the one /usr/bin/git stands
+# in for, reached without asking xcrun on every call.
+cat > "$PQ/git.sh" <<'WHICH'
+#!/bin/sh
+printf '%s %s\n' "$(command -v git)" "$(git --version)"
+made=$(mktemp -d); git init -q "$made" 2>&1
+printf 'made %s\n' "$(ls -A "$made/.git" "$made/.git/info" 2>&1 | grep -v : | tr '\n' ' ')"
+printf 'own commands %s\n' "$(ls "$(git --exec-path)" | wc -l | tr -d ' ')"
+rm -rf "$made"; printf '\n1 passed, 0 failed\n'
+WHICH
+mkdir -p "$PQ/gitbin"
+printf '#!/bin/sh\necho "a git of my own"\n' > "$PQ/gitbin/git"; chmod +x "$PQ/gitbin/git"
+PATH="$PQ/gitbin:$PATH" par --jobs 1 "$PQ/git.sh" alpha
+PATH=${PATH#"$PQ/gitbin:"}
+assert_has "a git ahead of the system's is the one the suite uses" "$OUT" "$PQ/gitbin/git a git of my own"
+OUTER=$PATH; PATH=/usr/bin:/bin:/usr/sbin:/sbin
+par --jobs 1 "$PQ/git.sh" alpha
+SYS_GIT=$(sh "$PQ/git.sh"); PATH=$OUTER
+SYS_GIT=${SYS_GIT#* }
+assert_has "the system's git is the same git, templates and commands included" "$OUT" "${SYS_GIT%1 passed*}"
+if [ "$(uname)" = Darwin ] && xcrun --find git >/dev/null 2>&1; then
+  assert_no "and on a Mac is not the stand-in" "$OUT" "/usr/bin/git "
+fi
+assert_eq "leaving nothing behind" "$(ls -A "$PQ/tmp" | wc -l | tr -d ' ')" "0"
+
 # A group killed outright: the report cannot pass by saying nothing.
 par --jobs 3 "$PQ/suite.sh" delta
 assert_eq "a killed group fails the run" "$RC" 1
 assert_has "and is named with the status it died with" "$OUT" \
   "FAIL  delta ended without a summary line (exit 137)"
 
-# The default is bounded: at least one, never more than the cap of four.
+# The default is bounded: at least one, never more than the cap of six.
 par "$PQ/suite.sh" alpha
 JOBS_DEFAULT=$(printf '%s\n' "$PERR" \
   | sed -n 's/^norma test suite: \([0-9][0-9]*\) jobs\{0,1\} at a time.*/\1/p')
 jobs_bounded=no
-case $JOBS_DEFAULT in 1|2|3|4) jobs_bounded=yes ;; esac
-assert_eq "the default job count is at least one and never above four" "$jobs_bounded" "yes"
+case $JOBS_DEFAULT in 1|2|3|4|5|6) jobs_bounded=yes ;; esac
+assert_eq "the default job count is at least one and never above six" "$jobs_bounded" "yes"
+
+# What it answers for a machine: three quarters of its cpus, six at most, less
+# what is already running, and a number given by hand as it is.
+cat > "$PQ/gitbin/getconf" <<'CPUS'
+#!/bin/sh
+echo "$FAKE_CPUS"
+CPUS
+# sysctl writes the load with the decimal comma of the user's locale.
+printf '#!/bin/sh\n[ "$LC_ALL" = C ] || FAKE_LOAD=$(echo "$FAKE_LOAD" | tr . ,)\necho "{ $FAKE_LOAD 0 0 }"\n' > "$PQ/gitbin/sysctl"
+printf '#!/bin/sh\ncase $* in *loadavg*) echo "$FAKE_LOAD" ;; *) exec %s "$@" ;; esac\n' "$(command -v cut)" > "$PQ/gitbin/cut"
+rm "$PQ/gitbin/git"; chmod +x "$PQ/gitbin/"*
+for machine in 1:0.0:1 2:0.0:1 4:0.0:3 8:1.9:6 8:4.2:4 8:9.5:1 16:2.0:6 16:12.0:4; do
+  FAKE_CPUS=${machine%%:*}; FAKE_LOAD=${machine#*:}; FAKE_LOAD=${FAKE_LOAD%:*}; export FAKE_CPUS FAKE_LOAD
+  set +e
+  PERR=$(env -u NORMA_TEST_JOBS LC_ALL= PATH="$PQ/gitbin:$PATH" TMPDIR="$PQ/tmp" sh "$PAR" "$PQ/suite.sh" alpha 2>&1 >/dev/null)
+  set -e
+  assert_has "$FAKE_CPUS cpus under a load of $FAKE_LOAD run ${machine##*:} at a time" "$PERR" "suite: ${machine##*:} job"
+done
+set +e
+PERR=$(PATH="$PQ/gitbin:$PATH" NORMA_TEST_JOBS=7 TMPDIR="$PQ/tmp" sh "$PAR" "$PQ/suite.sh" alpha 2>&1 >/dev/null)
+set -e
+unset FAKE_CPUS FAKE_LOAD
+assert_has "and NORMA_TEST_JOBS is taken as given" "$PERR" "suite: 7 jobs"
+
+# A part is run by its name, alone; anything else is refused before anything runs.
+for bad_part in land/9 gate/1 selector/1 land/ "land/1 gate"; do
+  set +e
+  sh "$SUITE" $bad_part >/dev/null 2>&1
+  RC=$?
+  set -e
+  assert_eq "$bad_part is refused" "$RC" 2
+done
 
 # And the flags that are not a count are refused before anything runs.
 for bad_jobs in 0 -1 three; do

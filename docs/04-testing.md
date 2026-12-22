@@ -1,21 +1,24 @@
 # 04 · Testing
 
 ```sh
-scripts/harness/verify <what you were verifying>   # the gate: parse + the suite
-test/run.sh                                        # the suite alone, while iterating
+scripts/harness/verify --changed                   # the gate: parse + what impact.map requires
 test/run.sh land                                   # one group, while iterating on land
+test/run.sh land/2                                 # one part of a long group
+test/run.sh                                        # the whole suite, serially
 test/run.sh --list                                 # the group names, one per line
 test/run.sh --parallel                             # every group, a few at a time
 test/run.sh --jobs 2 gate stamp                    # two at a time, those groups
 ```
 
-One suite, currently about 3500 tests, about thirteen minutes locally - less with
-`--jobs`: it is split into 22 section groups plus `partition`, a static check of
-the split itself. Each test
-belongs to exactly one group, and no assertion sits outside a guard. With no
-argument every group runs in file order, which is what the gate does after
-parsing every shell file: **until F2 wires the impact map into `config.sh`,
-`scripts/harness/verify` still runs the whole suite for every change.** Naming
+One suite, currently about 3500 tests: three and a half to four minutes with
+`--parallel` on an 8-core Mac doing nothing else, and longer beside other
+work. It is split into 22 section groups
+plus `partition`, a static check of the split itself. Each test
+belongs to exactly one group, and no assertion sits outside a guard. The gate parses
+every shell file and then runs the groups the default branch's `impact.map` requires
+for the change - `verify --explain` names them - which is the whole suite whenever
+the change touches the gate, the hook, the harness's own files or a policy file.
+With no argument every group runs in file order. Naming
 groups runs only those, in file order whatever the order of the arguments; a
 name must match exactly, `--list` takes no other argument, and an unknown,
 malformed or empty one exits 2 with a message and runs nothing. The shared
@@ -25,19 +28,30 @@ helpers at the top always load, and so does the selector's fixture block, which
 **The groups also run in parallel.** `test/run.sh --parallel` - what
 `scripts/harness/config.sh` runs, so the gate uses it too - hands the selected
 groups to `test/parallel.sh`: one child, `sh test/run.sh <group>`, per group, each
-with its own log, at most N at a time. The report is the serial report, byte for
-byte, printed in `--list` order and closed by ONE summed summary line, so a group
+with its own log, at most N at a time. Four groups are too long to be one child's
+work, so they run as parts, `parts_of` in `test/run.sh`: `selector`, `trusted` and
+`reuse` once per shell, `land` in four sections. A section ends where the behaviour
+under test changes; every test makes its own repository, so a part needs no other,
+and a helper two parts use is defined ahead of both. Those groups and `hook` start
+first. Cutting `selector` and `reuse` by section as well was measured and gained
+nothing: at six children the limit is the work itself, not its longest part. `partition` reads the parts back from the guards and
+fails when one is not started, is started twice, or leaves an assertion outside.
+The report holds the lines of the serial one, group by
+group in `--list` order, closed by ONE summed summary line, so a group
 that finishes early cannot reorder it. N is `--jobs`, then `NORMA_TEST_JOBS`, then
-a default of `min(4, cpus/2)`, lowered to `cpus - floor(load1)` when that is
+a default of `min(6, cpus*3/4)`, lowered to `cpus - floor(load1)` when that is
 smaller, and never below one. It is computed **once, at the start**, from the cpu
 count and the 1-minute load average - which itself lags what is running. It is
 not a scheduler and not a lock: nothing is shared between runs, so several
 verifications started at once each read the load at their own start, before the
 others have raised it, and together they can still oversubscribe the machine.
-`--jobs` or `NORMA_TEST_JOBS` is the way to hold a run down when you know better.
+`--jobs` or `NORMA_TEST_JOBS` is the way to hold a run down, or up, when you know
+better. On a Mac the runner also asks `xcrun` once for the git that `/usr/bin/git`
+stands in for, and gives the children that one: only when `/usr/bin/git` is the git
+on `PATH`, only git, and only for the run.
 A child that exits without printing a summary line cannot have passed - it is
 named, counted as one failure and fails the run. With no flag the suite is
-exactly the serial one it has always been.
+the serial one.
 
 What an interrupted parallel run cleans up, checked on macOS under `sh` and
 `dash` with a fixture group that runs nested shells and background `sleep`s:
