@@ -2,7 +2,7 @@
 name: enrich-task
 description: Use before planning any feature, fix or refactor when the request is a short roadmap line, a phase item, a screenshot or a one-paragraph idea - turns it into an implementation-ready spec with acceptance criteria, edge cases and open questions. Run this before openspec new/ff.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # enrich-task
@@ -76,6 +76,7 @@ Do not write files unless the user asks. The enriched text is the input for
 
 ## Notes
 
-- Prefer Opus with high reasoning for this step: it is planning, not typing.
+- Do not hand this step to a smaller model or a lower effort than the rest of the
+  task: it is planning, not typing.
 - If the roadmap phase is larger than one change, say so and propose the split
   instead of enriching an oversized task.

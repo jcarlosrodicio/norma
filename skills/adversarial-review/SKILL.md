@@ -2,7 +2,7 @@
 name: adversarial-review
 description: Use after an implementation passes its own tests and verification, before committing or archiving a change - an independent red-team pass that assumes the work is wrong and tries to break it. Also use when the user asks for a devil's advocate, red-team or independent review.
 metadata:
-  version: "1.8.0"
+  version: "1.9.0"
 ---
 
 # adversarial-review
@@ -117,6 +117,12 @@ What each tier runs:
 - **No duplicate of a tool.** What `harness_gates`, the CI or a check `REVIEW.md`
   names already reports is not reported again. A check that was silenced or
   narrowed so it stops reporting is dimension 10.
+- **No second run of the gate.** The stamp the brief quotes already says what was
+  verified: read it, and do not re-run the gate or the suite to see them pass again.
+  Run what confirms or kills a finding. A stamp that is missing, or does not hold
+  the content under review, is **should fix** at least - except where the project
+  runs its gate after the review, and then the verdict says it is still to run. If
+  that run turns red, what the fix changes is reviewed before delivery.
 - **No hypothesis without `file:line` and a scenario.** The plan of stage 2 holds
   hypotheses; a finding names where, and the input or sequence that breaks it.
 - **Pre-existing apart.** A defect the change did not write is reported on its own
@@ -449,8 +455,17 @@ Whether this method catches what it should is measured, not assumed:
 ## Answering the findings - the author's part
 
 Read this section before answering a round's findings. The review keeps every
-finding it cannot refute - that is its job. The author's is to answer each one,
-and every finding ends in one of three states:
+finding it cannot refute - that is its job. The author's is to answer each one.
+
+**A finding is evidence to weigh, not an order.** Check it against the code before
+you act on it, and dispute it when it does not hold: that is a proper answer, not a
+failure to comply. Another agent's objection does not by itself stop the work or
+change its course. What binds you whatever you think of it: the gate, the hook,
+`land`, the round cap, the owner - and the verdict. A blocking finding you dispute
+stays open until a round closes it, and a change that is "not safe to commit" is not
+delivered.
+
+Every finding ends in one of three states:
 
 - **Fixed** - with the smallest change that resolves it. Prefer deleting or
   narrowing code to adding a guard, a helper, a cache or an option. Where the

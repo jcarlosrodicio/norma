@@ -2,7 +2,7 @@
 name: run-task
 description: Use to run a complete implementation task end to end - a roadmap phase item, a feature, a fix or a refactor - from a vague request to code that is verified and waiting for human review. Invoke it whenever the user asks for work to be built rather than just discussed, and follow it in order without skipping stages. It stops three times for the human; use auto-run-task instead when they hand over a whole phase and want it delivered to a pull request without being asked anything.
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # run-task
@@ -156,6 +156,22 @@ Last, follow `.agents/skills/runtime-verification/SKILL.md`. The gate proves the
 does what its tests say; that step proves the thing works, which is a different
 failure and the one the tests cannot see.
 
+### Verification budget
+
+Run the checks for what you changed, once, when the change is ready for them. Do
+not benchmark, compare old and new behaviour, or repeat a check that already passed
+on the same content, unless the human or a requirement asks for it. Content that
+changed since is not the same content: what covers it runs again. While you
+iterate, run the narrowest test that answers your question and leave the gate for
+the end.
+
+**The exception is explicit**: a bug that is hard to reproduce, or a risky change -
+a migration, stored data, security. There, check as much as it takes to be sure,
+and say in the report what the extra checks were for.
+
+This trims repetition, never a step: the gate, the runtime verification and the
+review all still run.
+
 ### When it comes back red
 
 Any of the three can come back red - the gate, the contrast against the artifacts,
@@ -226,10 +242,11 @@ not run.
 A review that ends not safe to commit sends the change back to stage 4. Before
 answering its findings, read "Answering the findings - the author's part" in
 `.agents/skills/adversarial-review/SKILL.md`: every finding ends fixed, disputed or
-deferred, and a blocking one is never deferred. Then re-run stage 5 and review
-again. **Re-run the runtime verification too, not only the gate**, whenever a fix
-changed behaviour rather than shape - nothing forces it the way the hook forces the
-gate - and say in the report that you did.
+deferred, and a blocking one is never deferred. Apply every fix of the round first,
+then verify once - not after each fix - and review again.
+**Re-run the runtime verification too, not only the gate**, whenever a fix changed
+behaviour rather than shape, and only on the surfaces whose behaviour it changed:
+nothing forces it the way the hook forces the gate. Say in the report that you did.
 
 The loop ends at the round cap that "Rounds" in
 `.agents/skills/adversarial-review/SKILL.md` sets - three, or
@@ -280,7 +297,8 @@ links it, and do not go looking for the old one afterwards.
    cannot carry **the final confirmation run below**: that run happens after it is
    sealed, and `.harness/stamp` and the hook are what attest to it.
 
-Then **re-run stage 5**. Archiving moves and rewrites files and closing the run
+Then **re-run the gate** - the gate alone, not the rest of stage 5: the archive
+changed no behaviour. Archiving moves and rewrites files and closing the run
 writes one, so the stamped tree no longer holds what is committed and the hook will
 refuse the commit - correctly, since it cannot tell either of them from a code edit.
 
