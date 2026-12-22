@@ -3,22 +3,24 @@
 # scripts/harness/config.sh calls) and `test/run.sh --jobs N` stay a thin
 # selector: they resolve the groups and re-exec this with them.
 #
-#   sh test/parallel.sh [--jobs N] <suite> <group>...
+#   sh test/parallel.sh [--jobs N] [--first "<group>..."] <suite> <group>[/<part>]...
 #
-# One child per group - `sh <suite> <group>` - and at most N at a time. Each
+# One child per group, or per part of one - `sh <suite> <group>` - and at most N at
+# a time. --first names the groups to start first, so a long one is not left to
+# run alone at the end; the order of the report does not move. Each
 # child writes its own log, so nothing interleaves. When every child has
 # finished the logs are printed in the order the groups were given, which is
 # `--list` order, and ONE summary line closes the report in the format the
-# serial suite prints. The report is therefore the serial report, byte for byte:
-# `--jobs 1` on the whole suite is the check for it.
+# serial suite prints. The report is therefore the serial report of each unit, in
+# that order; groups that share a pass under one shell are apart here.
 #
 # N: `--jobs` wins, then NORMA_TEST_JOBS, then a default that keeps the machine
-# usable - min(4, cpus/2), lowered to cpus - floor(load1) when that is smaller.
+# usable - min(6, cpus*3/4), lowered to cpus - floor(load1) when that is smaller.
 # It is computed once, at the start, from the cpu count and the 1-minute load
 # average: not a scheduler and not a cross-process lock. Several runs started at
 # once each read the load before the others raise it, and can still
 # oversubscribe the machine together. On an 8-core Mac with a load average of 2
-# it is 4, with 6 it is 2, and with 9 it is 1.
+# it is 6, with 5 it is 3, and with 9 it is 1.
 #
 # A child that exits without printing a summary line cannot have passed: it is
 # named, counted as one failure, and whatever it printed is shown. INT, TERM and
@@ -30,19 +32,23 @@ set -e
 die() { printf 'norma test suite: %s\n' "$1" >&2; exit 2; }
 
 JOBS=""
+FIRST=""
 while [ $# -gt 0 ]; do
   case $1 in
     --jobs)
       [ $# -ge 2 ] || die "--jobs needs a value"
       JOBS=$2; shift 2 ;;
     --jobs=*) JOBS=${1#--jobs=}; shift ;;
+    --first)
+      [ $# -ge 2 ] || die "--first needs a value"
+      FIRST=$2; shift 2 ;;
     --) shift; break ;;
     -*) die "unknown option $1" ;;
     *) break ;;
   esac
 done
 
-[ $# -ge 2 ] || die "usage: sh test/parallel.sh [--jobs N] <suite> <group>..."
+[ $# -ge 2 ] || die "usage: sh test/parallel.sh [--jobs N] [--first <groups>] <suite> <group>..."
 SUITE=$1; shift
 [ -f "$SUITE" ] || die "$SUITE is not a file"
 
@@ -93,10 +99,10 @@ load1() {
     l_one=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null) || l_one=""
   fi
   if [ -z "$l_one" ]; then
-    l_one=$(sysctl -n vm.loadavg 2>/dev/null | awk '{ print $2 }') || l_one=""
+    l_one=$(LC_ALL=C sysctl -n vm.loadavg 2>/dev/null | awk '{ print $2 }') || l_one=""
   fi
   if [ -z "$l_one" ]; then
-    l_one=$(uptime 2>/dev/null \
+    l_one=$(LC_ALL=C uptime 2>/dev/null \
       | awk -F'load averages?:' 'NF > 1 { split($2, a, " "); print a[1] }') || l_one=""
   fi
   case $l_one in ''|*[!0-9.]*) l_one=0 ;; esac
@@ -106,8 +112,8 @@ load1() {
 if [ -z "$N" ]; then
   CPUS=$(cpus)
   LOAD=$(load1)
-  CAP=$((CPUS / 2))
-  if [ "$CAP" -gt 4 ]; then CAP=4; fi
+  CAP=$((CPUS * 3 / 4))
+  if [ "$CAP" -gt 6 ]; then CAP=6; fi
   if [ "$CAP" -lt 1 ]; then CAP=1; fi
   BUSY=${LOAD%%.*}
   if [ -z "$BUSY" ]; then BUSY=0; fi
@@ -115,7 +121,7 @@ if [ -z "$N" ]; then
   if [ "$FREE" -lt 1 ]; then FREE=1; fi
   N=$CAP
   if [ "$N" -gt "$FREE" ]; then N=$FREE; fi
-  WHY="default: min(4, cpus/2) is $CAP with $CPUS cpus, and the 1-minute load average is $LOAD, so $N keeps the machine usable"
+  WHY="default: min(6, cpus*3/4) is $CAP with $CPUS cpus, and the 1-minute load average is $LOAD, so $N keeps the machine usable"
 fi
 if [ "$N" -lt 1 ]; then N=1; fi
 NOUN=jobs
@@ -130,6 +136,7 @@ case $TMPBASE in */) TMPBASE=${TMPBASE%/} ;; esac
 RUN=$(mktemp -d "$TMPBASE/norma-suite.XXXXXX") \
   || die "cannot create a temporary directory under $TMPBASE"
 launched=0
+TOTAL=0
 
 # The descendants of a pid, one level at a time, and then the pid itself: a
 # group's child is a whole process tree - git, a gate, a sleep - and killing
@@ -150,7 +157,7 @@ kill_tree() {
 stop_children() {
   : > "$RUN/stopping"
   sc_i=0
-  while [ "$sc_i" -lt "$launched" ]; do
+  while [ "$sc_i" -lt "$TOTAL" ]; do
     sc_i=$((sc_i + 1))
     sc_pid=""
     if [ -f "$RUN/pid.$sc_i" ]; then
@@ -177,10 +184,34 @@ trap 'stop_and_exit 130' INT
 trap 'stop_and_exit 143' TERM
 trap 'stop_and_exit 129' HUP
 
-TOTAL=0
+# On a Mac /usr/bin/git is a stand-in that asks xcrun for the real one on every
+# call, and the suite makes thousands. Ask once, and put that git, and nothing
+# else of its directory, ahead for the children. It finds its templates and its
+# own commands from where it is called, so share and libexec are linked beside it.
+# With another git ahead of it, or nothing to ask, PATH stays as it is.
+if [ "$(command -v git)" = /usr/bin/git ] && REAL_GIT=$(xcrun --find git 2>/dev/null) \
+  && [ -x "$REAL_GIT" ] && [ "$REAL_GIT" != /usr/bin/git ] \
+  && [ -d "${REAL_GIT%/bin/git}/share/git-core/templates" ] && [ -d "${REAL_GIT%/bin/git}/libexec/git-core" ]; then
+  mkdir -p "$RUN/git/bin"
+  ln -s "$REAL_GIT" "$RUN/git/bin/git"
+  ln -s "${REAL_GIT%/bin/git}/share" "${REAL_GIT%/bin/git}/libexec" "$RUN/git/"
+  PATH=$RUN/git/bin:$PATH; export PATH
+fi
+
 for pg in "$@"; do
   TOTAL=$((TOTAL + 1))
   printf '%s\n' "$pg" > "$RUN/group.$TOTAL"
+done
+
+# The numbers of the groups in the order they start: --first's, then the rest.
+# The children are launched in this order and everything else goes by number.
+for ord_first in $FIRST ""; do
+  ord_i=0
+  for pg in "$@"; do
+    ord_i=$((ord_i + 1))
+    if [ -n "$ord_first" ] && [ "${pg%%/*}" != "$ord_first" ]; then continue; fi
+    grep -qx "$ord_i" "$RUN/order" 2>/dev/null || echo "$ord_i" >> "$RUN/order"
+  done
 done
 
 # How many children are still running: they are the ones whose pid file has not
@@ -188,7 +219,7 @@ done
 running() {
   rn_i=0
   rn_n=0
-  while [ "$rn_i" -lt "$launched" ]; do
+  while [ "$rn_i" -lt "$TOTAL" ]; do
     rn_i=$((rn_i + 1))
     if [ -f "$RUN/pid.$rn_i" ]; then rn_n=$((rn_n + 1)); fi
   done
@@ -199,22 +230,23 @@ finished=0
 while [ "$finished" -lt "$TOTAL" ]; do
   while [ "$launched" -lt "$TOTAL" ] && [ "$(running)" -lt "$N" ]; do
     launched=$((launched + 1))
-    pg=$(cat "$RUN/group.$launched")
+    unit=$(sed -n "${launched}p" "$RUN/order")
+    pg=$(cat "$RUN/group.$unit")
     # stdin is /dev/null so two groups can never fight over the terminal, and
     # the status is written by the wrapper, not by the group: `set -e` would end
     # the wrapper on a failing group before it could record anything, so the
     # group's status is captured rather than inherited.
     (
       pg_rc=0
-      sh "$SUITE" "$pg" > "$RUN/log.$launched" 2>&1 < /dev/null || pg_rc=$?
-      echo "$pg_rc" > "$RUN/rc.$launched"
+      sh "$SUITE" "$pg" > "$RUN/log.$unit" 2>&1 < /dev/null || pg_rc=$?
+      echo "$pg_rc" > "$RUN/rc.$unit"
     ) &
-    echo $! > "$RUN/pid.$launched"
+    echo $! > "$RUN/pid.$unit"
   done
 
   sleep 0.1
   i=0
-  while [ "$i" -lt "$launched" ]; do
+  while [ "$i" -lt "$TOTAL" ]; do
     i=$((i + 1))
     if [ ! -f "$RUN/pid.$i" ]; then continue; fi
     wp=$(cat "$RUN/pid.$i" 2>/dev/null) || wp=""
