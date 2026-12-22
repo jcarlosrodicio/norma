@@ -41,11 +41,13 @@ git config core.hooksPath .githooks
 ## Before opening a pull request
 
 ```sh
-scripts/harness/verify <what you were verifying>
-scripts/harness/verify --docs-only     # docs/, README.md, AGENTS.md only
+test/run.sh <group>                    # while you work: test/run.sh --list
+scripts/harness/verify --changed       # once, on the tree you will commit
+scripts/harness/verify --docs-only     # HARNESS_DOCS_ONLY_PATHS in scripts/harness/config.sh
 ```
 
-The gate parses every shell file and runs the whole suite, in about nine minutes on a Mac.
+The gate parses every shell file and runs the groups of the suite the change requires,
+which for most changes is all of them: several minutes on a Mac.
 The hook refuses a commit without a fresh stamp from it. Put the test count in the
 commit message.
 
