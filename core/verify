@@ -875,7 +875,7 @@ elif [ "$VERIFY_TRUST" = error ]; then
   VERIFY_MODE_B=unknown
 fi
 
-# What no list can call documentation: the files that tell an agent what to do or
+# What no list can call documentation, nor inert (0.32.1, N-1): the files that tell an agent what to do or
 # what it may reach, the loop, the CI, and the review decisions - the paths land
 # keeps for the owner (its HARNESS_OWN_PATHS and REVIEW.md, the same text, which a
 # test keeps equal). Code, the harness, the hook and the full triggers are
@@ -918,6 +918,10 @@ relevant_names() {
   printf '%s\n%s\n' "$rn_code" "$rn_full" | awk '$0 != "" && !seen[$0]++'
 }
 
+# The policy files among the names on stdin, matched ignoring case, as land matches
+# them. Answers 1 only when the pattern cannot be read.
+policy_names() { grep -Ei "^($(path_regex "$VERIFY_POLICY_PATHS"))\$" || [ $? -eq 1 ]; }
+
 # The names on stdin that land's local evidence cannot take as documentation: off
 # the authority's HARNESS_DOCS_ONLY_PATHS - every one, when it declares none - or on
 # it and still code, a full trigger, a policy file or named like a test, whatever
@@ -928,7 +932,7 @@ docs_undeclared() {
   du_in=$(cat)
   du_rel=$(printf '%s\n' "$du_in" | relevant_names) || return 1
   du_test=$(printf '%s\n' "$du_in" | grep -E "$FLOOR_TEST") || [ $? -eq 1 ] || return 1
-  du_pol=$(printf '%s\n' "$du_in" | grep -Ei "^($(path_regex "$VERIFY_POLICY_PATHS"))\$") || [ $? -eq 1 ] || return 1
+  du_pol=$(printf '%s\n' "$du_in" | policy_names) || return 1
   if [ -n "$VERIFY_DOCS_LIST" ]; then
     du_out=$(printf '%s\n' "$du_in" | grep -Ev "^($(path_regex "$VERIFY_DOCS_LIST"))\$") || [ $? -eq 1 ] || return 1
   else
@@ -1326,8 +1330,8 @@ fi
 #   - made on this branch, against a base HEAD still contains and that is the
 #     authority commit now: the same base is the same trusted policy - or one the
 #     authority descends from, when what came in since the tests ran needs no
-#     tests: no code, no full trigger, nothing named like a test, by the
-#     authority's policy now, and every one of them listed by the authority's
+#     tests: no code, no full trigger, no policy file, nothing named like a test,
+#     by the authority's policy now, and every one of them listed by the authority's
 #     HARNESS_REUSE_INERT_PATHS (0.31.1: needing no tests is not being inert - a
 #     lockfile or a fixture outside the code paths needs none by that reading). A
 #     documentation pull request landing first then costs a merge and a reuse, not
@@ -1335,8 +1339,8 @@ fi
 #     base when it has none;
 #   - every path that differs between the evidence's tree and this one is inert:
 #     listed by the authority's HARNESS_REUSE_INERT_PATHS, and neither code, a full
-#     trigger, the harness, the hook, nor named like a test, whatever that list
-#     says;
+#     trigger, the harness, the hook, a policy file, nor named like a test, whatever
+#     that list says;
 #   - what this change requires is what the evidence ran: the full suite did, or
 #     the selector, asked about this change now, answers a subset of its targets
 #     (that last part runs after config.sh, which defines the selector).
@@ -1389,8 +1393,8 @@ if [ "$1" = "--reuse" ]; then
   # The base moved on: the evidence stands only when the authority descends from
   # the base on record and from the one the tests ran against, and what came in
   # since the tests ran is inert, judged by the policy of the authority now: on
-  # its HARNESS_REUSE_INERT_PATHS, and neither code, a full trigger, nor named like
-  # a test, whatever that list says. Code that came in could break this change's
+  # its HARNESS_REUSE_INERT_PATHS, and neither code, a full trigger, a policy file,
+  # nor named like a test, whatever that list says. Code that came in could break this change's
   # code without touching a line of it (two changes that each compile alone): any
   # of it refuses. So could a dependency bump or a fixture that needs no tests by
   # the docs-only reading - which is why that reading is not enough here. The
@@ -1418,6 +1422,10 @@ if [ "$1" = "--reuse" ]; then
       || reuse_refused "a HARNESS_REUSE_INERT_PATHS pattern cannot be read."
     [ -z "$rj_brel$rj_btest" ] \
       || reuse_refused "$rj_moved, and what came in needs tests:" "$(printf '%s\n%s\n' "$rj_brel" "$rj_btest" | awk 'NF && !seen[$0]++')"
+    rj_bpol=$(printf '%s\n' "$VERIFY_EV_BASE_IN" | policy_names) \
+      || reuse_refused "the policy paths cannot be read."
+    [ -z "$rj_bpol" ] \
+      || reuse_refused "$rj_moved, and what came in holds policy files, which no list makes inert:" "$rj_bpol"
     [ -z "$rj_bout" ] \
       || reuse_refused "$rj_moved, and what came in is not in the default branch's HARNESS_REUSE_INERT_PATHS:" "$rj_bout"
   fi
@@ -1437,19 +1445,23 @@ if [ "$1" = "--reuse" ]; then
     || reuse_refused "the test-name pattern cannot be read."
   rj_out=$(printf '%s\n' "$VERIFY_EV_DELTA" | grep -Ev "^($(path_regex "$VERIFY_INERT"))\$") || [ $? -eq 1 ] \
     || reuse_refused "a HARNESS_REUSE_INERT_PATHS pattern cannot be read."
-  if [ -n "$rj_rel$rj_test$rj_out" ]; then
+  rj_pol=$(printf '%s\n' "$VERIFY_EV_DELTA" | policy_names) || reuse_refused "the policy paths cannot be read."
+  if [ -n "$rj_rel$rj_test$rj_pol$rj_out" ]; then
     reuse_refused "these paths changed since the tests ran, and are not inert:" "$( {
       printf '%s\n' "$rj_rel" | sed 's/^/R /'
       printf '%s\n' "$rj_test" | sed 's/^/T /'
+      printf '%s\n' "$rj_pol" | sed 's/^/P /'
       printf '%s\n' "$rj_out" | sed 's/^/O /'
       printf '%s\n' "$VERIFY_EV_DELTA" | sed 's/^/D /'
     } | awk '{ t = substr($0, 1, 1); p = substr($0, 3) }
       p == "" { next }
       t == "R" { rel[p] = 1; next }
       t == "T" { tst[p] = 1; next }
+      t == "P" { pol[p] = 1; next }
       t == "O" { out[p] = 1; next }
       p in rel { print p "  - needs tests: code, a full trigger, the harness or the hook"; next }
       p in tst { print p "  - named like a test"; next }
+      p in pol { print p "  - a policy file, which no list makes inert"; next }
       p in out { print p "  - not in the default branch'"'"'s HARNESS_REUSE_INERT_PATHS" }')"
   fi
   if [ "$VERIFY_EV_OF" != full ] && [ "$VERIFY_ENABLED" != yes ]; then

@@ -4285,6 +4285,8 @@ SHIM
   done
 }
 
+RU_POLICY='HARNESS_REUSE_INERT_PATHS="reports/** docs/** **/*.md .claude/** .mcp.json"'
+
 reuse_suite() {
 echo ""
 echo "reuse after inert-only changes (under $VSH)"
@@ -4674,6 +4676,35 @@ for RU_PATH in src/notes/n.md reports/deps.lock scripts/harness/notes.md .githoo
   assert_has "and is named" "$OUT" "$RU_PATH  - "
   done_reuse
 done
+# N-1 (0.32.1): the policy files are never inert either. A list that names them,
+# with a directory or outright, used to let one through on tests that ran before
+# it, on the branch's side and on the base's; a second reuse is judged the same.
+for RU_PATH in docs/harness/mandatory-steps.md docs/Harness/steps.md AGENTS.md pkg/CLAUDE.md docs/REVIEW.md .claude/settings.json .mcp.json; do
+  reuse_ready "$RU_POLICY"
+  mkdir -p "$(dirname "$RU_PATH")" && echo x > "$RU_PATH"
+  gate --reuse
+  assert_eq "N-1: $RU_PATH is not inert, listed or not" "$RC" 2
+  assert_has "N-1: and is named as policy" "$OUT" "$RU_PATH  - a policy file"
+  done_reuse
+done
+for RU_PATH in docs/harness/mandatory-steps.md AGENTS.md; do
+  reuse_ready "$RU_POLICY"
+  git switch -q master && mkdir -p "$(dirname "$RU_PATH")" && echo x > "$RU_PATH" && git add -- "$RU_PATH" && git -c core.hooksPath=/dev/null commit -qm policy
+  git switch -q feature && git -c core.hooksPath=/dev/null merge -q --no-edit master
+  gate --reuse
+  assert_eq "N-1: nor when the base brings $RU_PATH in" "$RC" 2
+  assert_has "N-1: which is said of what came in" "$OUT" "what came in holds policy files"
+  assert_has "N-1: naming $RU_PATH" "$OUT" "    $RU_PATH"
+  done_reuse
+done
+reuse_ready "$RU_POLICY"
+gate --reuse
+assert_eq "N-1: the same list still reuses across a report" "$RC" 0
+echo x > AGENTS.md
+gate --reuse
+assert_eq "N-1: and a reuse of that reuse does not cross a policy file" "$RC" 2
+done_reuse
+
 reuse_ready
 echo '# tweak' >> scripts/harness/config.sh
 gate --reuse
