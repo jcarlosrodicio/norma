@@ -57,6 +57,12 @@ unsupervised run reviewable:
   Crisp on both sides on purpose: a vague list produces either an agent that asks
   about everything, which is useless, or one that asks about nothing, which is
   dangerous.
+- **The terms of the run**, before the first edit: a plan of one or two sentences,
+  that nobody will answer questions, what the pull request is judged on, and a
+  target of about 90 minutes. The figure is a judgement, not a measurement: an hour
+  for the work, the target Anthropic suggests for long tasks with Opus 5.6, plus
+  half of one for the review and its fixes. It is a target and not a limit because
+  the same advice warns that some runs stopped before they were finished.
 - **The hard limits.** Never `--no-verify`, never edit the gate or the hook to
   pass, never silence a failing test, never force-push, never deploy, publish or
   touch a credential, and never merge except through `scripts/harness/land` when

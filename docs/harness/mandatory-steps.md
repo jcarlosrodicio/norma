@@ -51,6 +51,10 @@ scripts/harness/verify <what you were verifying>
 scripts/harness/verify --docs-only     # HARNESS_DOCS_ONLY_PATHS only
 ```
 
+Run it once per commit, with every fix already in; one run covers the commits that
+split the same tree, and a review may read the change before it. While iterating,
+`test/run.sh <group>` runs the group you are changing.
+
 It parses every shell file, then runs the whole suite. The selection is recorded
 in the stamp even though the suite is indivisible: a reviewer reads it to know
 what you thought you were covering. With a run open it is recorded in the run's

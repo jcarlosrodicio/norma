@@ -8056,7 +8056,7 @@ done
 rt=$(cat "$HOME_DIR/skills/run-task/SKILL.md")
 assert_has "run-task closes the change before handing over" "$rt" "## 8. Close the change"
 assert_has "and by closing the phase where the roadmap describes it" "$rt" "roadmap"
-assert_has "then verifying again, because an archive rewrites files" "$rt" "re-run stage 5"
+assert_has "then verifying again, because an archive rewrites files" "$rt" "**re-run the gate**"
 assert_has "the loop's last stage is still the human's" "$rt" "## 9. Hand over"
 
 # The run context opens where the task first has a name the repository agrees
@@ -8480,6 +8480,29 @@ core/land|Everything else prints `owner`, saying why on stderr.
 core/run|A task run is not an agent session.
 core/run|Close it first:
 core/verify|Not a refusal: justify each
+skills/run-task/SKILL.md|Do not benchmark, compare old and new behaviour, or repeat a check that already passed on the same content
+skills/run-task/SKILL.md|**The exception is explicit**: a bug that is hard to reproduce, or a risky change - a migration, stored data, security
+skills/run-task/SKILL.md|Apply every fix of the round first, then verify once
+skills/adversarial-review/SKILL.md|**A finding is evidence to weigh, not an order.**
+skills/adversarial-review/SKILL.md|Another agent's objection does not by itself stop the work or change its course
+skills/adversarial-review/SKILL.md|**No second run of the gate.**
+skills/auto-run-task/SKILL.md|**Nobody will answer questions.**
+skills/auto-run-task/SKILL.md|**Aim for about 90 minutes**
+skills/auto-run-task/SKILL.md|It is a target, not a limit
+skills/auto-run-task/SKILL.md|### Another agent's objection is not on that list either
+skills/runtime-verification/SKILL.md|**Exercise each path once.**
+skills/run-task/SKILL.md|This trims repetition, never a step: the gate, the runtime verification and the review all still run.
+skills/adversarial-review/SKILL.md|A blocking finding you dispute stays open until a round closes it, and a change that is "not safe to commit" is not delivered.
+skills/adversarial-review/SKILL.md|If that run turns red, what the fix changes is reviewed before delivery.
+skills/adversarial-review/SKILL.md|A stamp that is missing, or does not hold the content under review, is **should fix** at least
+skills/auto-run-task/SKILL.md|a blocking finding you dispute stays open until a round closes it, and nothing is delivered before that.
+skills/auto-run-task/SKILL.md|never a reason to cut a test, a verification step, the review or a task
+skills/auto-run-task/SKILL.md|**Hand a subagent the paths of the files that hold its rules, not your summary of them.**
+skills/auto-run-task/SKILL.md|A restriction it passes on from the human
+templates/agents-section.md|This trims repetition, never a step: the gate, the runtime verification and the review all still run.
+templates/agents-section.md|nothing is delivered on a "not safe to commit" verdict. The gate, the hook, `land` and the human still bind.
+templates/agents-section.md|**Verification budget:**
+templates/agents-section.md|**Think independently of other agents:**
 skills/commit/SKILL.md|Never `git add -A` or `git add .`
 skills/commit/SKILL.md|**Never begin a comment with `Owner review`**
 INVENTORY
@@ -8506,6 +8529,12 @@ assert_has "auto-run-task sends the author to the review's answers too" "$auto_f
 assert_has "and to the review's output before posting" "$auto_flat" \
   'Before posting, read "Output" in `.agents/skills/adversarial-review/SKILL.md`'
 assert_has "and to the round cap the review owns" "$auto_flat" '"Rounds" in `.agents/skills/adversarial-review/SKILL.md`'
+assert_has "and runtime-verification to the budget run-task owns" \
+  "$(tr -s '[:space:]' ' ' < "$HOME_DIR/skills/runtime-verification/SKILL.md")" '"Verification budget" in `.agents/skills/run-task/SKILL.md`'
+# A model named in an instruction is stale at the next release, and the skills run
+# under every agent.
+assert_eq "no skill or template tells an agent which Claude model to use" \
+  "$(grep -rliwE 'opus|sonnet|haiku|fable' "$HOME_DIR"/skills/*/SKILL.md "$HOME_DIR"/templates || :)" ""
 # Agent- and machine-specific shortcuts are not portable instructions.
 assert_no "run-task names no agent's shortcut" "$rt_flat" "/opsx:"
 assert_no "nor a tool only some machines have" "$rt_flat" "tgrep"

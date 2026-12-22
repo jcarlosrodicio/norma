@@ -2,7 +2,7 @@
 name: runtime-verification
 description: Use after the verification gate passes and before the adversarial review, whenever a change could show up at runtime - a screen, an endpoint, a command, a job, a migration. It is the step that proves the thing works rather than that the tests pass, so use it whenever the human asks for QA, to try it for real, to check a flow by hand, or to confirm a change actually behaves in the running system. It does not replace scripts/harness/verify, which proves something else.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # runtime-verification
@@ -53,6 +53,10 @@ to rediscover it.
 
 ## 3. Exercise it
 
+- **Exercise each path once.** A path that worked is not run again unless the code
+  behind it changed, and nothing is timed or compared with the old behaviour unless
+  the human or a requirement asks. "Verification budget" in `.agents/skills/run-task/SKILL.md` has
+  the rule and its exception; the migration checks below fall under the exception.
 - **The happy path and the failure path.** What the user or the caller sees when
   it fails is part of the change: an unhandled exception surfacing as a blank
   screen or a bare 500 is a defect, not an edge case.
@@ -85,14 +89,15 @@ all three go in the report:
 Evidence is what you would have to put in front of somebody to convince them, in
 the cheapest form that carries it. That is decided by the surface, not by habit:
 
-- **A screen** - one still per state that matters. Before and after where the
-  change is visual; the empty state, the error state and the loaded one where
+- **A screen** - one still per state that matters, after the change. Add the
+  one before only where the reader cannot judge the change without it; the empty state, the error state and the loaded one where
   those are the change. Name files for what they show, not `screenshot-1.png`.
 - **A command** - its real output, verbatim, and the **exit code**. A terminal
   screenshot of text is worse than the text: it cannot be searched, diffed or
   quoted back.
 - **An endpoint** - the request you sent and the status and body that came back.
-- **A store** - the query and the rows, before and after where it matters.
+- **A store** - the query and the rows it returns; the rows before only when the
+  change rewrites them.
 
 **One change can touch more than one surface** - an endpoint and the screen
 that calls it, a command and the rows it writes. Then it needs evidence for
