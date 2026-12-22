@@ -134,7 +134,9 @@ to this report and never instead of it.
 Follow [`../../skills/adversarial-review/SKILL.md`](../../skills/adversarial-review/SKILL.md),
 on the finished change and before the run of step 4 that will vouch for it.
 Those two files are the enforcement: a hole in them is silent, and every refusal
-they make exists because something got through once.
+they make exists because something got through once. Since the review comes before
+the gate, a brief that says `NO STAMP ... Require one` is normal here: the reviewer
+does not count it as a finding or ask for the suite, because step 4 runs it afterwards.
 
 This repository has no change folder, so the report goes **in the pull request
 body**. Wherever it goes, it cannot stay only in the reviewing session: that

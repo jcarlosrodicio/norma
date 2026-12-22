@@ -783,8 +783,8 @@ starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorde
   so an unchanged base is an unchanged policy. A base that moved on stands only
   when every path that differs between the two bases is **in the authority's
   `HARNESS_REUSE_INERT_PATHS`**, and neither code, nor a full trigger, nor the
-  harness or the hook - `config.sh`, and so the policy, among them - nor named
-  like a test, whatever the list says: the same two conditions as the change's
+  harness or the hook - `config.sh`, and so the policy, among them - nor a policy
+  file, nor named like a test, whatever the list says: the same two conditions as the change's
   own paths below. A documentation pull request that lands first then costs a
   merge and a reuse, not a rerun; code that landed refuses, naming it, because two
   changes that each pass alone can break together without touching each other's
@@ -805,8 +805,15 @@ starts, so a refusal leaves the stamp as it was (exit 2), and nothing is recorde
   regard to case - a narrower reading than the triggers'), and none is
   verification-relevant - code, `scripts/harness/**` (so `config.sh`),
   `.githooks/**`, `HARNESS_FULL_PATHS`, `HARNESS_SELECT_PATHS`, trusted ∪ working
-  tree - nor named like a test (the floor guard's names), **whatever the list
-  says**. An empty difference refuses: there is nothing to reuse the evidence for.
+  tree - nor a policy file (0.32.1), nor named like a test (the floor guard's
+  names), **whatever the list says**. The policy files are the ones no list can
+  declare documentation either, `VERIFY_POLICY_PATHS`: `docs/harness/**`,
+  `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, the agents' own settings, the CI. Those
+  names match in any directory and ignoring case, as everywhere else the gate reads
+  them, so a report called `review.md` is one of them: give it another name. *Until
+  0.32.1 a list wide enough to match one - `docs/**`, `**/*.md` - let it through on
+  tests that ran before it, in every mode, from the branch or from the base.* An
+  empty difference refuses: there is nothing to reuse the evidence for.
   The refusal names each path and why.
 - **The selection still covers the change.** Full evidence covers anything. A
   selection is reused only while a selector is enabled: it is asked about today's
@@ -853,7 +860,7 @@ stamp's `tree`, which is the tree the reuse ran its gates on.
 **What is guaranteed mechanically:** the only difference between the tree the
 tests passed on and the tree stamped lies in paths the default branch declared
 inert; those paths are disjoint from code, tests, the harness, the hook,
-`config.sh` and the selector's files; the gates passed on the current tree; and no
+`config.sh`, the policy files and the selector's files; the gates passed on the current tree; and no
 run that started after the evidence was taken left it standing. **What rests on
 the trust model:** that no test reads an inert path. A test can open
 `docs/cli-reference.md`; that file is exactly what must never be declared inert,
