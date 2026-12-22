@@ -52,21 +52,22 @@ VERSION            the vendored-content version, stamped into each project
 - **Every behaviour change to `core/` or `bin/` lands with a test.** The gate and
   the hook are the pieces that do the enforcing; they had no coverage at all until
   late, which was the worst gap in this repository.
-- **`test/run.sh` passes before you commit**, and its count goes in the commit
-  message. It takes several minutes even in parallel, so run it once per commit,
-  with every fix already in, not after each fix, and one run covers the commits that
-  split the same tree; while iterating, run the group you
-  are changing (`test/run.sh <group>`). A bug that is hard to reproduce or a risky
-  change gets every run it needs. The gate runs it in parallel (`--parallel`, see
-  [`docs/04-testing.md`](docs/04-testing.md)); `test/run.sh` alone is still the
-  serial suite.
+- **`scripts/harness/verify --changed` passes before you commit**, and its count goes
+  in the commit message. It runs what `impact.map` requires, which for most changes
+  here is the whole suite, several minutes even in parallel: so once per final tree,
+  after the review's fixes and with `master` already in, and one run covers the
+  commits that split that tree. While iterating, run the group you are changing
+  (`test/run.sh <group>`). A bug that is hard to reproduce or a risky change gets
+  every run it needs. The order is step 4 of
+  [`docs/harness/mandatory-steps.md`](docs/harness/mandatory-steps.md); how the suite
+  runs, [`docs/04-testing.md`](docs/04-testing.md).
 - **Bump `VERSION`** when vendored content changes - `core/`, `skills/`,
   `profiles/`, `templates/` - so `doctor` can tell a consumer it is behind.
 - **`--docs-only` is for the paths in `HARNESS_DOCS_ONLY_PATHS`** (in
   `scripts/harness/config.sh`): three named files in `docs/` and
   `docs/proposals/**` - a new document goes on that list first. Everything else here is shipped, tested, read by a test
   (`README.md`, `docs/03-skills.md`) or policy (`AGENTS.md`, `docs/harness/`), and
-  the gate refuses: verify those with `--full`.
+  the gate refuses: verify those with `--changed`.
 - **English** for code, comments, commit messages, skills and templates. These
   documents are in English too.
 
@@ -88,7 +89,8 @@ asked for it, and read `docs/harness/mandatory-steps.md` step 9 first.
 
 ```
 scripts/harness/run start <branch name>          # right after creating the branch
-scripts/harness/verify <what you were verifying>
+test/run.sh <group>...                           # while iterating
+scripts/harness/verify --changed                 # once, on the final tree
 scripts/harness/verify --docs-only               # HARNESS_DOCS_ONLY_PATHS only
 scripts/harness/run close                        # last, after the final verification
 ```

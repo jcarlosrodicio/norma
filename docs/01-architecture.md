@@ -1798,17 +1798,17 @@ rule and the document is only its explanation. This is why the enforcement is a
 git hook and not a paragraph asking the agent to behave.
 
 **Self-hosting: decided, yes.** `norma` installs its own harness. The gate parses
-every shell file and runs the whole suite; the hook is real, so a branch per
+every shell file and runs what `impact.map` requires; the hook is real, so a branch per
 change applies here too. Before this, the loop imposed on the consumer repositories ran
 here on nothing but discipline - and discipline is exactly what the harness exists
 to replace.
 
 Two adaptations the contract could not express on its own:
 
-- **The suite is indivisible.** `harness_test_selected` runs everything whatever
-  you name, and says so rather than pretending to filter. The selection still
-  reaches the stamp, because a reviewer reads it to know what you thought you were
-  covering.
+- **What the enforcement rests on selects everything.** `impact.map` narrows a
+  change to the groups of the suite that cover it, and answers `FULL` for the gate,
+  the hook, the harness's own files and the policy files. A name that is not a group
+  runs the whole suite, and says so rather than pretending to filter.
 - **The skills are symlinked, not vendored.** `.agents/skills/<name>` points at
   `../../skills/<name>`: this repository is their source, and a copy inside it
   would be a second version that drifts. The link stays inside the repository, so

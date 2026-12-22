@@ -31,9 +31,8 @@ that also rewrites a skill and a template is three changes; land them separately
 
 Every behaviour change to `core/` or `bin/` arrives with a test in
 [`../../test/run.sh`](../../test/run.sh). Conventions and helpers:
-[`../04-testing.md`](../04-testing.md). Write the failing test first - the whole
-suite takes minutes even in parallel, which is a reason to write the test early,
-not to skip it.
+[`../04-testing.md`](../04-testing.md). Write the failing test first, and see it
+fail with its group alone: `test/run.sh <group>`.
 
 ## Step 3 - Implement
 
@@ -47,17 +46,47 @@ Bump `VERSION` when vendored content changes: `core/`, `skills/`, `profiles/`,
 ## Step 4 - Verification gate (MANDATORY, agent executes)
 
 ```
-scripts/harness/verify <what you were verifying>
+scripts/harness/verify --changed       # what the change requires, by impact.map
 scripts/harness/verify --docs-only     # HARNESS_DOCS_ONLY_PATHS only
 ```
 
-Run it once per commit, with every fix already in; one run covers the commits that
-split the same tree, and a review may read the change before it. While iterating,
-`test/run.sh <group>` runs the group you are changing.
+**Once per final tree.** The run that counts is the one on the tree you commit, so
+get everything that changes that tree done before it:
 
-It parses every shell file, then runs the whole suite. The selection is recorded
-in the stamp even though the suite is indivisible: a reviewer reads it to know
-what you thought you were covering. With a run open it is recorded in the run's
+1. While you implement, `test/run.sh <group>...` runs the groups you are changing.
+   It leaves no stamp and needs none.
+2. When the change is ready, its documentation (step 8) included, the review of
+   step 7 reads it - before the gate, so its fixes do not cost another run. Apply
+   every fix of the round, and check them with the groups they touch.
+3. Bring `master` in last, close to delivery. On a branch with no commit of its
+   own that is a fast-forward; on one that has them, `git merge --no-commit` and
+   let the same run cover the merge. Git refuses either while an uncommitted edit is
+   in a file `master` changed too: `git stash`, bring it in, `git stash pop`, and
+   stage what overlaps into the merge commit.
+4. Then `verify --changed`, once. One run covers every commit that splits that tree.
+
+What changes after the review and is not a fix it asked for - a conflict resolved by
+hand, a correction because the gate came out red - is reviewed before delivery: that
+change, not the whole of it again. The fixes themselves go back as the rounds of the
+review skill say.
+
+A later edit changes the tree, so it needs a run of its own; a run that already
+passed on this tree is not repeated because a stage of the loop ended. That is the
+routine: a hard-to-reproduce bug, a risky change or a finding you doubt gets every
+run it needs, and the report says what for.
+
+`--changed` asks the default branch's `impact.map` which groups of the suite the
+change requires, and runs the whole suite when the answer is `FULL` - always for
+`core/verify`, `core/run`, the hook, `VERSION`, `scripts/harness/` and the policy
+files, so for most changes here. `verify --explain` says which it will be, and why,
+in a second and without running anything. Naming groups (`verify clock floor`) adds
+them to what the map requires; anything that is not a group's name runs the whole
+suite, so describe the change in the report, not in the argument. `--full` is for
+when you want the suite whatever the map says. `--reuse` has nothing to work with
+here: this repository declares no `HARNESS_REUSE_INERT_PATHS`.
+
+It parses every shell file, then runs what was selected. The selection is recorded
+in the stamp: a reviewer reads it to know what was covered. With a run open it is recorded in the run's
 evidence log too, with the outcome and the duration - the gate does that itself,
 offline, and it cannot fail a verification. The duration arrives as `duration_ms`
 with the clock that produced it; `duration_s` stays for the readers that predate
@@ -68,7 +97,8 @@ it. `docs/01-architecture.md` has the table.
 committed against a docs-only stamp. This repository lands on local evidence (mode
 B), so since 0.31.1 it also refuses any path not on `HARNESS_DOCS_ONLY_PATHS` in
 `scripts/harness/config.sh` - `README.md` and `docs/03-skills.md`, which the suite
-reads, and `AGENTS.md` and `docs/harness/`, which are policy: `--full` for those.
+reads, and `AGENTS.md` and `docs/harness/`, which are policy: `--changed` runs the
+whole suite for those.
 
 shellcheck is deliberately not in the gates - it is not installed here, and
 wiring in a linter nobody has means the gate changes behaviour the day somebody
@@ -101,7 +131,8 @@ to this report and never instead of it.
 
 ## Step 7 - Adversarial review (MANDATORY for changes to the gate or the hook)
 
-Follow [`../../skills/adversarial-review/SKILL.md`](../../skills/adversarial-review/SKILL.md).
+Follow [`../../skills/adversarial-review/SKILL.md`](../../skills/adversarial-review/SKILL.md),
+on the finished change and before the run of step 4 that will vouch for it.
 Those two files are the enforcement: a hole in them is silent, and every refusal
 they make exists because something got through once.
 
