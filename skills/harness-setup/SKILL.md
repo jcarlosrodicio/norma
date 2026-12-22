@@ -2,7 +2,7 @@
 name: harness-setup
 description: Use to install or finish setting up the task harness in a repository - it detects the stack, interviews the human for every decision the installer cannot infer, and writes the gate config, the mandatory loop, the architecture adoption map, the review decisions and the index. Use it on a repository with no harness, and on one where docs/harness or REVIEW.md still contains TODO(harness) markers.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # harness-setup
@@ -66,6 +66,14 @@ Build a findings sheet. Look for:
 - **Branch and roadmap conventions** - `git branch -a` for the naming pattern in
   use, plus any roadmap or phase documents.
 - **Where decisions live** - an ADR directory, a decision log, a spec registry.
+- **What already warns about a vulnerable dependency** - an advisory check such as
+  `cargo audit`, `cargo deny check advisories` or `npm audit` in a script or a
+  workflow, and whether it runs on a schedule or only when somebody pushes; a
+  Dependabot or Renovate configuration; a document that already records the
+  answer. A `dependabot.yml` or a Renovate file by itself shows version updates,
+  not that anybody is warned: Dependabot alerts are a repository setting no file
+  shows. Do not propose an advisory check as a gate in round 1 - round 2 asks about it. The
+  rest of a tool that also checks licences or banned crates is a gate like any other.
 - **The default branch name**, so the hook's refusal matches reality.
 
 Report the sheet to the human in a few lines before the first question. It shows
@@ -153,6 +161,20 @@ depend only on domain and ports?" gets a decision.
    recommend a `concurrency` group in the workflow that cancels a pull request's
    superseded runs; on the default branch, let the run in progress finish. With
    several agents pushing, superseded runs are what the queue is made of.
+9. What warns this project when a dependency it already installed becomes
+   vulnerable, whom it warns, and how often. If step 1 found something, propose it
+   as the answer and ask only for what the files do not say: whether the alerts are
+   on, when all there is is a Dependabot or Renovate file. Say so when a check runs
+   only on a push, because then it is silent while nobody pushes. If it found
+   nothing, say that, and that Dependabot alerts could be on without a file to show
+   it. **"Nothing" is a valid answer**: write it down as the decision it is, not as
+   an open question, and go on; do not install a tool or argue for one. Propose
+   where to record it: the document that already records it, or the project's own on
+   maintenance or internal security, if there is one - not a public `SECURITY.md`,
+   which tells outsiders how to report a flaw; otherwise a short section at the end
+   of `docs/harness/mandatory-steps.md`. All of them are the project's, so no
+   upgrade touches them. It does not go in `harness_gates`: its result depends on
+   the date and the network, while the stamp and `--reuse` speak only of the tree.
 
 ### Round 3 - how the project is exercised for real (`docs/harness/mandatory-steps.md`, Step 5)
 
@@ -235,6 +257,8 @@ Now write the answers into the files, replacing every `TODO(harness)` you touche
 - `docs/harness/mandatory-steps.md` - stack-specific, in the project's language and
   with its real commands. Never leave a generic step that names no command. The
   `Landing:` line holds the owner's answer, `owner` or `agent`, nothing else.
+- What warns about vulnerable dependencies - what, whom, how often, or "nothing" -
+  in the document agreed in round 2.
 - `.claude/settings.json` - only the `land` permission, and only if the owner said
   yes to that separate question in round 2. Not on the `Landing:` answer alone. The
   CI workflow is the owner's to change; propose the `concurrency` block, do not
