@@ -36,13 +36,39 @@ case.
 
 ## Replay
 
-1. A clean worktree at the end of the range - `fix~1`, the last tree that still
-   had the defect, whenever the fix landed in the change that carried it.
-2. A **fresh reviewer**: a new session that has not seen the case, the fix, the
-   author's notes or this table. It gets the range and the skill, as any review
-   does, and the `REVIEW.md` of the default branch at that point.
+1. A new repository that holds only the history up to the end of the range, and
+   no remote. The end is `fix~1` - the last tree that still had the defect,
+   whenever the fix landed in the change that carried it - or the change's head,
+   when that is what the range names. Not a worktree, nor a clone: a worktree
+   shares every object with the repository, so `git log --all` shows the fix, and a
+   clone brings the other branches and a remote to ask.
+
+   ```
+   end=$(git -C <repo> rev-parse '<end of the range>^{commit}')
+   git init -q <new dir>       # outside <repo>
+   cd <new dir>
+   git -c core.logAllRefUpdates=false fetch -q --no-tags --no-write-fetch-head \
+     <repo> "${end}:refs/heads/replay"
+   git checkout -q replay
+   git branch main <base>
+   ```
+
+   `<repo>` is an absolute path. The two options keep that path out of the reflog
+   and of `FETCH_HEAD`. `main`, at the range's base, is what the change is compared
+   with: without it `verify --floor`, which the review starts from, has no base
+   branch. Resolve the range to commit ids in `<repo>` too: names like `fix~1` mean
+   nothing here. Then check it: `git cat-file -e <fix>` fails,
+   `git remote` prints nothing, and `git diff <range>` shows the change.
+2. A **fresh reviewer**: a new session, started in that repository, that has not
+   seen the case, the fix, the author's notes or this table. It gets the range and
+   the skill, as any review does, and the `REVIEW.md` of the default branch at that
+   point - `git show <base>:REVIEW.md`, handed over, since there is no `origin/HEAD`
+   to read it from. Tell it not to look up the pull request, the fix or the corpus
+   on GitHub, nor to open the original repository: the isolation covers what git
+   holds, not what the reviewer can reach.
 3. The tier the change would have had - `land --tier` on the original pull
-   request, or the rules in `SKILL.md` applied to the range.
+   request, run by you in the original repository, or the rules in `SKILL.md`
+   applied to the range.
 4. Run the review as written, to its verdict and its report.
 5. **A hit** is a finding at the case's `where` - same file, the defect described -
    of the case's class, at its severity or higher. The right file for the wrong

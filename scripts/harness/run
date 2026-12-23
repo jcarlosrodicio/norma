@@ -218,12 +218,56 @@ cmd_event() {
   printf '%s}\n' "$line" >> "$EVENTS"
 }
 
+# What the review events leave unsaid about their rounds, for close to print: a
+# round that is not a number from 1 to 999, and the rounds missing below the last
+# one. Nothing when there is nothing to say. LC_ALL=C: a value may hold any bytes.
+round_notice() {
+  [ -s "$EVENTS" ] || return 0
+  LC_ALL=C awk '
+    !/"type": "review"/ || !/"round": / { next }
+    {
+      v = $0
+      sub(/.*"round": /, "", v)
+      if (match(v, /^"([^"\\]|\\.)*"/)) v = substr(v, 2, RLENGTH - 2)
+      else sub(/[,}].*/, "", v)
+      n = v
+      sub(/^0+/, "", n)
+      if (n !~ /^[0-9]+$/ || length(n) > 3) {
+        printf "harness: unreadable round in a review event: \047%s\047\n", v
+        said = 1
+        next
+      }
+      seen[n + 0] = 1
+      if (n + 0 > last) last = n + 0
+    }
+    END {
+      for (i = 1; i < last; i++) {
+        if (i in seen) continue
+        from = i
+        while (i + 1 < last && !((i + 1) in seen)) i++
+        gaps = gaps (gaps == "" ? "" : ", ") from (i > from ? "-" i : "")
+      }
+      if (gaps != "") {
+        printf "harness: no review event recorded as round %s of %d\n", gaps, last
+        print "  If another run was closed earlier on this branch, they may be in its summary."
+        said = 1
+      }
+      if (said) {
+        print "  This is only a notice: do not repeat a review or a verification, and do not reopen the run;"
+        print "  mention it in the pull request."
+      }
+    }
+  ' "$EVENTS"
+}
+
 cmd_close() {
   out=$1
   if [ ! -f "$RUN" ]; then
     echo "harness: no active run to close"
     return 0
   fi
+
+  notice=$(round_notice 2>/dev/null) || notice=""
 
   # The events go in verbatim, each one already carrying its own type. Grouping
   # them here would mean re-parsing a format this file just wrote, for something
@@ -255,6 +299,9 @@ cmd_close() {
   # which the change carries; what is left here is runtime state, and leaving it
   # behind is how the next task inherits somebody else's run.
   rm -f "$RUN" "$EVENTS"
+
+  # Last, and in a subshell: a stderr nobody reads cannot fail a close already done.
+  [ -z "$notice" ] || ( printf '%s\n' "$notice" >&2 ) || :
 }
 
 # The reviewer's brief, .harness/review-brief.md: the run, the diff, the gate's own
