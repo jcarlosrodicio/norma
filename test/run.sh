@@ -1180,6 +1180,50 @@ assert_eq "a run with no events still closes" "$RC" 0
 assert_has "with an empty event list rather than a broken one" "$OUT" '"events": []'
 done_repo
 
+# close names the review rounds nobody recorded, on stderr and as a notice only:
+# close_rounds <round>... records one review event per round and closes.
+close_rounds() {
+  new_repo; with_run
+  git switch -qc rounds
+  sh scripts/harness/run start rounds >/dev/null
+  sh scripts/harness/run event verify outcome=pass round=9
+  sh scripts/harness/run event review verdict=pass
+  for r in "$@"; do sh scripts/harness/run event review review=adversarial "round=$r" blocking=0; done
+  cp .harness/run-events.jsonl "$R/events"
+  sh scripts/harness/run close out.json >"$R/stdout" 2>"$R/stderr"; RC=$?
+  ERR=$(cat "$R/stderr")
+}
+
+close_rounds
+assert_eq "no review with a round leaves close silent" "$RC:$ERR" "0:"
+done_repo
+close_rounds 3 1 2 3
+assert_eq "repeated and unordered rounds with no gap leave it silent" "$RC:$ERR" "0:"
+done_repo
+
+close_rounds 7 2 5 2
+assert_eq "a missing round does not change the exit code" "$RC" 0
+assert_has "close names every round missing below the last" "$ERR" "no review event recorded as round 1, 3-4, 6 of 7"
+assert_has "says there is nothing to repeat or reopen" "$ERR" "do not repeat a review or a verification, and do not reopen the run"
+assert_has "that the pull request is where to say it" "$ERR" "mention it in the pull request"
+assert_has "and that a run closed earlier may hold them" "$ERR" "closed earlier on this branch, they may be in its summary"
+assert_eq "the notice stays off stdout" "$(wc -l < "$R/stdout" | tr -d ' ')" 1
+assert_eq "the summary holds the recorded events and no other" \
+  "$(sed -n '/"norma.event/{s/^    //;s/,$//;p;}' out.json)" "$(cat "$R/events")"
+assert_nofile "and the run is closed" "$R/.harness/run.json"
+done_repo
+
+for r in "1 files_in_change=12 verdict=not_safe" 0 -2 1000 ""; do
+  close_rounds "$r"
+  assert_eq "an unreadable round does not fail close: '$r'" "$RC" 0
+  assert_has "it is quoted as unreadable: '$r'" "$ERR" "unreadable round in a review event: '$r'"
+  assert_no "and names no round as missing: '$r'" "$ERR" "no review event"
+  done_repo
+done
+close_rounds "1 files_in_change=12" 2
+assert_has "an unreadable round is not taken for the one it starts with" "$ERR" "no review event recorded as round 1 of 2"
+done_repo
+
 # The review brief: only what nobody implementing the change wrote, each piece
 # asked of what owns it - the run, the gate's --files and --explain, the stamp, and
 # land's minimum tier - and what cannot be had said rather than left out.
@@ -8252,6 +8296,7 @@ for field in '`id`' '`fix`' '`class`' '`rule`' '`severity`'; do
   assert_has "an eval case records $field" "$evt" "| $field |"
 done
 assert_has "cases are replayed at the tree before the fix" "$evt" "fix~1"
+assert_has "in a repository that does not hold the fix" "$evt" "A new repository that holds only the history up to the end of the range"
 assert_has "by a reviewer that has not seen the case" "$evt" "**fresh reviewer**"
 assert_has "with clean pull requests as controls" "$evt" "A **control**"
 assert_has "measuring recall and false positives" "$evt" "**False positives**"

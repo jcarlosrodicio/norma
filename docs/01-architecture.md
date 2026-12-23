@@ -1020,7 +1020,13 @@ no model output, no absolute path from this machine - the summary it eventually
 produces is committed, and a machine path in a committed file is a rule this
 harness already has. `event` appends a line to `.harness/run-events.jsonl`.
 `close` writes the summary - the run plus every event, verbatim - and removes
-both files.
+both files. It then says on stderr which rounds no review event is recorded as: with a
+round 4 recorded and nothing below it, rounds 1-3, and any `round` that is not a number
+from 1 to 999 is quoted as unreadable. That is a notice and nothing else: the exit
+code and the summary are the same with it or without it, and it asks for no review,
+verification or reopened run, only a mention in the pull request. The missing
+rounds may be in the summary of a run closed earlier on the same branch, which
+`close` cannot see and so only suggests.
 
 Four decisions inside it, each one load-bearing:
 
